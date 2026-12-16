@@ -263,6 +263,8 @@ docker compose exec -T backend python -m cubeplex.cli admin adapter-credential \
 
 在 Kubernetes 中运行同一条 `python -m cubeplex.cli` 命令，交互输入时在前面加上 `kubectl exec -it POD -c backend --`，从标准输入读取时使用 `kubectl exec -i POD -c backend --`。省略 `Bearer ` 前缀。请勿将令牌写进命令行参数、YAML 或日志。轮换只接受指定组织内的 `agent_adapter` 条目，会影响使用该引用的所有绑定。
 
+命令先验证现有令牌可解密，失败时保留原值。如果还要轮换凭据库密钥，请在 API 和所有 Worker 上部署以逗号分隔的密钥列表，新密钥排在首位。所有受影响的条目完成重新加密前，保留旧密钥。
+
 ### 内网慢模型
 
 为 API、派发器和两个 Worker 池设置相同的配置并重启。以下示例允许本地模型连续静默 660 秒，每次尝试总计可用 20 分钟。

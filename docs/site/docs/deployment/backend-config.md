@@ -280,6 +280,8 @@ docker compose exec -T backend python -m cubeplex.cli admin adapter-credential \
 
 On Kubernetes, run the same `python -m cubeplex.cli` command with `kubectl exec -it POD -c backend --` for the prompt or `kubectl exec -i POD -c backend --` for stdin. Omit the `Bearer ` prefix. Keep tokens out of arguments, YAML and logs. Rotation accepts only an `agent_adapter` entry in the named organization and affects every binding using that reference.
 
+The command must be able to decrypt the current token before replacing it. If you are also rotating vault keys, deploy the new key first in the comma-separated list and keep the old key available on the API and all workers until every affected entry has been re-encrypted.
+
 ### Slow models on a private network
 
 Set the same values on the API, dispatcher and both worker pools, then restart them. In this example a local model can be silent for up to 660 seconds and each attempt has a 20-minute budget.

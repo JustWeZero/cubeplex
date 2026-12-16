@@ -7,6 +7,7 @@ import sys
 import warnings
 
 import click
+from cryptography.fernet import InvalidToken
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import col
@@ -111,5 +112,11 @@ async def _store(
         entry = await repo.lock(rotate)
         if entry is None or entry.kind != "agent_adapter":
             raise click.ClickException("Adapter credential not found in this organization.")
+        try:
+            await backend.decrypt(entry.value_encrypted)
+        except InvalidToken:
+            raise click.ClickException(
+                "Cannot decrypt the existing credential. Check vault keys."
+            ) from None
         await vault.stage_update(credential_id=rotate, plaintext=token)
         return rotate

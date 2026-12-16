@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
+from cryptography.fernet import Fernet
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
@@ -107,3 +108,34 @@ async def test_rotation_preserves_other_organizations_and_other_credential_kinds
     finally:
         await db_session.delete(other)
         await db_session.commit()
+
+
+async def test_rotation_requires_the_existing_key_and_supports_a_new_primary(
+    db_session: AsyncSession, org: Organization, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = service(db_session, org)
+    ref = await original.create(kind="agent_adapter", name="writer", plaintext="old-token")
+    old = config.get("auth.vault_key")
+    new = Fernet.generate_key()
+    monkeypatch.setenv("CUBEPLEX_AUTH__VAULT_KEY", new.decode())
+    denied = invoke(org.slug, "--rotate", ref, token="wrong-vault")
+    assert denied.returncode != 0
+    assert new.decode() not in denied.stderr and "old-token" not in denied.stderr
+    assert (
+        await original.get_decrypted(credential_id=ref, requesting_kind="agent_adapter")
+        == "old-token"
+    )
+
+    monkeypatch.setenv("CUBEPLEX_AUTH__VAULT_KEY", f"{new.decode()},{old}")
+    rotated = invoke(org.slug, "--rotate", ref, token="rotated-token")
+    assert rotated.returncode == 0 and rotated.stdout.strip() == ref
+    current = CredentialService(
+        CredentialRepository(db_session, org_id=org.id),
+        FernetBackend([new]),
+        org_id=org.id,
+        actor_user_id=None,
+    )
+    assert (
+        await current.get_decrypted(credential_id=ref, requesting_kind="agent_adapter")
+        == "rotated-token"
+    )
