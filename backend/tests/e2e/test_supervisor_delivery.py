@@ -205,6 +205,11 @@ async def test_read_only_delivered_results_with_live_permissions(
     messages = await call(unrelated["read_task_inbox"])
     assert messages and "result_ref" not in messages[0]
     assert await call(unrelated["read_task_result"], result_ref=reference) == denied
+    # Even authentic replay to a separate root does not extend the other mandate.
+    replay = {"source_task_id": producer["task_id"], "topic": "result", "after": 0}
+    assert (await member.post(f"{base}/tasks/{other}/subscribe", json=replay)).is_success
+    assert (await call(unrelated["read_task_inbox"]))[0]["result_ref"] == reference
+    assert await call(unrelated["read_task_result"], result_ref=reference) == denied
 
     revoked = {"enabled": False, "allowed_user_ids": [], "allowed_tools": []}
     assert (await admin.put(path + "/policy", json=revoked)).is_success
@@ -267,6 +272,22 @@ async def test_only_opted_in_results_wake_the_supervisor_once(
     assert follow["follows"] == root["task_id"] and follow["instance_id"] == root["instance_id"]
     resumed = await claim(session_factory, follow["attempt_id"], batch=True)
     active = await tools_for(session_factory, client, resumed)
+    actor = (await client.get("/api/v1/auth/me")).json()["id"]
+    binding = {
+        "enabled": True,
+        "kind": "workflow",
+        "workspace_id": ws,
+        "agent_id": "supervisor",
+        "endpoint": "https://example.invalid/v1",
+        "user_ids": [actor],
+        "credential_id": "test-only",
+    }
+    monkeypatch.setitem(config.multi_agent, "external", {"test": binding})
+    restricted = f"{base}/tasks/{follow['task_id']}"
+    body = {"agent_id": "supervisor", "content": "another", "client_message_id": "another"}
+    assert (await client.post(restricted + "/delegate", json=body)).status_code == 409
+    external = await client.post(restricted + "/external", json={**body, "target": "test"})
+    assert external.status_code == 409
     (message,) = await call(active["read_task_inbox"])
     assert message["result_ref"] == completed["result_ref"]
     reader = active["read_task_result"]
@@ -281,3 +302,17 @@ async def test_only_opted_in_results_wake_the_supervisor_once(
     async with session_factory.begin() as db:
         assert await ExecutionAttemptRepository(db).finish(resumed, "completed")
     assert [row["status"] for row in await follows()] == ["completed"]
+    # A new user request can still hand off work on the same instance.
+    manual = await client.post(
+        path + "/messages",
+        json={
+            "content": "start again",
+            "client_message_id": "manual",
+            "recipient_instance_id": root["instance_id"],
+            "task_id": root["task_id"],
+            "goal_revision": 1,
+        },
+    )
+    assert manual.is_success, manual.text
+    delegated = await client.post(f"{base}/tasks/{manual.json()['task_id']}/delegate", json=body)
+    assert delegated.is_success, delegated.text

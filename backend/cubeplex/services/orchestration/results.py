@@ -65,6 +65,7 @@ async def authorized_result(
             .join(AgentDelivery, col(AgentDelivery.message_id) == AgentMessage.id)
             .where(
                 AgentTask.conversation_id == reader.conversation_id,
+                AgentTask.root_task_id == reader.root_task_id,
                 AgentDelivery.org_id == ctx.org_id,
                 AgentDelivery.workspace_id == ctx.workspace_id,
                 AgentDelivery.recipient_task_id == recipient,
