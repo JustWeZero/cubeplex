@@ -35,7 +35,9 @@ async def test_publish_restore_and_revoke(four_layer_admin_and_member: Clients) 
 
 @pytest.mark.asyncio
 async def test_instance_pins_revision_and_respects_policy(
-    four_layer_admin_and_member: Clients, monkeypatch: pytest.MonkeyPatch
+    four_layer_admin_and_member: Clients,
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     from cubeplex.config import config
 
@@ -73,9 +75,24 @@ async def test_instance_pins_revision_and_respects_policy(
             conv + "/messages", json={**body, "agent_id": "unknown", "client_message_id": "five"}
         )
     ).status_code == 404
+    from cubeplex.models.execution_attempt import ExecutionAttempt
+    from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
+
+    async with session_factory.begin() as db:
+        attempt = await db.get(ExecutionAttempt, first.json()["attempt_id"])
+        assert attempt
+        attempt.queue = attempt.id
+        repo = ExecutionAttemptRepository(db)
+        command = await repo.reserve(attempt.id)
+        assert command and await repo.claim(command)
+    steering = {"run_id": first.json()["run_id"], "steer_id": "before", "content": "hello"}
+    assert (await member.post(conv + "/steer", json=steering)).status_code == 202
     await admin.put(
         path + "/policy", json={"enabled": False, "allowed_tools": [], "allowed_user_ids": []}
     )
+    assert (
+        await member.post(conv + "/steer", json={**steering, "steer_id": "after"})
+    ).status_code == 404
     assert (await member.get(conv + "/bootstrap")).json()["roots"] == []
     assert (await member.post(conv + "/messages", json=body)).status_code == 404
     assert (await member.get(conv + "/instances")).json() == []
@@ -105,7 +122,7 @@ async def test_worker_runs_pinned_roles_after_republish(
     seen = []
 
     def reply(messages: Any, model: Any, prompt: str, tools: Any) -> Any:
-        seen.append((prompt.splitlines()[-1], [tool.name for tool in tools or []]))
+        seen.append((model.id, prompt.splitlines()[-1], [tool.name for tool in tools or []]))
         return faux_assistant_message([faux_text("done")], stop_reason="stop")
 
     def provider(*args: Any, **kwargs: Any) -> FauxProvider:
@@ -114,52 +131,77 @@ async def test_worker_runs_pinned_roles_after_republish(
         return result
 
     monkeypatch.setattr("cubeplex.llm.builder.build_provider", provider)
-    for key in ("lite", "pro"):
-        draft = {
-            "name": key,
-            "model_id": key,
-            "system_prompt": "pinned " + key,
-            "tools": ["calculator"],
-        }
-        role = (await admin.post(base + "/agents", json=draft)).json()
-        path = base + "/agents/" + role["id"]
-        await admin.put(
-            path + "/policy",
-            json={"enabled": True, "allowed_user_ids": [], "allowed_tools": ["calculator"]},
-        )
-        assert (await admin.post(path + "/test", json={"message": "preview"})).json() == {
-            "answer": "done"
-        }
-        assert not (await member.get(conv + "/bootstrap")).json()["active_runs"]
-        await admin.post(path + "/publish", json={"name": "first"})
-        result = (
-            await member.post(
-                conv + "/messages",
-                json={"agent_id": role["id"], "client_message_id": key, "content": "hello"},
+    from sqlmodel import select
+
+    from cubeplex.models import Workspace
+    from cubeplex.models.org_settings import MODEL_PRESETS_KEY, OrgSettings
+    from tests.e2e.conftest import persisted_admission_models
+
+    async with session_factory() as db:
+        workspace = await db.get(Workspace, ws)
+        assert workspace
+        async with persisted_admission_models(db, workspace.org_id):
+            settings = await db.scalar(
+                select(OrgSettings).where(
+                    OrgSettings.org_id == workspace.org_id, OrgSettings.key == MODEL_PRESETS_KEY
+                )
             )
-        ).json()
-        await admin.put(path + "/draft", json={**draft, "system_prompt": "later"})
-        await admin.post(path + "/publish", json={"name": "second"})
-        if key == "pro":
-            await admin.put(
-                path + "/policy",
-                json={"enabled": True, "allowed_user_ids": [], "allowed_tools": []},
-            )
-        async with session_factory.begin() as db:
-            attempt = await db.get(ExecutionAttempt, result["attempt_id"])
-            assert attempt and attempt.agent_version == 1
-            attempt.queue = attempt.id
-            repo = ExecutionAttemptRepository(db)
-            command = await repo.reserve(attempt.id)
-            assert command
-            lease = await repo.claim(command)
-            assert lease
-        await execute_step(lease)
+            assert settings
+            settings.value = {
+                **settings.value,
+                "custom_presets": [
+                    {"label": key, "primary": "provider/" + key, "fallbacks": [], "description": ""}
+                    for key in ("first", "next")
+                ],
+                "default_preset": "first",
+            }
+            await db.commit()
+            for key in ("first", "next"):
+                draft = {
+                    "name": key,
+                    "model_id": key,
+                    "system_prompt": "pinned " + key,
+                    "tools": ["calculator"],
+                }
+                role = (await admin.post(base + "/agents", json=draft)).json()
+                path = base + "/agents/" + role["id"]
+                await admin.put(
+                    path + "/policy",
+                    json={"enabled": True, "allowed_user_ids": [], "allowed_tools": ["calculator"]},
+                )
+                assert (await admin.post(path + "/test", json={"message": "preview"})).json() == {
+                    "answer": "done"
+                }
+                assert not (await member.get(conv + "/bootstrap")).json()["active_runs"]
+                await admin.post(path + "/publish", json={"name": "first"})
+                result = (
+                    await member.post(
+                        conv + "/messages",
+                        json={"agent_id": role["id"], "client_message_id": key, "content": "hello"},
+                    )
+                ).json()
+                await admin.put(path + "/draft", json={**draft, "system_prompt": "later"})
+                await admin.post(path + "/publish", json={"name": "second"})
+                if key == "next":
+                    await admin.put(
+                        path + "/policy",
+                        json={"enabled": True, "allowed_user_ids": [], "allowed_tools": []},
+                    )
+                async with session_factory.begin() as worker_db:
+                    attempt = await worker_db.get(ExecutionAttempt, result["attempt_id"])
+                    assert attempt and attempt.agent_version == 1
+                    attempt.queue = attempt.id
+                    repo = ExecutionAttemptRepository(worker_db)
+                    command = await repo.reserve(attempt.id)
+                    assert command
+                    lease = await repo.claim(command)
+                    assert lease
+                await execute_step(lease)
     assert seen == [
-        ("pinned lite", []),
-        ("pinned lite", ["calculator"]),
-        ("pinned pro", []),
-        ("pinned pro", []),
+        ("first", "pinned first", []),
+        ("first", "pinned first", ["calculator"]),
+        ("next", "pinned next", []),
+        ("next", "pinned next", []),
     ]
     history = (await member.get(conv + "/bootstrap")).json()
     assert len(history["messages"]) == 4

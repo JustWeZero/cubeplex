@@ -73,10 +73,12 @@ class WorkerInputs:
             )
             await repo.mark_owned_injected(row_id=input_id, owner=self.owner)
 
-    async def drain(self) -> bool:
+    async def drain(self, attempt: ExecutionAttempt, actor: str) -> bool:
         async with async_session_maker.begin() as db:
             if not await ExecutionAttemptRepository(db).renew(self.lease):
                 return False
+            if attempt.agent_id != "supervisor":
+                await live_tools(db, attempt, actor)
             if self.session is None:
                 return True
             repo = SteeringMessageRepository(
@@ -210,12 +212,9 @@ async def execute_step(lease: ExecutionLease) -> None:
                 except TimeoutError:
                     pass
                 wakeup.clear()
-                if not task.done() and not await inputs.drain():
+                if not task.done() and not await inputs.drain(attempt, admission.actor_user_id):
                     task.cancel()
                     break
-                if not task.done() and attempt.agent_id != "supervisor":
-                    async with async_session_maker() as db:
-                        await live_tools(db, attempt, admission.actor_user_id)
             watcher.cancel()
         if not task.cancelled():
             pending = task.result()
