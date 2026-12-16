@@ -1,0 +1,129 @@
+<article id="results" data-keywords="Supervisor 主智能体 子智能体 子任务 结果 成果 引用 result_ref 文件 安全渲染">
+  <h1>{{ t("读取与展示结果", "Read and display results") }}</h1>
+  <p class="lead">{{ t("用同一套接口展示主智能体和子智能体的成果。聊天回复、任务进度和可供业务使用的结果分别处理。",
+                      "Use the same API for Supervisor and specialist results. Keep chat replies, "
+                      "progress and business data separate.") }}</p>
+  <h2>{{ t("先确定归属", "Identify the producer") }}</h2>
+  {{ api("GET", conversation + "/graph") }}
+  <p>{{ t("按 task_id 关联 tasks 和 attempts。agent_id 为 supervisor 时是主智能体，其他值是专业角色。"
+          "parent_task_id 表示可见的委派关系。",
+          "Join tasks and attempts by task_id. The supervisor agent_id identifies the Supervisor. "
+          "Other IDs identify specialists. parent_task_id records visible delegation.") }}</p>
+  <p>{{ t("同一角色可以并行运行。用 instance_id 区分实例，保留每个 attempt_id 的版本。角色也可被直接点名，父任务还可能因权限不可见，不能仅凭父字段为空推断角色。",
+          "Roles may run in parallel. Keep instance_id and each attempt_id. A specialist can be "
+          "addressed directly and permissions may hide a parent. A null parent cannot identify "
+          "the Supervisor.") }}</p>
+  <h2>{{ t("内联与引用", "Inline and referenced results") }}</h2>
+  <table>
+    <thead><tr>
+      <th>{{ t("来源", "Source") }}</th><th>{{ t("读取方式", "How to read it") }}</th>
+    </tr></thead>
+    <tbody>
+      <tr><td><code>task_updated</code></td><td>{{ t(
+        "完整结果按 UTF-8 序列化后不超过 4 KiB 时，data.result 可直接使用。data.result_ref 标识同一结果。",
+        "If the serialized UTF-8 envelope is at most 4 KiB, data.result can carry it inline. "
+        "data.result_ref identifies that result.") }}</td></tr>
+      <tr><td><code>tasks[]</code></td><td>{{ t(
+        "状态为 completed 时，用 result_ref 回查。这里的 result 是短文本或 null，不能当成事件的结构化结果。",
+        "On completed tasks, look up result_ref. Here result is a short string or null, "
+        "unlike the structured event envelope.") }}</td></tr>
+      <tr><td>{{ t("大结果与收件箱", "Large results and inbox") }}</td><td>{{ t(
+        "大结果事件只带引用。收件箱里的结果通知也只提供引用和文件信息。每次读取都会重新鉴权。",
+        "Large results arrive by reference. Inbox notifications carry references and file "
+        "metadata. Each retrieval checks current access.") }}</td></tr>
+    </tbody>
+  </table>
+  {{ api("GET", "/results/{result_id}") }}
+  <p>{{ t("用 result_ref 填充路径中的 result_id。返回对象与内联对象格式相同。",
+          "Use result_ref as result_id. The response matches the inline result format.") }}</p>
+  <pre data-label="{{ t('200 · 子任务返回的 JSON 结果', '200 · Specialist JSON result') }}">{
+  "result_id": "ares-00000000000002",
+  "type": "json",
+  "schema_version": "1",
+  "producer": {
+    "instance_id": "ains-00000000000002",
+    "attempt_id": "eat-00000000000002"
+  },
+  "data": [
+    {"label": "{{ t('已复核', 'Reviewed') }}", "value": 18},
+    {"label": "{{ t('待复核', 'Pending') }}", "value": 3}
+  ],
+  "validation": {"source": "unknown", "status": "unknown"},
+  "artifacts": [{"file_id": "mfile-00000000000001", "version": 2}]
+}</pre>
+  <h2>{{ t("安全渲染", "Render safely") }}</h2>
+  <ol>
+    <li>{{ t("只应用当前可见任务的完成结果。核对 task_id、goal_revision、result_id 和 producer 的实例及尝试 ID。旧请求迟到时再检查一次。",
+            "For a visible, completed task, verify task_id, goal_revision, result_id and the "
+            "producer instance and attempt IDs. Recheck late responses.") }}</li>
+    <li>{{ t("type 为 json 且 schema_version 为字符串 1 时，先校验业务字段。上例可显示为条形图，其他对象数组可用表格。unknown 表示校验依据未知。",
+            "For type json and schema_version string 1, validate business fields first. The sample "
+            "can drive a bar chart. Other record arrays can use tables. Unknown validation "
+            "means there is no verified evidence.") }}</li>
+    <li>{{ t("text 或不支持的结构用 textContent 展示纯文本。禁止执行模型生成的 HTML、脚本或组件。文件的 version 与结果契约版本独立。",
+            "Use textContent for text or unsupported shapes. Never execute generated HTML, scripts "
+            "or components. A file version is independent of the result schema version.") }}</li>
+  </ol>
+  {{ api("GET", "/managed-files/{file_id}/versions/{version}") }}
+  {{ api("GET", "/file-operations", "?task_id=…") }}
+  <p>{{ t("按 artifacts 中的 file_id 和 version 下载授权版本。文件操作记录也可按 file_id 查询。遇到 404 时清除失效展示，按当前权限刷新任务。",
+          "Download the authorized file_id and version from artifacts. The operation log also "
+          "accepts file_id. On 404, remove stale output and refresh the task view.") }}</p>
+</article>
+<article id="events" data-keywords="事件 SSE 游标 续传 恢复 断线 撤权 授权错误 Last-Event-ID result_ref">
+  <h1>{{ t("事件续传与权限", "Replay events and handle access changes") }}</h1>
+  <p class="lead">{{ t("先加载授权快照。此后只从最后成功应用的游标恢复。页面重新打开、网络中断和后台任务完成都遵守同一规则。",
+                      "Start with an authorized snapshot. Resume only after the last update "
+                      "successfully applied to the view.") }}</p>
+  <h2>{{ t("建立快照", "Get the snapshot") }}</h2>
+  {{ api("GET", conversation + "/bootstrap") }}
+  <p>{{ t("读取 messages、roots、tasks、active_runs、pending_approvals 和 cursor。"
+          "按会话、用户和筛选范围隔离状态，不能只保存一个 currentRunId。",
+          "Read messages, roots, tasks, active_runs, pending_approvals and cursor. Partition by "
+          "conversation, actor and filter. Keep multiple concurrent runs.") }}</p>
+  <p>{{ t("任务图可用 GET /graph?root_task_id=… 筛选。bootstrap 和 stream 的筛选参数是 task_id 与 instance_id。"
+          "切换筛选后要先重取对应快照。",
+          "The graph accepts root_task_id. The bootstrap and stream endpoints accept task_id "
+          "and instance_id. Fetch a new snapshot whenever the filter changes.") }}</p>
+  <h2>{{ t("从 cursor 之后开始", "Resume after cursor") }}</h2>
+  {{ api("GET", conversation + "/stream") }}
+  <pre data-label="{{ t('请求头 · 假设快照 cursor 为 100', 'Headers · Snapshot cursor 100') }}">
+Accept: text/event-stream
+Last-Event-ID: 100</pre>
+  {% set frame = {
+    "conversation_id": "conv-00000000000001", "task_id": "tsk-00000000000002",
+    "session_id": "ains-00000000000002", "instance_id": "ains-00000000000002",
+    "attempt_id": "eat-00000000000002", "run_id": "c6f14128-5711-48fd-bbe1-eee4d42ae55b",
+    "type": "task_updated", "event_id": "cevt-00000000000101", "sequence": "101",
+    "data": {"status": "completed", "goal_revision": 1, "result_ref": "ares-00000000000002"}
+  } %}
+  <pre class="wrap" data-label="{{ t('SSE · 引用示例', 'SSE · Reference example') }}">id: 101
+data: {{ frame | tojson }}
+
+</pre>
+  <p>{{ t("浏览器可用 fetch 设置请求头，按 UTF-8 解码，累积到空行再解析整帧。代理需关闭 SSE 缓冲。单次 Run 流使用 Redis ID，不能与会话游标混用。",
+          "Use fetch to set headers. Decode UTF-8 incrementally and parse complete frames at "
+          "blank lines. Disable SSE buffering in proxies. A single-run stream uses Redis IDs "
+          "and has a separate cursor.") }}</p>
+  <h2>{{ t("更新顺序", "Apply in order") }}</h2>
+  <ol>
+    <li>{{ t("检查会话 ID 与 SSE id 和 sequence 的一致性。cursor、id、sequence 均为十进制字符串，比较大小时用 BigInt。筛选后允许跳号。",
+            "Check the conversation ID. SSE id must equal sequence. Compare decimal cursor, id "
+            "and sequence strings using BigInt. Filtering can introduce gaps.") }}</li>
+    <li>{{ t("按 event_id 去重。顺序应用更新，成功后把视图和游标一起保存。解析或更新失败时停止推进，从上个成功位置重新连接。",
+            "Deduplicate by event_id. Apply updates in order, then save state and cursor together. "
+            "If parsing or applying fails, reconnect from the last successful position.") }}</li>
+    <li>{{ t("心跳和 text_delta 不推进游标。文本片段按 run_id、attempt_id 和 data.fragment_no 合并，缺失片段由保存的消息校正。",
+            "Heartbeats and text_delta never advance the cursor. Merge by run_id, attempt_id "
+            "and data.fragment_no. Repair missing fragments from saved messages.") }}</li>
+  </ol>
+  <h2>{{ t("撤权与授权错误", "Revocation and access errors") }}</h2>
+  <p>{{ t("HTTP 409 或 snapshot_required 要求重取快照。收到 access_revoked、401、403 或权限变化时，"
+          "立即关闭流，清除旧消息、结果和文件缓存，取消未完成请求。",
+          "HTTP 409 or snapshot_required requires a new snapshot. On access_revoked, 401, 403 "
+          "or access changes, close the stream, clear messages, results and file caches and "
+          "cancel pending requests.") }}</p>
+  <p class="note">{{ t("只用剩余权限重新加载。游标和文件引用都不能授予访问权。不得用旧响应恢复已清除的内容。",
+                       "Reload only what is still permitted. A cursor or file reference grants "
+                       "no access. Discard late responses to revoked requests.") }}</p>
+</article>

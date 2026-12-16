@@ -126,6 +126,25 @@ Swagger 的 **Try it out** 会向当前部署发起真实请求，建议先用 `
 如果反向代理会去掉 URL 前缀，请将 ASGI 的 `root_path` 设为该前缀，并转发上述路径
 及其子路径，包括 `/docs/oauth2-redirect`。
 
+如果同事无法访问后端，请在 Swagger UI 选择**下载离线接口手册**，或通过
+`GET /docs/offline` 下载。只需复制 `cubeplex-api.html` 这一个文件，用已启用
+JavaScript 的浏览器双击打开。文件内含中英文接入指南和 OpenAPI 定义。按 `/`
+搜索路径、字段或主题，例如 `result_ref`。选择**导出 OpenAPI** 可得到 JSON。
+手册不会调用 API。
+
+无需启动后端也可生成两个文件。请使用与部署环境相同的版本、配置和已安装扩展。
+
+```bash
+# 已安装依赖的源码环境，在 backend/ 下运行
+uv run --frozen cubeplex export-api-docs --output-dir ../tmp/exports
+
+# 后端镜像内，在 /app 下运行，输出目录需可写
+python -m cubeplex.cli export-api-docs --output-dir /tmp/exports
+```
+
+两条命令均写出 `cubeplex-api.html` 和 `openapi.json`。升级或更换扩展后请重新生成。
+文件包含当前版本的接口信息，请仅向需要的同事分发，示例中勿填入个人密钥或会话 Cookie。
+
 ## 认证与会话
 
 ```yaml

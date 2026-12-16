@@ -1,11 +1,21 @@
 """Public API documentation must work behind a proxy without internet access."""
 
+import json
 import re
+from pathlib import Path
 
 import httpx
 import pytest
+from click.testing import CliRunner
 
 from cubeplex.api.app import create_app
+from cubeplex.cli import main
+
+
+def _embedded_schema(html: str) -> object:
+    embedded = re.search(r'<script id="openapi" type="application/json">(.*?)</script>', html, re.S)
+    assert embedded
+    return json.loads(embedded[1])
 
 
 @pytest.mark.parametrize("prefix", ["", "/intranet"])
@@ -16,7 +26,7 @@ async def test_api_docs_serve_all_dependencies_under_the_proxy_prefix(prefix: st
             response = await client.get(prefix + page)
             assert response.status_code == 200
             assert f"{prefix}/openapi.json" in response.text
-            assets = re.findall(r'(?:src|href)="([^"]+)"', response.text)
+            assets = re.findall(r'<(?:link|script)\b[^>]+(?:src|href)="([^"]+)"', response.text)
             assert any(url.endswith(".js") for url in assets)
             for url in assets:
                 assert url.startswith(prefix + "/") and not url.startswith("//")
@@ -24,6 +34,7 @@ async def test_api_docs_serve_all_dependencies_under_the_proxy_prefix(prefix: st
                 assert asset.status_code == 200
                 assert "text/html" not in asset.headers["content-type"]
             if page == "/docs":
+                assert f'href="{prefix}/docs/offline"' in response.text
                 assert '"validatorUrl": null' in response.text
                 redirect_url = f"{prefix}/docs/oauth2-redirect"
                 assert redirect_url in response.text
@@ -35,3 +46,30 @@ async def test_api_docs_serve_all_dependencies_under_the_proxy_prefix(prefix: st
         schema = (await client.get(prefix + "/openapi.json")).json()
         assert "/health/live" in schema["paths"]
         assert "/docs" not in schema["paths"]
+        download = await client.get(prefix + "/docs/offline")
+        assert _embedded_schema(download.text) == schema
+
+
+async def test_portable_docs_match_the_started_api(
+    unauthenticated_memory_client: httpx.AsyncClient, tmp_path: Path
+) -> None:
+    client = unauthenticated_memory_client
+    live = (await client.get("/openapi.json")).json()
+    assert "/api/v1/auth/me" in live["paths"]
+    assert "/api/v1/ws/{workspace_id}/results/{result_id}" in live["paths"]
+
+    directory = tmp_path / "exports"
+    result = CliRunner().invoke(main, ["export-api-docs", "--output-dir", str(directory)])
+    assert result.exit_code == 0, result.output
+    assert json.loads((directory / "openapi.json").read_text(encoding="utf-8")) == live
+    html = (directory / "cubeplex-api.html").read_text(encoding="utf-8")
+    assert _embedded_schema(html) == live
+    assert not re.search(r'<(?:script|link|img)\b[^>]+(?:src|href)="(?!data:)', html)
+    for method, path in re.findall(r'href="#api/([A-Z]+)(/[^"]+)"', html):
+        assert method.lower() in live["paths"][path], f"Broken guide entry for {method} {path}"
+
+    download = await client.get("/docs/offline")
+    assert download.status_code == 200
+    assert 'attachment; filename="cubeplex-api.html"' == download.headers["content-disposition"]
+    assert download.text == html
+    assert not any(value in html for value in client.cookies.values())

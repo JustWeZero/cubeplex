@@ -1,0 +1,174 @@
+{% set workspace = "/api/v1/ws/{workspace_id}" %}
+{% set conversation = "/conversations/{conversation_id}" %}
+{% set task = "/tasks/{task_id}" %}
+{% macro api(method, path, query="") -%}
+  {% set full = path if path.startswith("/api/") else workspace + path %}
+  <a class="request" href="#api/{{ method }}{{ full }}">
+    <span class="method" data-method="{{ method }}">{{ method }}</span>
+    <span>{{ path }}{{ query }}</span>
+  </a>
+{%- endmacro %}
+{% for lang in ["zh-Hans", "en"] %}
+{% macro t(zh, en) -%}{{ zh if lang == "zh-Hans" else en }}{%- endmacro %}
+<template lang="{{ lang }}">
+  <article id="start" data-keywords="快速入门 Supervisor 主智能体 接口 接入 认证">
+    <h1>{{ t("接入多智能体会话", "Start a multi-agent conversation") }}</h1>
+    <p class="lead">{{ t(
+      "先给主智能体 Supervisor 发一条消息，再用返回的任务 ID 跟踪进度和读取成果。点击接口路径可查看参数和响应。",
+      "Send a message to the Supervisor, then track the task and retrieve its result. "
+      "Select a path to inspect its inputs and responses.") }}</p>
+    <h2>{{ t("1. 选定工作空间", "1. Choose a workspace") }}</h2>
+    {{ api("GET", "/api/v1/workspaces") }}
+    <p>{{ t("从返回列表选取工作空间的 id。以下简写路径都以",
+            "Pick an id from the response. Short paths in this guide start with") }}
+      <code>{{ workspace }}</code>{{ t("。示例 ID 仅供演示，请换成服务返回的值。",
+                                      ". Replace sample IDs with values from your server.") }}</p>
+    <p>{{ t("服务端使用个人 API 密钥时，发送", "For a personal key, send") }}
+      <code>Authorization: Bearer &lt;token&gt;</code>{{ t(
+        "。浏览器宜复用同源登录会话，写请求要用当前 CSRF Cookie 的值设置",
+        " from the server. In a browser, use the signed-in same-origin session. "
+        "For writes, copy the current CSRF cookie value into") }}
+      <code>X-CSRF-Token</code>{{ t("。不要把密钥写进前端或手册。",
+                                    ". Keep keys out of client bundles and this file.") }}</p>
+    <h2>{{ t("2. 新建会话", "2. Create a conversation") }}</h2>
+    {{ api("POST", "/conversations", "?multi_agent=true") }}
+    <p>{{ t("用查询参数开启多智能体模式，无需请求体。已有会话保持原模式。管理员需启用该工作空间，并运行派发器与执行 Worker。",
+            "Use the query parameter with no request body. Existing conversations keep their mode. "
+            "Ask an admin to enable this workspace and run the dispatcher and workers.") }}</p>
+    <pre data-label="{{ t('201 · 响应节选', '201 · Response excerpt') }}">{
+  "id": "conv-00000000000001",
+  "multi_agent": true
+}</pre>
+    <h2>{{ t("3. 向 Supervisor 发送消息", "3. Message the Supervisor") }}</h2>
+    {{ api("POST", conversation + "/messages") }}
+    <p>{{ t("把上一步的 id 填入 conversation_id。省略 agent_id 和收件实例时，消息发给 Supervisor。",
+            "Use the returned id as conversation_id. Omit agent_id and the recipient instance "
+            "to reach the Supervisor.") }}</p>
+    <pre data-label="{{ t('请求体', 'Request body') }} · application/json">{
+  "client_message_id": "orders-2026-001",
+  "content": "{{ t('汇总今天的订单，标出需要复核的项目。', 'Summarize today’s orders for review.') }}"
+}</pre>
+    <pre data-label="{{ t('200 · 受理响应', '200 · Admission response') }}">{
+  "run_id": "7508e03f-4920-4604-a1be-f131cc62a2a5",
+  "status": "queued",
+  "task_id": "tsk-00000000000001",
+  "agent_id": "supervisor",
+  "instance_id": "ains-00000000000001",
+  "session_id": "ains-00000000000001",
+  "attempt_id": "eat-00000000000001"
+}</pre>
+    <p>{{ t("每条新消息用唯一 client_message_id。网络超时后，原样重发同一请求。同键更改内容或目标会冲突。queued 表示已受理。",
+            "Use a unique client_message_id for each new message. After a timeout, repeat the "
+            "identical request. Reusing a key with a changed payload or target can conflict. "
+            "Queued means the request was admitted.") }}</p>
+    <h2>{{ t("4. 获取进度和成果", "4. Track progress and results") }}</h2>
+    {{ api("GET", conversation + "/bootstrap") }}
+    <p>{{ t("在 tasks 中按 task_id 找到目标。用", "Find the task by task_id in tasks. Use") }}
+      <a href="#guide/events">{{ t("会话流续传", "the conversation stream") }}</a>
+      {{ t("接收更新。任务完成后，按 result_ref", "for updates. On completion, use result_ref to") }}
+      <a href="#guide/results">{{ t("读取成果", "retrieve results") }}</a>{{ t("。", ".") }}</p>
+    <details>
+      <summary>{{ t("完整示例 · Python 标准库", "Complete example · Python standard library") }}</summary>
+      <p>{{ t("在受信任的服务端配置 API 根地址、工作空间 ID 和密钥环境变量，再运行此示例。程序会新建会话并发送一条消息。",
+              "Set the API origin, workspace ID and token in the server environment. "
+              "This example creates a conversation and submits one message.") }}</p>
+      <pre data-label="Python 3">import json
+import os
+import uuid
+from urllib.request import Request, urlopen
+
+base = os.environ["CUBEPLEX_API_URL"].rstrip("/")
+ws = base + "/api/v1/ws/" + os.environ["CUBEPLEX_WORKSPACE_ID"]
+token = os.environ["CUBEPLEX_TOKEN"]
+
+def call(method, path, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+    with urlopen(Request(ws + path, data, headers, method=method), timeout=30) as r:
+        return json.load(r)
+
+cid = call("POST", "/conversations?multi_agent=true")["id"]
+path = "/conversations/" + cid
+body = {
+    "client_message_id": str(uuid.uuid4()),
+    "content": "{{ t('请概述你的职责。','Describe your role.') }}"
+}
+job = call("POST", path + "/messages", body)
+print(cid, job["task_id"], job["status"])
+print(call("GET", path + "/bootstrap")["cursor"])</pre>
+    </details>
+  </article>
+
+  <article id="roles" data-keywords="专业智能体 子智能体 角色 发布 委派 子任务 Supervisor 任务依赖">
+    <h1>{{ t("角色与子任务委派", "Roles and delegation") }}</h1>
+    <p class="lead">{{ t("工作空间管理员定义专业角色。获准的成员可以直接给角色发消息，也可以从现有任务委派子任务。",
+                        "Workspace admins define specialists. Authorized members can message them "
+                        "directly or delegate a child task.") }}</p>
+    <h2>{{ t("配置专业角色", "Configure a specialist") }}</h2>
+    {{ api("GET", "/model-presets") }}
+    {{ api("POST", "/agents") }}
+    <p>{{ t("用 presets 中可用的 key 填写 model_id。先约定结果字段、单位和空值含义，再把要求写入 system_prompt。",
+            "Set model_id to an available key from presets. Define fields, units and the meaning "
+            "of missing values in system_prompt.") }}</p>
+    <pre data-label="{{ t('角色草稿', 'Role draft') }}">{
+  "name": "{{ t('订单复核', 'Order reviewer') }}",
+  "model_id": "pro",
+  "system_prompt": "{{ t('按状态统计订单，输出 JSON 数组，每项包含 label 和 value。',
+                         'Return counts by status as a JSON array with label and value.') }}",
+  "tools": [],
+  "skills": [],
+  "output_schema": {"type": "array"}
+}</pre>
+    <p>{{ t("创建后使用响应中的 id。策略实时生效，allowed_user_ids 为空时允许所有工作空间成员。部署受限角色时，先设策略再发布。",
+            "Use id from the response. The policy applies immediately. Empty allowed_user_ids "
+            "permits every member. Set a restrictive policy before publishing.") }}</p>
+    {{ api("PUT", "/agents/{agent_id}/policy") }}
+    <pre data-label="{{ t('限制成员和工具', 'Restrict members and tools') }}">{
+  "enabled": true,
+  "allowed_user_ids": ["usr-00000000000001"],
+  "allowed_tools": []
+}</pre>
+    {{ api("POST", "/agents/{agent_id}/publish") }}
+    <pre data-label="{{ t('发布版本', 'Publish a revision') }}">{"name": "v1"}</pre>
+    <p>{{ t("成员从 GET /agents 选取已发布、可用的角色。发布的工具还需要当前策略允许。仅配置 output_schema 不能证明模型输出已经通过业务校验。",
+            "Members select an available published role from GET /agents. Published tools also "
+            "need policy permission. Validate the output even with output_schema set.") }}</p>
+    <h2>{{ t("委派子任务", "Delegate a child task") }}</h2>
+    {{ api("POST", task + "/delegate") }}
+    <p>{{ t("将仍处于 queued、running 或 waiting 的父任务 ID 填入路径。"
+            "子任务使用新实例，返回自己的 task_id、parent_task_id 和 root_task_id。",
+            "Use the parent task ID while it is queued, running or waiting. The child gets a new "
+            "instance and returns its own task_id, parent_task_id and root_task_id.") }}</p>
+    <pre data-label="{{ t('委派请求', 'Delegation request') }}">{
+  "client_message_id": "orders-review-001",
+  "agent_id": "adef-00000000000001",
+  "content": "{{ t('复核已提供的订单。', 'Review the supplied orders.') }}",
+  "start_after": [],
+  "submit_after": []
+}</pre>
+    <p>{{ t("根任务算第一层，最多三层。start_after 指定启动前必须完成的任务，submit_after 指定提交前必须完成的任务。两者都填同一根任务内的任务 ID。",
+            "The root counts as level one of three. start_after delays the start. submit_after "
+            "holds submission. Supply task IDs from the same root for both lists.") }}</p>
+    <h2>{{ t("直接发送与追问", "Direct messages and follow-ups") }}</h2>
+    {{ api("GET", conversation + "/instances") }}
+    {{ api("POST", conversation + "/messages") }}
+    <p>{{ t("给专业角色发消息时传 agent_id。instance_policy 取 auto 时优先复用兼容实例，"
+            "new 新建上下文，reuse 要求传 recipient_instance_id。仅传实例 ID 也会复用。",
+            "Address a role with agent_id. instance_policy auto prefers a compatible instance, "
+            "new isolates context and reuse requires recipient_instance_id. A recipient ID "
+            "alone also selects reuse.") }}</p>
+    <p>{{ t("追问时选 reusable 为 true 的实例，传原任务的 task_id、goal_revision 和实例 ID。新任务通过 follows 关联原任务。",
+            "For follow-ups, select an instance with reusable=true and include the original "
+            "task_id, goal_revision and instance ID. The new task links via follows.") }}</p>
+    <pre data-label="{{ t('追问请求', 'Follow-up request') }}">{
+  "client_message_id": "orders-review-002",
+  "content": "{{ t('补充异常原因。', 'Add reasons for exceptions.') }}",
+  "recipient_instance_id": "ains-00000000000002",
+  "task_id": "tsk-00000000000002",
+  "goal_revision": 1
+}</pre>
+  </article>
+  {% include "api-results.html" %}
+  {% include "api-controls.html" %}
+</template>
+{% endfor %}

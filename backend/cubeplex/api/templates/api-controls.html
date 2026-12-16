@@ -1,0 +1,119 @@
+<article id="controls" data-keywords="状态 审批 问题 重试 停止 取消 任务 冲突">
+  <h1>{{ t("任务状态与审批", "Task states and approvals") }}</h1>
+  <p class="lead">{{ t("从当前任务获取状态和目标版本。保留各次尝试的历史，允许用户在其他任务进行中继续输入。",
+                      "Read status and goal revision from the current task. Keep earlier attempts "
+                      "in history and allow further input while other tasks run.") }}</p>
+  {{ api("GET", task) }}
+  <h2>{{ t("按状态提供操作", "Offer actions by status") }}</h2>
+  <table>
+    <thead><tr><th>status</th><th>{{ t("含义与动作", "Meaning and action") }}</th></tr></thead>
+    <tbody>
+      {% for state, zh, en in [
+        ("queued", "已排队，等待 Worker。", "Queued for a worker."),
+        ("running", "正在执行，允许停止当前运行。", "Running. Offer to stop this run."),
+        ("blocked", "等待启动依赖，检查 start_after。", "Waiting for start_after dependencies."),
+        ("preparing", "等待提交条件，检查 submit_after。", "Waiting for submit_after requirements."),
+        ("waiting", "等待输入，查看审批列表。", "Waiting for input. Check pending approvals."),
+        ("reconciling", "正在核实上一次操作的结果，避免重复提交。",
+         "Checking an uncertain outcome. Avoid resubmission."),
+        ("completed", "完成后按 result_ref 读取成果。", "Read the result using result_ref."),
+        ("failed", "检查原因和外部影响后，再决定是否重试。", "Check the cause and effects before retrying."),
+        ("cancelled", "本地执行已取消，另查远端状态。", "Cancelled locally. Check remote state separately.")
+      ] %}
+      <tr><td><code>{{ state }}</code></td><td>{{ t(zh, en) }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <h2>{{ t("提交审批答复", "Answer an approval") }}</h2>
+  <p>{{ t("从 pending_approvals 选中一项，将它的 approval_id 放入路径。"
+          "沿用该问题的 attempt_id、version 和 question_id。answers 的键由问题决定。",
+          "Select an item in pending_approvals. Use its approval_id in the path and copy "
+          "attempt_id, version and question_id. Match answers to the question fields.") }}</p>
+  {{ api("POST", conversation + "/approvals/{approval_id}/answers") }}
+  <pre data-label="{{ t('示例答复', 'Example answer') }}">{
+  "attempt_id": "eat-00000000000002",
+  "version": 1,
+  "question_id": "review-choice",
+  "answer_id": "reply-001",
+  "answers": {"choice": "yes"}
+}</pre>
+  <p>{{ t("202 表示已排队。重发同一答复要保留 answer_id 和正文。收到 409 时刷新审批列表，不能用旧版本覆盖其他任务。",
+          "202 means queued. Preserve answer_id and the body on a retry. Refresh approvals on "
+          "409 and never apply a stale answer to another task.") }}</p>
+  <h2>{{ t("停止、取消和重试", "Stop, cancel or retry") }}</h2>
+  {{ api("POST", conversation + "/cancel") }}
+  <p>{{ t("传 run_id 停止单次运行，已交接的子任务可继续。取消整条分支时，对目标任务调用下方 cancel 接口。",
+          "Send run_id to stop one run. Admitted children may continue. To stop a branch, "
+          "call the task cancellation endpoint below.") }}</p>
+  {{ api("POST", task + "/cancel") }}
+  {{ api("POST", task + "/retry") }}
+  <pre data-label="{{ t('取消或重试请求', 'Cancel or retry body') }}">{
+  "goal_revision": 1,
+  "attempt_id": "eat-00000000000002"
+}</pre>
+  <p>{{ t("取消会覆盖未完成的后代。仅对符合条件的 failed 任务重试，最多三次。重试沿用 task_id，创建新的尝试。修订目标需额外传 content。",
+          "Cancellation covers unfinished descendants. Retry eligible failed tasks up to three "
+          "times. A retry keeps task_id with a new attempt. Revisions need content.") }}</p>
+  {{ api("POST", task + "/revise") }}
+  <p>{{ t("若状态或版本冲突，收到 409 后重新获取任务。422 时检查必填字段和类型，429 时延迟并限制重试次数。外部任务必须显式重新委派。",
+          "Reload on a 409 state or revision conflict. Check fields and types on 422. Back off "
+          "and limit retries on 429. Adapter tasks require a new explicit delegation.") }}</p>
+</article>
+<article id="external" data-keywords="外部服务 外部任务 Dify Hermes A2A 慢模型 超时 内网">
+  <h1>{{ t("外部服务与慢模型", "External services and slow models") }}</h1>
+  <p class="lead">{{ t("外部任务同时有本地任务状态与远端操作状态。保留两组信息，让用户知道哪些结果还需要核实。",
+                      "Show the local task status and the external operation state separately, "
+                      "so users can see what still needs verification.") }}</p>
+  <h2>{{ t("发起外部任务", "Start an external task") }}</h2>
+  {{ api("POST", task + "/external") }}
+  <p>{{ t("路径填父任务 ID。target 来自管理员为工作空间、角色和用户配置的连接。Dify、Hermes 和出站 A2A 默认关闭，远端凭据留在服务端。",
+          "Use the parent task ID. target names a binding configured for this workspace, "
+          "agent and user. Dify, Hermes and outbound A2A are off by default. Keep remote "
+          "credentials on the server.") }}</p>
+  <pre data-label="{{ t('外部委派', 'External delegation') }}">{
+  "target": "writer",
+  "agent_id": "adef-00000000000001",
+  "client_message_id": "orders-export-001",
+  "content": "{{ t('把已复核的摘要整理成简报。', 'Turn the reviewed summary into a brief.') }}"
+}</pre>
+  <h2>{{ t("分别查询两种状态", "Check both states") }}</h2>
+  <p>{{ t("下列路径均填新返回的子任务 ID。第一项返回本地 status，第二项返回操作的 state。",
+          "Use the returned child task ID in both paths. The first reports local status. "
+          "The second reports the operation state.") }}</p>
+  {{ api("GET", task) }}
+  {{ api("GET", task + "/external") }}
+  <pre data-label="{{ t('200 · 外部操作状态', '200 · External operation') }}">{
+  "operation_id": "xop-00000000000001",
+  "target": "writer",
+  "state": "unknown",
+  "remote_id_received": false
+}</pre>
+  <ul>
+    <li>{{ t("pending 表示尚待处理。success 表示外部操作成功，业务成果仍用本地 result_ref 读取。",
+             "Pending means awaiting processing. On success, read the local result_ref.") }}</li>
+    <li>{{ t("denied 表示本地拒绝，rejected 表示请求被拒。若有 reason，请按原因处理。"
+             "例如 attachment_unsupported 需检查附件能力，dify_credentials 需管理员检查连接凭据。",
+             "Denied means a local refusal. For rejected or denied operations, check reason "
+             "when present. Review file support for attachment_unsupported or ask an admin "
+             "to check the binding for dify_credentials.") }}</li>
+    <li>{{ t("本地取消会阻止发布。只有外部 state 为 cancelled 时才确认远端取消。unknown 或没有收到远端 ID 都不能排除远端已执行，先核实再重新委派。",
+             "Local cancellation prevents publication. Only an external state of cancelled "
+             "confirms remote cancellation. Unknown or a missing remote ID can still mean "
+             "work ran. Verify before delegating again.") }}</li>
+  </ul>
+  <h2>{{ t("等待慢模型", "Wait for a slow model") }}</h2>
+  <p>{{ t("受理后保持会话可用，显示排队、等待或运行状态。没有文本时也要处理心跳和审批。断线后按游标恢复，切勿自动再发一条新消息。",
+          "Keep the conversation usable and show its current state. Handle heartbeats and "
+          "approvals while the model is silent. Resume from the cursor without a new turn.") }}</p>
+  <p>{{ t("内网部署可在 API、派发器和 Worker 上统一设置下列参数。原生兼容 OpenAI 的模型，"
+          "默认读取间隔上限为 600 秒，单次尝试默认 900 秒，包含排队、工具和审批等待。",
+          "Use matching settings on the API, dispatcher and workers. Native OpenAI-compatible "
+          "models default to 600 seconds between reads. The default 900-second attempt budget "
+          "includes queuing, tool use and approvals.") }}</p>
+  <pre data-label="{{ t('示例 · 部署配置', 'Example · Deployment settings') }}">
+CUBEPLEX_MULTI_AGENT__MODEL_READ_TIMEOUT_SECONDS=660
+CUBEPLEX_MULTI_AGENT__ATTEMPT_TIMEOUT_SECONDS=1200</pre>
+  <p>{{ t("外部连接使用独立的 timeout_seconds，默认 20 秒，允许 1 至 900 秒。超时不保证模型服务已停止计算。",
+          "External bindings use their own timeout_seconds, default 20, range 1–900. "
+          "A timeout does not guarantee the model server stopped computing.") }}</p>
+</article>

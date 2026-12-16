@@ -135,6 +135,29 @@ Swagger reads the current CSRF cookie for writes and sends it as `X-CSRF-Token`.
 If a reverse proxy strips a URL prefix, set the ASGI `root_path` to that prefix
 and forward these paths and their subpaths, including `/docs/oauth2-redirect`.
 
+To share a reference with someone who cannot reach the backend, choose
+**Download offline API guide** in Swagger UI or download `GET /docs/offline`.
+Copy just `cubeplex-api.html` and open it in a browser with JavaScript enabled.
+The file includes the guide in Chinese and English and the OpenAPI definition.
+Press `/` to search for a path, field or topic such as `result_ref`. Select
+**Export OpenAPI** for the JSON. The file makes no API calls.
+
+To generate both files without starting the backend, use the same release,
+configuration and installed extensions as the deployment.
+
+```bash
+# From backend/ in a checkout with dependencies installed
+uv run --frozen cubeplex export-api-docs --output-dir ../tmp/exports
+
+# Inside the backend image, from /app, with a writable output directory
+python -m cubeplex.cli export-api-docs --output-dir /tmp/exports
+```
+
+Both commands write `cubeplex-api.html` and `openapi.json`. Regenerate after
+upgrades or extension changes. The files describe the installed API surface.
+Share them only with intended readers. Keep personal keys and session cookies
+out of examples.
+
 ## Auth & sessions
 
 ```yaml
