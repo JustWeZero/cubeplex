@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from typing import Any
 
@@ -103,7 +103,12 @@ class ConversationView:
             raise HTTPException(404, "Run not found")
 
     async def snapshot(
-        self, history_limit: int = 300, *, graph: bool = False, root_task_id: str | None = None
+        self,
+        history_limit: int = 300,
+        *,
+        graph: bool = False,
+        root_task_id: str | None = None,
+        run_id: str | None = None,
     ) -> dict[str, Any]:
         async with db.async_session_maker() as session:
             await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
@@ -121,6 +126,13 @@ class ConversationView:
             tasks = await task_views(session, attempts)
             children = {t["task_id"] for t in tasks if t["parent_task_id"]}
 
+            if run_id is not None:
+                run_task = next((a.task_id for a in attempts if a.run_id == run_id), None)
+                root_task_id = next(
+                    (t["root_task_id"] for t in tasks if t["task_id"] == run_task), None
+                )
+                if root_task_id is None:
+                    raise HTTPException(404, "Run not found")
             if root_task_id is not None:
                 tasks = [task for task in tasks if task["root_task_id"] == root_task_id]
             visible = {task["task_id"] for task in tasks}
@@ -255,7 +267,7 @@ class ConversationView:
                 raise HTTPException(409, "snapshot_required")
         return conv.event_cursor
 
-    async def stream(self, cursor: int) -> AsyncIterator[str]:
+    async def stream(self, cursor: int) -> AsyncGenerator[str]:
         while True:
             # Never keep a connection open while waiting for a slow consumer.
             async with db.async_session_maker() as session:

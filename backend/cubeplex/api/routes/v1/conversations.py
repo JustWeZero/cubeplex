@@ -2371,6 +2371,17 @@ async def execution_graph(
     )
 
 
+@router.get("/{conversation_id}/runs/{run_id}/graph")
+async def run_graph(
+    conversation_id: str,
+    run_id: str,
+    ctx: Annotated[RequestContext, Depends(require_member)],
+    response: Response,
+) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "private, no-store"
+    return await ConversationView(conversation_id, ctx).snapshot(graph=True, run_id=run_id)
+
+
 @router.get("/{conversation_id}/stream")
 async def stream_conversation(
     conversation_id: str,

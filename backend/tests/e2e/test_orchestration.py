@@ -104,7 +104,53 @@ async def test_dependencies_and_retry(
     retry = (await client.post(url, json=body)).json()
     assert retry["attempt_id"] != a["attempt_id"]
     assert (await client.post(url, json=body)).json() == retry
+    from cubeplex.auth.dependencies import request_context
+    from cubeplex.models import Conversation, User
+    from cubeplex.streams.conversation_view import ConversationView
+
+    graph_url = f"{base}/conversations/{cid}/graph"
+    before = (await client.get(graph_url)).json()
+    other = (
+        await client.post(
+            f"{base}/conversations/{cid}/messages",
+            json={"content": "second", "client_message_id": "other", "instance_policy": "new"},
+        )
+    ).json()
     await finish(retry, "completed")
+    restored = (await client.get(graph_url)).json()
+    bootstrap = (await client.get(f"{base}/conversations/{cid}/bootstrap")).json()
+    assert restored["tasks"] == bootstrap["tasks"]
+    assert restored["cursor"] == bootstrap["cursor"]
+    assert any(t["task_id"] == other["task_id"] for t in restored["tasks"])
+    async with session_factory() as db:
+        conv = await db.get(Conversation, cid)
+        assert conv
+        user = await db.get(User, conv.creator_user_id)
+        assert user
+        view = ConversationView(cid, await request_context(ws, user, db))
+    import json
+    from contextlib import aclosing
+
+    events = view.stream(int(before["cursor"]))
+    seen: set[str] = set()
+    async with aclosing(events):
+        async for frame in events:
+            if frame.startswith(":"):
+                break
+            event = json.loads(frame.split("data: ")[1])
+            if "result" in event["data"]:
+                ref = event["data"]["result_ref"]
+                assert event["data"]["result"] == (await client.get(f"{base}/results/{ref}")).json()
+                seen.add(ref)
+    assert seen == {t["result_ref"] for t in restored["tasks"] if t["result_ref"]}
+    assert len(seen) == 2
+    historical = (await client.get(f"{base}/conversations/{cid}/runs/{a['run_id']}/graph")).json()
+    assert {row["task_id"] for row in historical["tasks"]} == {
+        root["task_id"],
+        a["task_id"],
+        b["task_id"],
+        c["task_id"],
+    }
     assert (await current(c))["status"] == "completed"
     assert (await current(b))["status"] == "queued"
 
