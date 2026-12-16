@@ -23,6 +23,7 @@ from cubeplex.models.conversation_execution import ConversationExecutionAdmissio
 from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.repositories import ConversationRepository
 from cubeplex.services.history_window import load_history_window
+from cubeplex.utils.time import utc_isoformat
 
 
 @dataclass(frozen=True)
@@ -101,7 +102,9 @@ class ConversationView:
         if not await session.scalar(self.attempts().where(ExecutionAttempt.run_id == run_id)):
             raise HTTPException(404, "Run not found")
 
-    async def snapshot(self, history_limit: int = 300) -> dict[str, Any]:
+    async def snapshot(
+        self, history_limit: int = 300, *, graph: bool = False, root_task_id: str | None = None
+    ) -> dict[str, Any]:
         async with db.async_session_maker() as session:
             await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
             conversation = await self.authorize(session)
@@ -112,9 +115,49 @@ class ConversationView:
                     )
                 )
             ).all()
+            from cubeplex.services.orchestration.inbox import links
             from cubeplex.services.orchestration.tasks import task_views
 
             tasks = await task_views(session, attempts)
+            children = {t["task_id"] for t in tasks if t["parent_task_id"]}
+
+            if root_task_id is not None:
+                tasks = [task for task in tasks if task["root_task_id"] == root_task_id]
+            visible = {task["task_id"] for task in tasks}
+            for task in tasks:
+                for field in ("start_after", "submit_after"):
+                    task[field] = [key for key in task[field] if key in visible]
+                for field in ("parent_task_id", "follows", "root_task_id"):
+                    if task[field] not in visible:
+                        task[field] = None
+            relations = await links(session, tasks)
+            roots = [
+                {
+                    "session_id": row.session_id,
+                    "attempt_id": row.id,
+                    "task_id": row.task_id,
+                    "run_id": row.run_id,
+                    "instance_id": row.instance_id,
+                    "agent_id": row.agent_id,
+                    "status": row.status,
+                    "created_at": utc_isoformat(row.created_at),
+                }
+                for row in attempts
+                if root_task_id is None or row.task_id in visible
+            ]
+            if graph:
+                return {
+                    "cursor": str(conversation.event_cursor),
+                    "tasks": tasks,
+                    "attempts": roots,
+                    "links": relations,
+                    "instances": [
+                        {"instance_id": key, "agent_id": agent}
+                        for key, agent in {
+                            row["instance_id"]: row["agent_id"] for row in roots
+                        }.items()
+                    ],
+                }
             history = await load_history_window(
                 session,
                 self.conversation_id,
@@ -124,7 +167,6 @@ class ConversationView:
             # The worker may not have checkpointed the accepted turn yet. Check the
             # full thread so pagination never brings an older turn back into the tail.
             # Delegated assignments belong in the task list, never as user-authored turns.
-            children = {t["task_id"] for t in tasks if t["parent_task_id"]}
             uncommitted = [
                 row
                 for row in attempts
@@ -155,18 +197,6 @@ class ConversationView:
                                 "content": [{"type": "text", "text": row.intent["content"]}],
                             }
                         )
-            roots = [
-                {
-                    "session_id": row.session_id,
-                    "attempt_id": row.id,
-                    "task_id": row.task_id,
-                    "run_id": row.run_id,
-                    "instance_id": row.instance_id,
-                    "agent_id": row.agent_id,
-                    "status": row.status,
-                }
-                for row in attempts
-            ]
             approvals = await session.scalars(
                 select(ConversationEvent)
                 .where(
@@ -193,6 +223,7 @@ class ConversationView:
                 "cursor": str(conversation.event_cursor),
                 "roots": roots,
                 "tasks": tasks,
+                "links": relations,
                 "active_runs": [
                     root
                     for root in roots
@@ -211,7 +242,16 @@ class ConversationView:
                     ConversationEvent.conversation_id == self.conversation_id
                 )
             )
-            if oldest is None or oldest > cursor + 1:
+            changed = await session.scalar(
+                select(ConversationEvent.id)
+                .where(
+                    ConversationEvent.conversation_id == self.conversation_id,
+                    ConversationEvent.event_type == "visibility_changed",
+                    ConversationEvent.durable_seq > cursor,
+                )
+                .limit(1)
+            )
+            if changed or oldest is None or oldest > cursor + 1:
                 raise HTTPException(409, "snapshot_required")
         return conv.event_cursor
 

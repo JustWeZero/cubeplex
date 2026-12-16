@@ -153,6 +153,23 @@ def test_authorized_inbox(client: TestClient, monkeypatch: pytest.MonkeyPatch) -
     assert client.post(url, json={**response, "client_message_id": "twice"}).status_code == 409
     assert [m["content"] for m in client.get(target + "/messages").json()] == ["finding", "because"]
 
+    path = f"{base}/conversations/{cid}"
+    graph = client.get(path + "/graph").json()
+    snapshot = client.get(path + "/bootstrap").json()
+    assert graph["cursor"] == snapshot["cursor"]
+    assert graph["links"] == snapshot["links"]
+    assert sorted(link["kind"] for link in graph["links"]) == [
+        "publish",
+        "reply",
+        "request",
+        "subscribe",
+        "subscribe",
+    ]
+    filtered = client.get(path + "/graph", params={"root_task_id": receiver}).json()
+    assert [task["task_id"] for task in filtered["tasks"]] == [receiver]
+    assert filtered["links"] == []
+    assert [run["task_id"] for run in filtered["attempts"]] == [receiver]
+
 
 def test_goal_revision_fences_old_controls(
     client: TestClient, monkeypatch: pytest.MonkeyPatch

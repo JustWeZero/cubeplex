@@ -2358,6 +2358,19 @@ def _format_sse_event(event_id: str, payload: dict[str, Any]) -> str:
     return f"id: {event_id}\ndata: {json.dumps(event_payload, ensure_ascii=False)}\n\n"
 
 
+@router.get("/{conversation_id}/graph")
+async def execution_graph(
+    conversation_id: str,
+    ctx: Annotated[RequestContext, Depends(require_member)],
+    response: Response,
+    root_task_id: str | None = None,
+) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "private, no-store"
+    return await ConversationView(conversation_id, ctx).snapshot(
+        graph=True, root_task_id=root_task_id
+    )
+
+
 @router.get("/{conversation_id}/stream")
 async def stream_conversation(
     conversation_id: str,
