@@ -1,0 +1,206 @@
+"""Workspace-managed professional roles and isolated previews."""
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from cubeplex.auth.context import RequestContext
+from cubeplex.auth.dependencies import require_admin, require_member
+from cubeplex.db import get_session
+from cubeplex.llm.builder import build_chain_model
+from cubeplex.llm.resolver import resolve_model_preset
+from cubeplex.llm.snapshot import load_llm_snapshot
+from cubeplex.models import Role
+from cubeplex.models.agent_role import AgentDefinition, AgentPolicy, AgentRevision
+from cubeplex.prompts.system import BASE_SYSTEM_PROMPT
+from cubeplex.repositories.agent_role import RoleRepository
+from cubeplex.services.llm_oneshot import run_oneshot_llm
+
+router = APIRouter(prefix="/ws/{workspace_id}/agents", tags=["workspace-agents"])
+Admin = Annotated[RequestContext, Depends(require_admin)]
+Member = Annotated[RequestContext, Depends(require_member)]
+Session = Annotated[AsyncSession, Depends(get_session)]
+Name = Annotated[str, Field(min_length=1, max_length=128)]
+
+
+class Draft(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: Name
+    description: str = Field(default="", max_length=2000)
+    system_prompt: str = Field(min_length=1, max_length=64000)
+    model_id: Name
+    tools: list[Name] = []
+    skills: list[Name] = []
+    input_schema: dict[str, Any] = {}
+    output_schema: dict[str, Any] = {}
+
+
+class Policy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+    allowed_user_ids: list[Name]
+    allowed_tools: list[Name]
+
+
+class Publication(BaseModel):
+    name: Name
+    notes: str = Field(default="", max_length=4000)
+
+
+class Preview(BaseModel):
+    message: str = Field(min_length=1, max_length=32000)
+
+
+def repo(ctx: Member, session: Session) -> RoleRepository:
+    return RoleRepository(session, org_id=ctx.org_id, workspace_id=ctx.workspace_id)
+
+
+Roles = Annotated[RoleRepository, Depends(repo)]
+
+
+async def present(
+    ctx: RequestContext, roles: RoleRepository, role: AgentDefinition
+) -> dict[str, Any] | None:
+    policy = await roles.policy(role.id)
+    admin = ctx.role == Role.ADMIN
+    if not admin and (not role.active_revision_id or not policy.permits(ctx.user.id)):
+        return None
+    revisions = await roles.revisions(role.id)
+    data = role.draft if admin else revisions[0].snapshot
+    result: dict[str, Any] = {
+        "id": role.id,
+        "name": data["name"],
+        "description": data["description"],
+        "enabled": policy.enabled,
+        "active_revision_id": role.active_revision_id,
+    }
+    if admin:
+        result.update(
+            draft=role.draft,
+            allowed_user_ids=policy.allowed_user_ids,
+            allowed_tools=policy.allowed_tools,
+            revisions=[
+                {
+                    "id": r.id,
+                    "name": r.name,
+                    "notes": r.notes,
+                    "version": r.version,
+                    "created_at": r.created_at,
+                }
+                for r in revisions
+            ],
+        )
+    return result
+
+
+@router.get("")
+async def list_agents(ctx: Member, roles: Roles) -> list[dict[str, Any]]:
+    return [
+        item for role in await roles.list(limit=10000) if (item := await present(ctx, roles, role))
+    ]
+
+
+@router.get("/{agent_id}")
+async def get_agent(agent_id: str, ctx: Member, roles: Roles) -> dict[str, Any]:
+    role = await roles.get(agent_id)
+    if role and (result := await present(ctx, roles, role)):
+        return result
+    raise HTTPException(404, "Agent unavailable")
+
+
+async def locked(agent_id: str, roles: Roles, ctx: Admin) -> AgentDefinition:
+    role = await roles.locked(agent_id)
+    if not role:
+        raise HTTPException(404, "Agent unavailable")
+    return role
+
+
+Locked = Annotated[AgentDefinition, Depends(locked)]
+
+
+async def save(ctx: RequestContext, roles: RoleRepository, role: AgentDefinition) -> dict[str, Any]:
+    await roles.session.commit()
+    return await get_agent(role.id, ctx, roles)
+
+
+@router.post("")
+async def create_agent(body: Draft, ctx: Admin, roles: Roles) -> dict[str, Any]:
+    role = AgentDefinition(
+        org_id=ctx.org_id, workspace_id=ctx.workspace_id, draft=body.model_dump()
+    )
+    roles.session.add(role)
+    await roles.session.flush()
+    roles.session.add(
+        AgentPolicy(org_id=ctx.org_id, workspace_id=ctx.workspace_id, agent_id=role.id)
+    )
+    return await save(ctx, roles, role)
+
+
+@router.put("/{agent_id}/draft")
+async def edit_draft(body: Draft, ctx: Admin, role: Locked, roles: Roles) -> dict[str, Any]:
+    role.draft = body.model_dump()
+    return await save(ctx, roles, role)
+
+
+@router.put("/{agent_id}/policy")
+async def update_policy(body: Policy, ctx: Admin, role: Locked, roles: Roles) -> dict[str, Any]:
+    policy = await roles.policy(role.id)
+    policy.enabled = body.enabled
+    policy.allowed_user_ids = body.allowed_user_ids
+    policy.allowed_tools = body.allowed_tools
+    return await save(ctx, roles, role)
+
+
+@router.post("/{agent_id}/publish")
+async def publish(
+    body: Publication, ctx: Admin, role: Locked, roles: Roles, request: Request
+) -> dict[str, Any]:
+    snap = await load_llm_snapshot(roles.session, ctx.org_id, request.app.state.encryption_backend)
+    preset = resolve_model_preset(snap, role.draft["model_id"])
+    previous = await roles.revisions(role.id)
+    revision = AgentRevision(
+        org_id=ctx.org_id,
+        workspace_id=ctx.workspace_id,
+        agent_id=role.id,
+        name=body.name,
+        notes=body.notes,
+        version=previous[0].version + 1 if previous else 1,
+        snapshot={**role.draft, "chain": list(preset.chain)},
+    )
+    roles.session.add(revision)
+    role.active_revision_id = revision.id
+    return await save(ctx, roles, role)
+
+
+@router.post("/{agent_id}/revisions/{revision_id}/restore")
+async def restore(revision_id: str, ctx: Admin, role: Locked, roles: Roles) -> dict[str, Any]:
+    for revision in await roles.revisions(role.id):
+        if revision.id == revision_id:
+            role.draft = {k: v for k, v in revision.snapshot.items() if k in Draft.model_fields}
+            return await save(ctx, roles, role)
+    raise HTTPException(404, "Revision unavailable")
+
+
+@router.post("/{agent_id}/test")
+async def preview(
+    agent_id: str, body: Preview, ctx: Admin, roles: Roles, request: Request
+) -> dict[str, str]:
+    role = await roles.get(agent_id)
+    if not role:
+        raise HTTPException(404, "Agent unavailable")
+    answer = await run_oneshot_llm(
+        roles.session,
+        ctx.org_id,
+        request.app.state.encryption_backend,
+        load_llm_snapshot=load_llm_snapshot,
+        resolve_preset=resolve_model_preset,
+        build_chain_model=build_chain_model,
+        preset=role.draft["model_id"],
+        system_prompt=BASE_SYSTEM_PROMPT + "\n\n" + role.draft["system_prompt"],
+        user_prompt=body.message,
+        max_output_tokens=4096,
+        operation="agent_preview",
+    )
+    return {"answer": answer}

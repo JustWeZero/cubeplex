@@ -136,3 +136,9 @@ def generate_public_id(prefix: str) -> str:
         raise ValueError(f"invalid prefix: {prefix!r}")
     body = _base62_encode(_next_int(), _BODY_LEN)
     return f"{prefix}-{body}"
+
+
+PREFIX_AGENT_DEFINITION: str = "adef"
+PREFIX_AGENT_REVISION: str = "arev"
+PREFIX_AGENT_POLICY: str = "apol"
+PREFIX_AGENT_INSTANCE: str = "ains"
