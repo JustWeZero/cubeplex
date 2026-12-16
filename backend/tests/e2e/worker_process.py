@@ -10,9 +10,18 @@ from pytest import MonkeyPatch
 from cubeplex.workers.celery_app import app
 
 
-def provider(*args: Any, **kwargs: Any) -> FauxProvider:
-    model = FauxProvider(provider_id="worker")
+def provider(snap: Any, slug: str, **kwargs: Any) -> FauxProvider:
+    model = FauxProvider(provider_id=slug)
     model.set_responses([faux_assistant_message([faux_text("worker reply")], stop_reason="stop")])
+    if os.getenv("MODE") == "profile":
+
+        async def answer(messages: Any, *args: Any) -> Any:
+            assert "internal-only" not in str(messages)
+            if "hold" in str(messages[-1].content):
+                await asyncio.sleep(2)
+            return faux_assistant_message("worker reply")
+
+        model.set_responses([answer])
     if os.getenv("MODE") == "files":
         model.set_responses(
             [
@@ -100,6 +109,8 @@ if __name__ == "__main__":
                 "1",
                 "-Q",
                 os.environ["TEST_QUEUE"],
+                "-n",
+                f"{os.environ['TEST_QUEUE']}-{os.getpid()}@%h",
                 "--without-gossip",
                 "--without-mingle",
             ]

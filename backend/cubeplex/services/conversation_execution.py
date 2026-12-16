@@ -175,7 +175,7 @@ class ConversationExecutionService:
         intent: UserMessageIntent,
         snapshot: LLMSnapshot,
     ) -> AdmittedExecution:
-        await self._lock_authorized_conversation(conversation_id, actor_user_id)
+        await self.lock_authorized_conversation(conversation_id, actor_user_id)
         admission = await ConversationExecutionAdmissionRepository(
             self.session, org_id=self.org_id, workspace_id=self.workspace_id
         ).get(admission_id)
@@ -263,7 +263,7 @@ class ConversationExecutionService:
         execution_generation: int,
     ) -> Conversation:
         """Fence an internal notice against current access and generation state."""
-        conversation = await self._lock_authorized_conversation(conversation_id, actor_user_id)
+        conversation = await self.lock_authorized_conversation(conversation_id, actor_user_id)
         if (
             conversation.execution_closed_at is not None
             or conversation.execution_generation != execution_generation
@@ -276,7 +276,7 @@ class ConversationExecutionService:
     ) -> StoppedRun:
         """Stop only the named run and work that it has not handed to the background."""
         require_aware(now)
-        await self._lock_authorized_conversation(conversation_id, actor_user_id)
+        await self.lock_authorized_conversation(conversation_id, actor_user_id)
         admission = await self.session.scalar(
             select(ConversationExecutionAdmission)
             .where(
@@ -656,7 +656,7 @@ class ConversationExecutionService:
         require_aware(now)
         if type(execution_generation) is not int or execution_generation < 0:
             raise ValueError("Stop requires a nonnegative execution_generation")
-        conversation = await self._lock_authorized_conversation(conversation_id, actor_user_id)
+        conversation = await self.lock_authorized_conversation(conversation_id, actor_user_id)
         return await self._close_locked_generation(
             conversation,
             execution_generation=execution_generation,
@@ -1001,7 +1001,7 @@ class ConversationExecutionService:
         admission = await repository.get(admission_id)
         if admission is None:
             raise LookupError("execution admission not found")
-        conversation = await self._lock_authorized_conversation(
+        conversation = await self.lock_authorized_conversation(
             admission.conversation_id,
             admission.actor_user_id,
         )
@@ -1049,7 +1049,7 @@ class ConversationExecutionService:
             raise ValueError("a user input requires a namespaced stable source ID")
         if not intent.content.strip() and not intent.attachment_ids:
             raise ValueError("a user input requires content or attachments")
-        conversation = await self._lock_authorized_conversation(conversation_id, actor_user_id)
+        conversation = await self.lock_authorized_conversation(conversation_id, actor_user_id)
         if conversation.multi_agent:
             if namespace != "web" or not multi_agent_enabled(self.workspace_id):
                 raise ExecutionConflictError("worker admission disabled")
@@ -1264,7 +1264,7 @@ class ConversationExecutionService:
         if (expected_execution_generation is None) != (expected_generation_closed is None):
             raise ValueError("automatic generation expectation must be complete")
 
-        conversation = await self._lock_authorized_conversation(conversation_id, actor_user_id)
+        conversation = await self.lock_authorized_conversation(conversation_id, actor_user_id)
         fingerprint = self._fingerprint(intent)
         repository = ConversationExecutionAdmissionRepository(
             self.session, org_id=self.org_id, workspace_id=self.workspace_id
@@ -1343,7 +1343,7 @@ class ConversationExecutionService:
         require_aware(now)
         if not notice_id or not owner_token or not intent.content.strip() or intent.attachment_ids:
             raise ValueError("background notice requires stable text-only input")
-        conversation = await self._lock_authorized_conversation(conversation_id, actor_user_id)
+        conversation = await self.lock_authorized_conversation(conversation_id, actor_user_id)
         if (
             conversation.execution_closed_at is not None
             or conversation.execution_generation != execution_generation
@@ -1513,7 +1513,7 @@ class ConversationExecutionService:
         require_aware(now)
         if namespace not in ("web", "steer", "im") or not 0 < len(source_id) <= 200:
             raise ValueError("a user input requires a namespaced stable source ID")
-        conversation = await self._lock_authorized_conversation(conversation_id, actor_user_id)
+        conversation = await self.lock_authorized_conversation(conversation_id, actor_user_id)
         fingerprint = self._fingerprint(intent)
         repository = ConversationExecutionAdmissionRepository(
             self.session, org_id=self.org_id, workspace_id=self.workspace_id
@@ -1570,7 +1570,7 @@ class ConversationExecutionService:
         now: datetime,
     ) -> None:
         require_aware(now)
-        conversation = await self._lock_authorized_conversation(conversation_id, actor_user_id)
+        conversation = await self.lock_authorized_conversation(conversation_id, actor_user_id)
         admission = await self.session.get(
             ConversationExecutionAdmission,
             admission_id,
@@ -1663,7 +1663,7 @@ class ConversationExecutionService:
             if provider is None or not any(model.id == model_id for model in provider.models):
                 raise ExecutionRevokedError("original model is no longer available")
 
-    async def _lock_authorized_conversation(
+    async def lock_authorized_conversation(
         self,
         conversation_id: str,
         actor_user_id: str,

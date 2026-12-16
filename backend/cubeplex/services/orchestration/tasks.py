@@ -11,7 +11,6 @@ from sqlmodel import col, select
 from cubeplex.auth.context import RequestContext
 from cubeplex.models import (
     AgentTask,
-    Conversation,
     ConversationExecutionAdmission,
     ExecutionAttempt,
 )
@@ -77,10 +76,14 @@ class TaskScope:
         if not cid:
             raise HTTPException(404)
         view = ConversationView(cid, self.ctx)
-        conv = await self.db.get(Conversation, cid, with_for_update=True, populate_existing=True)
+        # Take authority locks before the conversation, as in worker lease renewal.
+        try:
+            conv = await self.execution.lock_authorized_conversation(cid, self.ctx.user.id)
+        except LookupError as exc:
+            raise HTTPException(404) from exc
         await view.authorize(self.db)
         task = await self.db.scalar(query.execution_options(populate_existing=True))
-        if not task or not conv or conv.execution_closed_at:
+        if not task or conv.execution_closed_at:
             raise HTTPException(404)
         attempt = await self.db.scalar(
             view.attempts()
