@@ -1,0 +1,111 @@
+"""Release start and submission gates while holding the conversation lock."""
+
+from datetime import UTC, datetime, timedelta
+
+import msgpack
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import col, select
+
+from cubeplex.models import AgentTask, ExecutionAttempt
+from cubeplex.repositories.agent_role import RoleRepository
+from cubeplex.streams.conversation_events import append_event
+
+
+async def changed(db: AsyncSession, task: AgentTask, a: ExecutionAttempt) -> None:
+    await db.flush()
+    await append_event(
+        db,
+        task.conversation_id,
+        event_type="task_updated",
+        actor_user_id=task.actor_user_id,
+        task_id=task.id,
+        attempt_id=a.id,
+        session_id=a.session_id,
+        run_id=a.run_id,
+        instance_id=a.instance_id,
+        data={"status": a.status, "goal_revision": task.goal_revision},
+    )
+
+
+async def ready(db: AsyncSession, task: AgentTask, gates: dict[str, int]) -> bool:
+    if not gates:
+        return True
+    rows = await db.execute(
+        select(AgentTask, ExecutionAttempt)
+        .join(ExecutionAttempt, col(AgentTask.attempt_id) == ExecutionAttempt.id)
+        .where(
+            AgentTask.conversation_id == task.conversation_id,
+            AgentTask.actor_user_id == task.actor_user_id,
+            col(AgentTask.id).in_(gates),
+            ExecutionAttempt.status == "completed",
+        )
+    )
+    roles = RoleRepository(db, org_id=task.org_id, workspace_id=task.workspace_id)
+    found = 0
+    for source, attempt in rows:
+        if source.cancelled or source.goal_revision != gates[source.id]:
+            return False
+        if attempt.agent_id != "supervisor" and not (await roles.policy(attempt.agent_id)).permits(
+            task.actor_user_id
+        ):
+            return False
+        found += 1
+    return found == len(gates)
+
+
+async def complete(db: AsyncSession, attempt: ExecutionAttempt) -> None:
+    if not attempt.task_id:
+        return
+    task = await db.get(AgentTask, attempt.task_id)
+    if not task or task.attempt_id != attempt.id or task.cancelled:
+        attempt.status = "cancelled"
+        return
+    payload = await db.scalar(
+        text("""
+         SELECT payload FROM cubepi_messages WHERE thread_id=:thread AND run_id=:run
+         AND role='assistant' ORDER BY seq DESC LIMIT 1
+    """),
+        {"thread": attempt.session_id, "run": attempt.run_id},
+    )
+    if payload:
+        content = msgpack.unpackb(bytes(payload), raw=False).get("content", [])
+        task.result = (
+            content
+            if isinstance(content, str)
+            else "\n".join(part["text"] for part in content if part.get("type") == "text")
+        )
+    if not await ready(db, task, task.submit_after):
+        attempt.status = "preparing"
+        return
+    await db.flush()
+    pending = list(
+        (
+            await db.execute(
+                select(AgentTask, ExecutionAttempt)
+                .join(ExecutionAttempt, col(AgentTask.attempt_id) == ExecutionAttempt.id)
+                .where(
+                    AgentTask.conversation_id == task.conversation_id,
+                    AgentTask.actor_user_id == task.actor_user_id,
+                    col(ExecutionAttempt.status).in_(("blocked", "preparing")),
+                )
+            )
+        ).all()
+    )
+    # Edges point to older tasks only. A single completion can release a chain.
+    released = {task.id}
+    while released:
+        following: set[str] = set()
+        for child, run in pending:
+            start = run.status == "blocked"
+            gates = child.start_after if start else child.submit_after
+            if run.status not in {"blocked", "preparing"} or not released.intersection(gates):
+                continue
+            if not child.cancelled and await ready(db, child, gates):
+                run.status = "queued" if start else "completed"
+                if start:
+                    run.deadline = datetime.now(UTC) + timedelta(minutes=15)
+                else:
+                    following.add(child.id)
+                await changed(db, child, run)
+        released = following

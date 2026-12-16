@@ -109,3 +109,71 @@ class TaskScope:
         )
         for child in children:
             await self.cancel(*await self.load(child))
+
+    async def retry(
+        self, task: AgentTask, old: ExecutionAttempt, expected: str
+    ) -> ExecutionAttempt:
+        from datetime import timedelta
+        from uuid import uuid4
+
+        from cubeplex.config import multi_agent_enabled
+        from cubeplex.models import ExecutionDispatch
+        from cubeplex.services.orchestration.dependencies import changed
+
+        if expected != old.id:
+            if old.intent.get("retry_of") == expected:
+                return old
+            raise HTTPException(409)
+        if not multi_agent_enabled(task.workspace_id) or old.status != "failed" or task.cancelled:
+            raise HTTPException(409)
+        retries = int(old.intent.get("retries", 0))
+        if retries >= 3:
+            raise HTTPException(409)
+        previous = await self.db.get(ConversationExecutionAdmission, old.admission_id)
+        if not previous or previous.run_stop_requested_at:
+            raise HTTPException(409)
+        run_id = str(uuid4())
+        admission = ConversationExecutionAdmission(
+            org_id=task.org_id,
+            workspace_id=task.workspace_id,
+            conversation_id=task.conversation_id,
+            actor_user_id=task.actor_user_id,
+            source_kind="task_retry",
+            source_id=old.id,
+            run_id=run_id,
+            execution_generation=previous.execution_generation,
+            resolved_execution=previous.resolved_execution,
+        )
+        self.db.add(admission)
+        await self.db.flush()
+        now = datetime.now(UTC)
+        attempt = ExecutionAttempt(
+            org_id=task.org_id,
+            workspace_id=task.workspace_id,
+            conversation_id=task.conversation_id,
+            admission_id=admission.id,
+            run_id=run_id,
+            agent_id=old.agent_id,
+            agent_version=old.agent_version,
+            task_id=task.id,
+            session_id=old.session_id,
+            instance_id=old.instance_id,
+            queue=old.queue,
+            intent={**old.intent, "retry_of": old.id, "retries": retries + 1},
+            deadline=now + timedelta(minutes=15),
+        )
+        self.db.add(attempt)
+        task.attempt_id = attempt.id
+        task.result = None
+        await self.db.flush()
+        self.db.add(
+            ExecutionDispatch(
+                org_id=task.org_id,
+                workspace_id=task.workspace_id,
+                attempt_id=attempt.id,
+                expected_generation=admission.execution_generation,
+                available_at=now,
+            )
+        )
+        await changed(self.db, task, attempt)
+        return attempt

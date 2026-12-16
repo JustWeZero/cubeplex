@@ -2,8 +2,7 @@
 
 from dataclasses import dataclass
 
-from sqlalchemy import select
-from sqlmodel import col
+from sqlmodel import col, select
 
 from cubeplex.llm.snapshot import ModelPreset
 from cubeplex.models import AgentConfig

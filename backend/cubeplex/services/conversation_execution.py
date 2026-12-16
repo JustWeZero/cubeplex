@@ -360,7 +360,7 @@ class ConversationExecutionService:
         )
         if not attempt or admission.run_finished_at:
             return
-        if attempt.status in ("queued", "waiting"):
+        if attempt.status in ("queued", "waiting", "blocked"):
             from cubeplex.services.worker_approval import clear_pending
 
             await clear_pending(self.session, attempt, admission.actor_user_id)
@@ -1025,8 +1025,8 @@ class ConversationExecutionService:
             .where(
                 col(ExecutionAttempt.org_id) == self.org_id,
                 col(ExecutionAttempt.workspace_id) == self.workspace_id,
-                col(ExecutionAttempt.queue) == "interactive",
-                col(ExecutionAttempt.status) == "queued",
+                col(ExecutionAttempt.queue).in_(("interactive", "agent")),
+                col(ExecutionAttempt.status).in_(("queued", "blocked")),
             )
         )
         if (queued or 0) >= config.get("multi_agent.max_queued_per_workspace", 32):

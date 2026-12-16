@@ -30,6 +30,8 @@ class Control(BaseModel):
 
 class Delegate(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    start_after: list[str] = Field(default_factory=list, max_length=32)
+    submit_after: list[str] = Field(default_factory=list, max_length=32)
     client_message_id: str = Field(min_length=1, max_length=128)
     agent_id: str = Field(min_length=1, max_length=20)
     content: str = Field(min_length=1, max_length=32000)
@@ -90,6 +92,38 @@ async def delegate(task_id: str, body: Delegate, ctx: Member, request: Request) 
             task.root_task_id = parent.root_task_id
             task.depth = parent.depth + 1
             attempt.queue = "agent"
-        elif task.parent_task_id != parent.id:
+            from cubeplex.services.orchestration.dependencies import changed, ready
+
+            for keys, gates in (
+                (body.start_after, task.start_after),
+                (body.submit_after, task.submit_after),
+            ):
+                for key in keys:
+                    dep, _ = await scope.load(key)
+                    if dep.root_task_id != parent.root_task_id or dep.id == task.id:
+                        raise HTTPException(409)
+                    gates[key] = dep.goal_revision
+            from sqlalchemy.orm.attributes import flag_modified
+
+            flag_modified(task, "start_after")
+            flag_modified(task, "submit_after")
+            if not await ready(session, task, task.start_after):
+                attempt.status = "blocked"
+            await changed(session, task, attempt)
+        elif (
+            task.parent_task_id != parent.id
+            or set(body.start_after) != set(task.start_after)
+            or set(body.submit_after) != set(task.submit_after)
+        ):
             raise HTTPException(409)
         return describe(task, attempt)
+
+
+@router.post("/{task_id}/retry")
+async def retry_task(task_id: str, body: Control, ctx: Member) -> dict[str, Any]:
+    async with db.async_session_maker.begin() as session:
+        scope = TaskScope(session, ctx)
+        task, attempt = await scope.load(task_id)
+        if task.goal_revision != body.goal_revision:
+            raise HTTPException(409)
+        return describe(task, await scope.retry(task, attempt, body.attempt_id))
