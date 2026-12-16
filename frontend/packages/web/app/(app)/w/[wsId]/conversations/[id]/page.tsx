@@ -3,14 +3,19 @@
 import { use, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import {
+  answerWorkerQuestion,
+  cancelActiveRun,
   createApiClient,
   type Conversation,
   useArtifactStore,
+  useAuthStore,
   useConversationStore,
   useMessageStore,
   usePanelStore,
 } from '@cubeplex/core'
 import { useTranslations } from 'next-intl'
+import { toast } from 'sonner'
+import { AskUserCard } from '@/components/chat/AskUserCard'
 
 import { thinkingFromReasoning } from '@/lib/reasoning-control'
 import {
@@ -28,6 +33,7 @@ import { ErrorState } from '@/components/shared/ErrorState'
 export default function ChatPage({ params }: { params: Promise<{ wsId: string; id: string }> }) {
   const t = useTranslations('conversationPage')
   const { wsId, id: conversationId } = use(params)
+  const userId = useAuthStore((s) => s.user?.id)
   const setActive = useConversationStore((s) => s.setActive)
   const setViewingConversation = useConversationStore((s) => s.setViewingConversation)
   const setActiveTopic = useConversationStore((s) => s.setActiveTopic)
@@ -46,6 +52,7 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
   // body, which would be a synchronous setState-in-effect.
   const [syncedConvId, setSyncedConvId] = useState<string | null>(null)
   const execution = useMessageStore((s) => s.executions[conversationId])
+  const queued = execution?.active_runs.filter((run) => run.status === 'queued').length ?? 0
   const modelSyncPending = syncedConvId !== conversationId
 
   const client = useMemo(() => {
@@ -80,18 +87,20 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
     // Previously the bootstrap (the largest payload by far) didn't start
     // until <MessageList> mounted in its own useEffect.
     const stream = new AbortController()
-    void useMessageStore
-      .getState()
-      .watchConversation(client, conversationId, stream.signal, {
-        task_id: taskId,
-        instance_id: instanceId,
-      })
-      .then((result) => {
-        if (!cancelled && result === 'forbidden') {
-          setStatus('forbidden')
-          cancelled = true
-        }
-      })
+    // A reload can mount the page before /auth/me has hydrated the session.
+    if (userId)
+      void useMessageStore
+        .getState()
+        .watchConversation(client, conversationId, stream.signal, {
+          task_id: taskId,
+          instance_id: instanceId,
+        })
+        .then((result) => {
+          if (!cancelled && result === 'forbidden') {
+            setStatus('forbidden')
+            cancelled = true
+          }
+        })
     loadArtifacts(client, conversationId)
     ;(async () => {
       const res = await client.get(`/api/v1/conversations/${conversationId}`)
@@ -151,6 +160,7 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
     loadArtifacts,
     taskId,
     instanceId,
+    userId,
   ])
 
   // Arriving from the artifacts library with `?artifact=<id>` auto-opens that
@@ -198,6 +208,20 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
 
   const currentConvo = conversations.find((c) => c.id === conversationId)
 
+  async function resolveQuestion(request: () => Promise<unknown>) {
+    try {
+      await request()
+    } catch (error) {
+      toast.error(t('questionFailed'))
+      throw error
+    } finally {
+      await useMessageStore.getState().loadMessages(client, conversationId, {
+        force: true,
+        preserveOtherConversationStream: true,
+      })
+    }
+  }
+
   return (
     <AppShell headerTitle={currentConvo?.title} conversationId={conversationId}>
       <ArtifactGallery conversationId={conversationId} />
@@ -205,13 +229,46 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
       <div className="relative z-10 bg-background px-4">
         {execution &&
           (execution.active_runs.length > 0 || execution.pending_approvals.length > 0) && (
-            <div className="max-h-32 overflow-auto py-1 text-sm text-muted-foreground">
+            <div className="max-h-[40dvh] overflow-auto py-1 text-sm text-muted-foreground">
               <p role="status">
                 {t('executionSummary', {
-                  active: execution.active_runs.length,
+                  queued,
+                  active: execution.active_runs.filter(
+                    (run) => run.status !== 'waiting' && run.status !== 'queued',
+                  ).length,
                   waiting: execution.pending_approvals.length,
                 })}
               </p>
+              {execution.pending_approvals.map((approval) =>
+                approval.payload?.kind === 'ask' ? (
+                  <AskUserCard
+                    key={approval.approval_id}
+                    pending={{
+                      question_id: approval.question_id,
+                      questions: approval.payload.questions,
+                      run_id: approval.run_id,
+                      timeout_seconds: null,
+                      requestedAt: 0,
+                    }}
+                    onSubmit={(answers) =>
+                      resolveQuestion(() =>
+                        answerWorkerQuestion(
+                          client,
+                          conversationId,
+                          approval,
+                          answers,
+                          `web:${approval.approval_id}`,
+                        ),
+                      )
+                    }
+                    onCancel={() =>
+                      resolveQuestion(() =>
+                        cancelActiveRun(client, conversationId, approval.run_id),
+                      )
+                    }
+                  />
+                ) : null,
+              )}
               {execution.active_runs.map(
                 (run) =>
                   run.text && (
@@ -227,7 +284,11 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
           )}
         <ConversationTaskProgress conversationId={conversationId} />
         <div className="py-3">
-          <InputBar conversationId={conversationId} modelSyncPending={modelSyncPending} />
+          <InputBar
+            multiAgent={!!execution}
+            conversationId={conversationId}
+            modelSyncPending={modelSyncPending}
+          />
         </div>
       </div>
     </AppShell>

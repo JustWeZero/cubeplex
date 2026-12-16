@@ -18,6 +18,30 @@ When you open a workspace, you land on the home page with an empty input bar. Ty
 
 You can also click **New Chat** in the sidebar to start fresh at any time.
 
+### Start a multi-agent conversation
+
+If your administrator has enabled multi-agent conversations for this workspace, open
+`/w/<workspace-id>?multi_agent=true`. Check for **Multi-agent conversation** above
+the input, then send your message. The queue count shows how many runs are waiting
+for a worker. You can refresh or reopen the conversation while you wait. After a
+disconnect, the page resumes from the last applied event. If access is revoked,
+the page clears the affected conversation and reloads what you can still see.
+
+When a worker asks a question, the form remains available after a refresh.
+Choose **Submit** to queue your reply for the same run or **Cancel** to stop it.
+
+**New Chat** opens a regular conversation. Existing conversations keep their mode.
+
+### Choose a specialist and instance
+
+Use the selector above the message box in a multi-agent conversation. Keep **Supervisor** for general requests or choose a published specialist you can use. The specialist uses its published model.
+
+- **Automatic** prefers a compatible instance in this conversation.
+- **New instance** starts a separate context, even for the same specialist.
+- **Reuse** sends the message directly to the instance shown by its ID.
+
+Reopening the conversation restores the latest specialist binding in the current view. If that instance is no longer available, refresh the list and choose a permitted target. A disabled role, revoked access or an incompatible version can prevent reuse.
+
 ## The conversation interface
 
 The layout has three main areas:

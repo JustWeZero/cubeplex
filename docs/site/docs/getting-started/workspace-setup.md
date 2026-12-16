@@ -86,6 +86,15 @@ Once enabled and credentialed, the tools are available to the agent in conversat
 
 You can edit the persona text on the settings page, or ask the agent in chat to update it (for example: “From now on always answer in formal Chinese in this workspace”). Changes apply on subsequent turns and affect all workspace members. Prefer **Memory** for small personal preferences; use persona when you want a durable workspace-wide role or policy block.
 
+## Manage specialists
+
+As a workspace administrator, open **Settings → Specialists**. Choose **Create specialist** or an existing role. Enter its responsibilities, model preset and system instructions. Under **Tools, skills and data contracts**, enter comma-separated names and JSON objects for the input and output schemas. Select **Save draft**.
+
+- Under **Access**, choose who can use the role. An empty member list grants access to everyone in the workspace. An empty tool list grants no tools. Select **Apply access changes**. Disabling the role or removing access takes effect without publishing again.
+- Enter a test message and select **Test saved draft**. This uses the saved model and instructions in isolation, without tools, conversation history or persistent memory.
+- Enter a version name and optional notes, then select **Publish version**. New tasks use this version. Existing tasks keep their assigned version and remain subject to current permissions.
+- To roll back, find a version in **Version history** and select **Restore to draft**. Confirm to overwrite the saved draft. Test and publish the restored draft to make it active.
+
 ## Install skills
 
 Skills extend what the agent can do. To add skills to your workspace:

@@ -1035,6 +1035,7 @@ class SteerMessageRequest(BaseModel):
     """Request body for steering an in-flight run."""
 
     content: str
+    run_id: str | None = None
     steer_id: str = Field(min_length=1, max_length=64)
 
     @field_validator("steer_id")
@@ -1074,9 +1075,14 @@ class AskUserAnswer(BaseModel):
     """Request body for submitting ask_user form answers."""
 
     answers: dict[str, Any]
-    attempt_id: str | None = None
-    version: int | None = None
-    answer_id: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+class ApprovalAnswer(AskUserAnswer):
+    model_config = ConfigDict(extra="forbid")
+    attempt_id: str
+    version: int = Field(ge=1)
+    question_id: str
+    answer_id: str = Field(min_length=1, max_length=200)
 
 
 class SendMessageRequest(MessageRoute):
@@ -2711,6 +2717,36 @@ async def steer_active_run(
             detail=f"Conversation {conversation_id} not found",
         )
 
+    if conversation.multi_agent:
+        from cubeplex.repositories.steering_message import (
+            SteeringMessageConflictError,
+            SteeringMessageQueueFullError,
+        )
+        from cubeplex.services.worker_control import notify_worker, steer_worker
+
+        if not body.run_id:
+            raise HTTPException(422, detail="Missing run_id")
+        try:
+            state = await steer_worker(
+                session,
+                org_id=ctx.org_id,
+                workspace_id=ctx.workspace_id,
+                actor=ctx.user.id,
+                conversation_id=conversation_id,
+                run_id=body.run_id,
+                steer_id=body.steer_id,
+                content=body.content,
+            )
+            await session.commit()
+        except LookupError as exc:
+            raise HTTPException(404, detail="Unknown run") from exc
+        except (ExecutionConflictError, ExecutionRevokedError, SteeringMessageConflictError) as exc:
+            raise HTTPException(409, detail="Steering conflict") from exc
+        except SteeringMessageQueueFullError as exc:
+            raise HTTPException(429, detail="Steering queue full") from exc
+        await notify_worker(body.run_id)
+        return {"run_id": body.run_id, "steer_id": body.steer_id, "status": state}
+
     # Auto-join: steering a paused run also counts as participating.
     cp_repo = ConversationParticipantRepository(
         session, org_id=ctx.org_id, workspace_id=ctx.workspace_id
@@ -2803,6 +2839,12 @@ async def cancel_steer(
         org_id=ctx.org_id,
         workspace_id=ctx.workspace_id,
     )
+    if conversation.multi_agent:
+        owned = await steering_repo.get_by_client_id(
+            conversation_id=conversation_id, client_steer_id=body.steer_id, for_update=True
+        )
+        if not owned or owned.sender_user_id != ctx.user.id:
+            raise HTTPException(404, detail="Unknown steering message")
     durable = await steering_repo.request_cancel(
         conversation_id=conversation_id,
         client_steer_id=body.steer_id,
@@ -3017,6 +3059,43 @@ async def submit_sandbox_confirm(
     return {"status": "ok", "run_id": new_run_id}
 
 
+@router.post("/{conversation_id}/approvals/{approval_id}/answers", status_code=202)
+async def submit_worker_answer(
+    conversation_id: str,
+    approval_id: str,
+    body: ApprovalAnswer,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    ctx: Annotated[RequestContext, Depends(require_member)],
+) -> dict[str, str]:
+    from cubeplex.services.worker_approval import answer_worker
+
+    participants = ConversationParticipantRepository(
+        session, org_id=ctx.org_id, workspace_id=ctx.workspace_id
+    )
+    if not await participants.is_participant(conversation_id, ctx.user.id):
+        raise HTTPException(404, detail="Unknown approval")
+    try:
+        resumed = await answer_worker(
+            session,
+            org_id=ctx.org_id,
+            workspace_id=ctx.workspace_id,
+            actor=ctx.user.id,
+            conversation_id=conversation_id,
+            attempt_id=body.attempt_id,
+            version=body.version,
+            answer_id=body.answer_id,
+            approval_id=approval_id,
+            question_id=body.question_id,
+            answers=body.answers,
+        )
+        await session.commit()
+    except LookupError as exc:
+        raise HTTPException(404, detail="Unknown approval") from exc
+    except (ExecutionConflictError, ExecutionRevokedError) as exc:
+        raise HTTPException(409, detail="Stale approval") from exc
+    return {"status": "queued", "run_id": resumed}
+
+
 @router.post(
     "/{conversation_id}/ask-user/{question_id}",
     status_code=status.HTTP_202_ACCEPTED,
@@ -3059,29 +3138,7 @@ async def submit_ask_user_answer(
         )
 
     if conversation.multi_agent:
-        from cubeplex.services.worker_approval import answer_worker
-
-        if not body.attempt_id or not body.answer_id or body.version is None:
-            raise HTTPException(422, detail="Missing worker answer identity")
-        try:
-            resumed = await answer_worker(
-                session,
-                org_id=ctx.org_id,
-                workspace_id=ctx.workspace_id,
-                actor=ctx.user.id,
-                conversation_id=conversation_id,
-                attempt_id=body.attempt_id,
-                version=body.version,
-                answer_id=body.answer_id,
-                question_id=question_id,
-                answers=body.answers,
-            )
-            await session.commit()
-        except LookupError as exc:
-            raise HTTPException(404, detail="Unknown approval") from exc
-        except (ExecutionConflictError, ExecutionRevokedError) as exc:
-            raise HTTPException(409, detail="Stale approval") from exc
-        return {"status": "queued", "run_id": resumed}
+        raise HTTPException(404, detail="Unknown approval")
 
     (
         _topic_id,

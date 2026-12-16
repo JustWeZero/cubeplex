@@ -1,5 +1,6 @@
 'use client'
 
+import { useWorkspaceStore } from '@cubeplex/core'
 import Link from 'next/link'
 import { useTranslations } from 'next-intl'
 import { cn } from '@/lib/utils'
@@ -11,6 +12,7 @@ interface SettingsTabsProps {
 
 const TABS = [
   { tab: 'workspace', labelKey: 'navPersona' },
+  { tab: 'agents', labelKey: 'navAgents' },
   { tab: 'im', labelKey: 'navIm' },
   { tab: 'memory', labelKey: 'navMemory' },
   { tab: 'sandboxEnv', labelKey: 'navSandboxEnv' },
@@ -25,13 +27,14 @@ const TABS = [
  * (the sidebar deep-links straight into individual tabs).
  */
 export function SettingsTabs({ wsId, active }: SettingsTabsProps): React.ReactElement {
+  const admin = useWorkspaceStore((s) => s.workspaces.find((w) => w.id === wsId)?.role === 'admin')
   const t = useTranslations('wsSettings')
   return (
     <nav
       aria-label={t('settingsLabel')}
-      className="flex items-center gap-1 border-b border-border/70 px-6"
+      className="flex shrink-0 items-center overflow-x-auto whitespace-nowrap gap-1 border-b border-border/70 px-6"
     >
-      {TABS.map(({ tab, labelKey }) => (
+      {TABS.filter((item) => item.tab !== 'agents' || admin).map(({ tab, labelKey }) => (
         <Link
           key={tab}
           href={`/w/${wsId}/settings?tab=${tab}`}

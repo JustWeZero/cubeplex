@@ -1,5 +1,6 @@
+import type { SendMessageRequest } from './stream'
 import { executionQuery, type ExecutionFilter } from './conversationReplay'
-import type { AgentEvent, Message, PendingHitl, TodoItem } from '../types'
+import type { AgentEvent, AskQuestion, Message, PendingHitl, TodoItem } from '../types'
 import type {
   BackgroundTaskEventPage,
   BackgroundTaskSummary,
@@ -40,6 +41,7 @@ export interface HistoryWindowPage {
 }
 
 export interface ExecutionRun {
+  agent_id?: string
   text?: string
   fragment_no?: number
   session_id: string
@@ -56,6 +58,7 @@ export interface ExecutionSnapshot {
   active_runs: ExecutionRun[]
   pending_approvals: Array<{
     approval_id: string
+    payload?: { kind: 'ask'; questions: AskQuestion[] }
     question_id: string
     session_id: string
     run_id: string
@@ -63,6 +66,21 @@ export interface ExecutionSnapshot {
     task_id: string | null
     version: number
   }>
+}
+
+export async function answerWorkerQuestion(
+  client: ApiClient,
+  conversationId: string,
+  approval: ExecutionSnapshot['pending_approvals'][number],
+  answers: Record<string, string | string[]>,
+  answerId: string,
+): Promise<void> {
+  const { approval_id, attempt_id, question_id, version } = approval
+  const res = await client.post(
+    `/api/v1/conversations/${conversationId}/approvals/${encodeURIComponent(approval_id)}/answers`,
+    { attempt_id, question_id, version, answer_id: answerId, answers },
+  )
+  if (!res.ok) throw await toApiError(res)
 }
 
 export interface ConversationBootstrap extends HistoryWindowPage, Partial<ExecutionSnapshot> {
@@ -170,8 +188,13 @@ export async function startMessageRun(
   conversationId: string,
   content: string,
   attachmentIds?: string[],
+  options?: Omit<SendMessageRequest, 'content' | 'attachments'>,
 ): Promise<StartRunResponse> {
-  const body: { content: string; attachments?: string[] } = { content }
+  const body: SendMessageRequest = {
+    content,
+    client_message_id: options?.client_message_id ?? globalThis.crypto.randomUUID(),
+    ...options,
+  }
   if (attachmentIds && attachmentIds.length) body.attachments = attachmentIds
   const res = await client.post(`/api/v1/conversations/${conversationId}/messages`, body)
   if (!res.ok) throw await toApiError(res)

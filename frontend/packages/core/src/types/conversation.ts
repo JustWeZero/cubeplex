@@ -3,6 +3,7 @@ import type { ReasoningControl } from './events'
 export interface Conversation {
   id: string
   title: string
+  multi_agent?: boolean
   is_pinned: boolean
   topic_id?: string | null
   is_group_chat: boolean

@@ -1,9 +1,10 @@
 'use client'
 
 import { use, useState, useCallback, useEffect } from 'react'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 import {
+  type AgentTarget,
   createApiClient,
   useAttachmentStore,
   useConversationStore,
@@ -29,6 +30,8 @@ export default function WorkspaceHomePage({
   const t = useTranslations('home')
   const { wsId } = use(params)
   const router = useRouter()
+  const multiAgent = useSearchParams().get('multi_agent') === 'true'
+  const [unavailable, setUnavailable] = useState(false)
   const { create: createConversation, rename: renameConversation } = useConversationStore()
   const send = useMessageStore((s) => s.send)
   const [draftConvId, setDraftConvId] = useState<string | null>(null)
@@ -44,13 +47,23 @@ export default function WorkspaceHomePage({
     if (draftConvId) return draftConvId
     const client = createApiClient('')
     client.setWorkspaceId(wsId)
-    const convo = await createConversation(client, '', { draft: true })
+    const convo = await createConversation(client, '', {
+      draft: true,
+      ...(multiAgent ? { multiAgent } : {}),
+    }).catch((error: unknown) => {
+      if (multiAgent) setUnavailable(true)
+      throw error
+    })
     useConversationStore.setState({ activeId: convo.id })
     setDraftConvId(convo.id)
     return convo.id
-  }, [draftConvId, wsId, createConversation])
+  }, [draftConvId, wsId, createConversation, multiAgent])
 
-  const handleSubmit = async (content: string): Promise<void> => {
+  const handleSubmit = async (
+    content: string,
+    _files: File[],
+    target?: AgentTarget,
+  ): Promise<void> => {
     const client = createApiClient('')
     client.setWorkspaceId(wsId)
     try {
@@ -96,8 +109,6 @@ export default function WorkspaceHomePage({
         })
       }
 
-      useAttachmentStore.getState().clear(convId)
-      useAttachmentStore.getState().markSkipHydrate(convId)
       // Mirror InputBar.handleSubmit: the composer's preset + thinking choice
       // is a per-message field, so the home page's first-send path must read
       // and forward it too. Without this, the first message after opening a
@@ -107,14 +118,18 @@ export default function WorkspaceHomePage({
       // a different mode between turns."
       const selection = getPresetSelectionStore(wsId).getState()
       const sendOptions = {
+        ...(target ? { target } : {}),
         model_key: validatedModelKey(selection),
         reasoning: reasoningFromThinking(selection.thinking),
       }
-      send(client, convId, content, attachedIds, optimisticAttachments, sendOptions).catch(
-        (err) => {
+      const sent = send(client, convId, content, attachedIds, optimisticAttachments, sendOptions)
+      if (multiAgent) await sent
+      else
+        sent.catch((err) => {
           console.error('Failed to send message:', err)
-        },
-      )
+        })
+      useAttachmentStore.getState().clear(convId)
+      useAttachmentStore.getState().markSkipHydrate(convId)
       // The composer already holds the user's choice for this brand-new
       // conversation; tell the conversation page to skip its open-sync so a
       // not-yet-committed model_setting read doesn't reset the picker.
@@ -133,12 +148,16 @@ export default function WorkspaceHomePage({
       <div className="flex-1 flex flex-col items-center justify-center gap-8 px-4 pb-12">
         <div className="text-center">
           <CubePlexLogo className="mb-3" markClassName="size-11" wordmarkClassName="text-2xl" />
-          <p className="text-sm text-muted-foreground">{t('subtitle')}</p>
+          <p className="text-sm text-muted-foreground">
+            {multiAgent ? t('multiAgent') : t('subtitle')}
+          </p>
+          {multiAgent && unavailable && <p role="alert">{t('multiAgentUnavailable')}</p>}
         </div>
         {/* Home composer stays the pre-widen max-w-2xl; conversation pages use
             the wider CHAT_COLUMN_CLASS from InputBar itself. */}
         <div className="w-full max-w-2xl">
           <InputBar
+            multiAgent={multiAgent}
             conversationId={draftConvId ?? undefined}
             onCreateConversation={ensureConversation}
             onSubmit={handleSubmit}
