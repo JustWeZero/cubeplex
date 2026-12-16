@@ -87,7 +87,15 @@ async def audit(
 
 async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str) -> None:
     key = attempt.intent["external_operation"]
-    run = Run(attempt.intent["content"], key)
+
+    async def record_remote_id(remote_id: str) -> None:
+        async with async_session_maker.begin() as db:
+            op = await operation(db, lease, key)
+            if op.state != "unknown" or op.remote_id not in (None, remote_id):
+                raise PermissionError
+            op.remote_id = remote_id
+
+    run = Run(attempt.intent["content"], key, on_started=record_remote_id)
     state = "denied"
     output = None
     started = time.monotonic()

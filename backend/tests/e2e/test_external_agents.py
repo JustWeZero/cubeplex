@@ -46,7 +46,8 @@ async def test_explicit_external_admission(
     task = sent.json()
     status = f"{base}/tasks/{task['task_id']}/external"
     assert (await member.post(url, json=body)).json() == task
-    assert (await member.get(status)).json()["state"] == "pending"
+    initial = (await member.get(status)).json()
+    assert initial["state"] == "pending" and not initial["remote_id_received"]
     assert (await admin.get(status)).status_code == 404
     assert (await member.post(url, json={**body, "target": "disabled"})).status_code == 403
     assert (await member.post(url, json={**body, "content": "changed"})).status_code == 409
@@ -130,6 +131,10 @@ async def test_explicit_external_admission(
 
                     with respx.mock(assert_all_called=False) as local:
                         local.post(url__startswith="http://test/").pass_through()
+                        local.get(url__startswith="http://test/").pass_through()
+                        evidence = (await member.get(child_url + "/external")).json()
+                        assert evidence["state"] == "unknown" and evidence["remote_id_received"]
+                        assert "remote_id" not in evidence and "remote_session" not in evidence
                         await member.post(
                             child_url + "/cancel",
                             json={
@@ -182,6 +187,7 @@ async def test_explicit_external_admission(
         result = (await member.get(child_url)).json()
         if key == "timeout":
             assert evidence["state"] == "unknown"
+            assert not evidence["remote_id_received"]
             async with session_factory() as db:
                 metrics = (await queue_metrics(db, datetime.now(UTC)))[child["attempt_id"]]
                 assert metrics["external_unknown"] == 1 and metrics["failure_rate"] == 1

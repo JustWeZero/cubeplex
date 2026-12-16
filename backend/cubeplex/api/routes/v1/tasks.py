@@ -72,7 +72,12 @@ async def external_status(task_id: str, ctx: Member) -> dict[str, Any]:
         )
         if not op:
             raise HTTPException(404)
-        return {"operation_id": op.id, "target": op.target, "state": op.state}
+        return {
+            "operation_id": op.id,
+            "target": op.target,
+            "state": op.state,
+            "remote_id_received": op.remote_id is not None,
+        }
 
 
 @router.post("/{task_id}/retry")

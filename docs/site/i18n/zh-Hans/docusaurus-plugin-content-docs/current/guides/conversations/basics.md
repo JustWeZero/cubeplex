@@ -208,7 +208,7 @@ Dify 的 API 地址以 `/v1` 结尾，类型可选 `workflow`、`chatflow` 或 `
 
 在 `/api/v1/ws/{workspace_id}` 下调用 `POST /tasks/{parent_id}/external`，传入 `target`（例如 `writer`）、`agent_id`、`client_message_id` 和 `content`。默认仅发送明确指定的文本和必要的协议标识。若同一根任务下已完成的任务使用相同绑定且有远端会话，可通过 `continue_task_id` 续聊。实时追加与回调均关闭。A2A 还可通过含 `file_id` 和 `version` 的 `attachment` 发送一个不超过 1 MiB 的受管文本版本，前提是 `allow_attachment` 为 true 且能力卡声明支持 `text/plain`。
 
-通过 `GET /tasks/{child_id}/external` 单独查询远端状态。本地取消会阻止发布成果。远端能否取消取决于服务能力及是否已取得运行 ID。状态为 `unknown` 时，请先与服务方核实再发起新请求。系统禁止自动重试。
+通过 `GET /tasks/{child_id}/external` 单独查询远端状态。`remote_id_received` 表示 Worker 是否已收到远端 ID。即便该字段为 false，服务也可能已经开始执行。本地取消会阻止发布成果。只有收到远端取消确认，外部状态才会变为 `cancelled`。状态为 `unknown` 时，请先与服务方核实再发起新请求。系统禁止自动重试。
 
 如需允许已认证的入站请求，请设置 `public_base_url`，使用同一工作空间 API 下的 `/tasks/{parent_id}/a2a/{agent_id}`。父任务所有者可通过 `GET /.well-known/agent-card.json` 读取能力卡，通过 `POST /message:send` 发送一个 `ROLE_USER` 文本片段，通过 `GET /tasks/{id}` 轮询，通过 `POST /tasks/{id}:cancel` 取消。此接口不接受文件或推送通知。开放生产流量前，请在目标部署上验证这些行为。
 

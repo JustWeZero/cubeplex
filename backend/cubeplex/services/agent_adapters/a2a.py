@@ -32,7 +32,7 @@ async def execute(client: httpx.AsyncClient, run: Run) -> str:
         outputs = reply["parts"]
     else:
         task = result["task"]
-        run.remote_id = identifier(task["id"])
+        await run.accept(task["id"])
         state = task["status"]["state"]
         while state in {"TASK_STATE_SUBMITTED", "TASK_STATE_WORKING"}:
             await asyncio.sleep(1)

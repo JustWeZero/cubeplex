@@ -1,4 +1,5 @@
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -33,6 +34,17 @@ class Run:
     variable: str = "query"
     actor: str | None = None
     stoppable: bool = False
+    on_started: Callable[[str], Awaitable[None]] | None = None
+
+    async def accept(self, value: object) -> str:
+        remote = identifier(value)
+        if self.remote_id is None:
+            self.remote_id = remote
+            if self.on_started is not None:
+                await self.on_started(remote)
+        elif self.remote_id != remote:
+            raise ValueError("Task identifier changed")
+        return remote
 
 
 class Rejected(Exception):
