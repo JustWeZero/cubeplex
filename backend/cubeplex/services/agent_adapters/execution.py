@@ -157,6 +157,8 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
             headers={"Accept-Encoding": "identity"},
         ) as client:
             if not await probe(client, item.kind, run, attachment=bool(object_key)):
+                if item.kind in dify.MODES:
+                    state = "dify_binding"
                 raise PermissionError
             if object_key:
                 run.attachment, _ = await get_objectstore_client().download_file(object_key)
@@ -183,10 +185,17 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                 raise
     except a2a.UnsupportedAttachment:
         state = "unsupported_file"
+    except dify.Refusal as exc:
+        state = exc.reason
     except Rejected:
         state = "rejected"
     except httpx.HTTPStatusError as exc:
-        if (
+        if adapter in dify.MODES and exc.request.method == "GET":
+            if exc.response.status_code in (401, 403):
+                state = "dify_credentials"
+            elif exc.response.status_code == 404:
+                state = "dify_binding"
+        elif (
             exc.request.method == "POST"
             and not a2a.is_poll(exc.request)
             and exc.response.status_code in (400, 401, 403, 404, 422)

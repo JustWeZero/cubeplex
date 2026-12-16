@@ -3,12 +3,41 @@ from typing import Any
 
 import httpx
 
-from .wire import Rejected, Run, event_documents, identifier
+from .wire import Rejected, Run, event_documents, identifier, read_object
+
+MODES = {"workflow": "workflow", "chatflow": "advanced-chat", "agent": "agent"}
+
+# Only these local codes may enter operation state or the member-facing response.
+REASONS = {
+    "invalid_param": "dify_input",
+    "unauthorized": "dify_access",
+    "forbidden": "dify_access",
+    "app_unavailable": "dify_app",
+    "app_api_disabled": "dify_app",
+    "provider_not_initialize": "dify_provider",
+    "model_currently_not_support": "dify_model",
+    "completion_request_error": "dify_completion",
+    "provider_quota_exceeded": "dify_quota",
+    "rate_limit_error": "dify_quota",
+    "too_many_requests": "dify_concurrency",
+    "conversation_not_found": "dify_session",
+    "workflow_failed": "dify_workflow",
+}
+
+
+class Refusal(Rejected):
+    def __init__(self, code: object, message: object = None) -> None:
+        super().__init__()
+        self.reason = REASONS.get(code, "rejected") if isinstance(code, str) else "rejected"
+        # Some workflow streams wrap model quota errors in a generic invalid_param event.
+        if code == "invalid_param" and isinstance(message, str):
+            detail = message[:1024].casefold()
+            if ("model" in detail and "quota" in detail) or ("模型" in detail and "额度" in detail):
+                self.reason = "dify_quota"
 
 
 def supports(info: dict[str, Any], kind: str) -> bool:
-    modes = {"workflow": "workflow", "chatflow": "advanced-chat", "agent": "agent"}
-    return kind in modes and info.get("mode") == modes[kind]
+    return kind in MODES and info.get("mode") == MODES[kind]
 
 
 def accepts_input(parameters: dict[str, Any], kind: str, run: Run) -> bool:
@@ -50,18 +79,26 @@ async def execute(client: httpx.AsyncClient, kind: str, run: Run) -> str:
     session = None
     waiting_for_workflow = False
     async with client.stream("POST", path, json=body, follow_redirects=False) as response:
+        if response.status_code in (400, 401, 403, 404, 422, 429):
+            try:
+                error = await read_object(response)
+            except (ValueError, httpx.HTTPError):
+                error = {}
+            raise Refusal(error.get("code"), error.get("message"))
         async for item in event_documents(response):
             if item.get("task_id") is not None:
                 await run.accept(item["task_id"])
             event = item.get("event")
             if event == "error":
-                raise Rejected
+                raise Refusal(item.get("code"), item.get("message"))
             if event == "workflow_started":
                 waiting_for_workflow = True
             elif event == "workflow_finished":
                 details = item["data"]
+                if details["status"] in ("failed", "stopped", "partial-succeeded"):
+                    raise Refusal("workflow_failed")
                 if details["status"] != "succeeded":
-                    raise Rejected
+                    raise ValueError("Unconfirmed workflow status")
                 if kind == "workflow":
                     return json.dumps(details["outputs"], ensure_ascii=False, allow_nan=False)
                 waiting_for_workflow = False
