@@ -258,7 +258,32 @@ The cleanup loop retains private files during waits and for seven days after suc
 
 Retry with the same ID, content and routing fields. Changing the target on a retry returns 409. Existing single-agent conversations keep their original behavior.
 
-During outages the API never runs queued work. The default `multi_agent.max_queued_per_workspace` is 32 queued or blocked interactive and agent requests. A full queue rejects new requests with 429. Reads and cancellation remain available. The dispatcher checks the 15-minute deadline when it resumes. To roll back, clear the workspace list and restart the API. Drain or cancel remaining work before stopping the dispatcher and workers. Retain the history and pending deliveries.
+During outages the API never runs queued work. The default `multi_agent.max_queued_per_workspace` is 32 queued or blocked interactive and agent requests. A full queue rejects new requests with 429. Reads and cancellation remain available. The dispatcher checks each saved deadline when it resumes. To roll back, clear the workspace list and restart the API. Drain or cancel remaining work before stopping the dispatcher and workers. Retain the history and pending deliveries.
+
+### Slow models on a private network
+
+Set the same values on the API, dispatcher and both worker pools, then restart them. In this example a local model can be silent for up to 660 seconds and each attempt has a 20-minute budget.
+
+```bash
+export CUBEPLEX_MULTI_AGENT__ALLOWED_MODEL_BASE_URLS='["http://model.intra:8080/v1"]'
+export CUBEPLEX_MULTI_AGENT__MODEL_READ_TIMEOUT_SECONDS=660
+export CUBEPLEX_MULTI_AGENT__ATTEMPT_TIMEOUT_SECONDS=1200
+```
+
+- The read timeout defaults to 600 seconds. It covers the wait for the first bytes and each gap between reads from an OpenAI-compatible endpoint. Changing it alone keeps the existing model selection and retries.
+- The attempt timeout defaults to 900 seconds from admission. It includes queue time, model turns, tools and approval waits. A blocked task gets a fresh budget when its start dependencies are satisfied. Explicit retries create new attempts. Renewing the database lease never extends the deadline. The Celery prefork hard limit adds 60 seconds for cleanup. Redis visibility is twice that hard limit.
+- Set the URL list to restrict native worker calls, summaries and draft previews to explicit OpenAI Chat Completions or Responses base URLs. Include every primary and fallback, with the exact path. A trailing slash is optional. An empty list blocks all models. Omitting the list keeps normal provider behavior. Single-agent conversations and external adapter HTTP settings are unchanged. Enforce network isolation separately.
+- With the list set, the client ignores environment proxies, refuses redirects and disables SDK retries. Only a rate limit, unknown model or context length rejection can select another listed model.
+
+Draft previews and background summaries release their database connection before inference. A preview closes the upstream connection if the caller disconnects. The model server may continue computing after a timeout or disconnect. Check its status and any effects before requesting a retry.
+
+For Chat Completions, send reasoning in `reasoning_content` or `reasoning`. With the URL list set, the worker also removes inline `<think>…</think>` blocks across chunks. Send a complete tool ID and function name in the first delta for each index. Argument fragments must form a JSON object. Truncated replies, unfinished reasoning and malformed calls fail the attempt.
+
+To check the transport without model weights, use an isolated test database, Redis and dedicated broker. With the timeouts above, run the following under `backend/`. The loopback server waits 604 seconds before the first token or between chunks and 604 plus 302 seconds across a two-turn delegation. Use `0.2` for a quick protocol check.
+
+```bash
+WORKER_MODEL_PROBE_SECONDS=604 uv run pytest -s tests/e2e/test_worker_model_protocol.py --no-cov
+```
 
 ### Monitor and drain workers
 

@@ -21,6 +21,10 @@ async def document(
 
 async def read_document(response: httpx.Response) -> dict[str, Any]:
     response.raise_for_status()
+    return await read_object(response)
+
+
+async def read_object(response: httpx.Response) -> dict[str, Any]:
     data = bytearray()
     async for chunk in response.aiter_bytes():
         if len(data) + len(chunk) > 1048576:

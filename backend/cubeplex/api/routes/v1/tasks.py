@@ -10,6 +10,7 @@ from cubeplex.api.routes.v1.a2a import router as inbound_router
 from cubeplex.auth.context import RequestContext
 from cubeplex.auth.dependencies import require_member
 from cubeplex.llm.snapshot import load_llm_snapshot
+from cubeplex.services.agent_adapters import dify
 from cubeplex.services.agent_adapters.registry import ExternalRequest, Operations, admit
 from cubeplex.services.orchestration.delegation import Delegate, handoff
 from cubeplex.services.orchestration.inbox import inbox, publish, subscribe
@@ -80,6 +81,10 @@ async def external_status(task_id: str, ctx: Member) -> dict[str, Any]:
         }
         if op.state == "unsupported_file":
             evidence.update(state="denied", reason="attachment_unsupported")
+        elif op.state in ("dify_binding", "dify_credentials"):
+            evidence.update(state="denied", reason=op.state)
+        elif op.state in dify.REASONS.values():
+            evidence.update(state="rejected", reason=op.state)
         return evidence
 
 

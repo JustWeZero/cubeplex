@@ -216,6 +216,29 @@ JSON-RPC 适配器仅接受文本。使用 `HTTP+JSON` 时，若 `allow_attachme
 
 如需允许已认证的入站请求，请设置 `public_base_url`，使用同一工作空间 API 下的 `/tasks/{parent_id}/a2a/{agent_id}`。父任务所有者可通过 `GET /.well-known/agent-card.json` 读取能力卡，通过 `POST /message:send` 发送一个 `ROLE_USER` 文本片段，通过 `GET /tasks/{id}` 轮询，通过 `POST /tasks/{id}:cancel` 取消。此接口不接受文件或推送通知。开放生产流量前，请在目标部署上验证这些行为。
 
+### 在离线网络中接入 Dify 应用
+
+使用内网自建 Dify 的 HTTPS API 地址，例如 `https://dify.internal.example/v1`。每个应用的 API 密钥单独存为一条 `agent_adapter` 凭据。确保 Dify 的模型、向量化服务、工具、知识来源和工作流节点仅访问内网服务。禁止两套系统访问公网，用内网测试输入验证工作流。单独将 Dify 地址改为内网地址无法保证离线运行。
+
+发送内容前，Worker 会读取 `GET /info` 和 [`GET /parameters`](https://docs.dify.ai/en/api-reference/applications/get-app-parameters)。适配器拒绝附件，也无法提供其他必填的表单字段。
+
+| 绑定类型 | 已发布应用 | 输入和结果 |
+| --- | --- | --- |
+| `workflow` | Workflow | 将 `variable` 设为 `text-input` 或 `paragraph` 字段的准确名称，例如 `variable: url`。遵守已发布的长度限制。Worker 调用 `/workflows/run`，返回工作流完成后的 JSON 输出。 |
+| `chatflow` | Chatflow（`advanced-chat`） | 向 `/chat-messages` 发送问题。如果启动了工作流，Worker 会等到回答完成且工作流成功结束。 |
+| `agent` | 新版 Agent（`agent`） | 使用 `/chat-messages`，用最后的完整回答替换流式片段。 |
+
+两种对话应用均可在成功回复后用 `continue_task_id` 续聊，Worker 会沿用远端用户和会话。即使 HTTP 状态为 200，仍可能出现[流内错误](https://docs.dify.ai/en/api-reference/guides/streaming)。流中断或仅收到停止回执时，远端状态保留为 `unknown`，不会发布不完整的回答。
+
+查看外部任务状态中的可选字段 `reason`。遇到 `dify_credentials` 时检查应用密钥和 Dify 访问限制，遇到 `dify_binding` 时检查 API 地址、应用模式、输入名称、必填字段及长度。遇到 `dify_quota` 时检查 Dify 和模型供应商的配额，遇到 `dify_concurrency` 时检查当前负载。遇到 `dify_provider`、`dify_model` 或 `dify_completion` 时检查已发布应用的模型设置。API 仅返回可识别的 [Dify 错误](https://docs.dify.ai/en/api-reference/guides/errors)类别，详细原因请查阅服务方的运行记录。
+
+使用独立 Worker 验证接入时，准备三个专用只读测试应用，其中 Workflow 接收名为 `url` 的文本字段，两种对话应用均无必填表单字段。选用运行时间足够长、来得及取消的 Chatflow。将应用密钥放在仓库外的私有 UTF-8 文件中，每行以 `dify workflow`、`dify chatflow` 或 `dify agent` 开头，后接冒号和密钥。在 `multi_agent.broker_url` 中配置独立的 Redis 消息代理，然后选择一种测试环境。
+
+- **离线** — 设置 `CUBEPLEX_TEST_DIFY_LOOPBACK_ENDPOINT=http://127.0.0.1:8080/v1`（按需调整端口），并将 `CUBEPLEX_TEST_DIFY_LOOPBACK_KEY_FILE` 指向本地测试密钥文件。Workflow 收到的文本为 `offline-test`。保持云端变量未设置。
+- **Dify Cloud** — 需要访问公网，可能产生费用。仅将 `CUBEPLEX_TEST_DIFY_CLOUD_KEY_FILE` 指向单独的云端测试密钥文件。Worker 会将合成问题和示例网址 `https://example.com/` 发往 `https://api.dify.ai/v1`。
+
+在 `backend/` 下执行 `uv run pytest -m real_llm tests/e2e/test_dify_worker.py --no-cov`。未明确设置密钥文件时，测试会跳过。
+
 ### 验证本地 A2A 测试服务
 
 如果专用 A2A 1.0 JSON-RPC 测试服务监听 `http://127.0.0.1:9999/`，在绑定中设置 `kind: a2a`、`allow_loopback_http: true`、`allow_anonymous: true` 和 `timeout_seconds: 60`，省略 `credential_id`。Worker 和服务必须位于同一网络命名空间。

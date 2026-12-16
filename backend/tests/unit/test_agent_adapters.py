@@ -66,7 +66,7 @@ async def test_chat_end_required_before_publishing_text() -> None:
             "user": "public-id",
             "conversation_id": "old",
         }
-        return httpx.Response(200, text=data)
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=data)
 
     async with httpx.AsyncClient(
         base_url="https://service/v1", transport=httpx.MockTransport(respond)
@@ -148,7 +148,11 @@ async def test_workflow_uses_only_bound_input_and_preserves_unknown_outputs() ->
         }
         return httpx.Response(
             200,
-            text='data: {"event":"workflow_finished","data":{"status":"succeeded","outputs":{"custom":[1,2]}}}\n\n',
+            headers={"content-type": "text/event-stream"},
+            text=(
+                'data: {"event":"workflow_finished","task_id":"task","data":'
+                '{"status":"succeeded","outputs":{"custom":[1,2]}}}\n\n'
+            ),
         )
 
     async with httpx.AsyncClient(
