@@ -25,13 +25,15 @@
           " links a follow-up to the earlier task. An explicit user follow-up can start a new root.") }}</li>
   </ul>
   <p>{{ t("例如 Supervisor 在任务 A 中用 delegate_task 工具委派 B，并选择 wake_on_result。"
-          "A 完成后，系统可在同一 Supervisor 实例新建汇总任务 C，合并 60 秒内收到的更新。"
+          "A 完成后，系统可在同一 Supervisor 实例新建汇总任务 C。"
+          "合批最多等待 60 秒，且不超过执行时限的一半，按整秒向下取整。等待计入执行时限。"
           "C 的 follows 指向 A，"
           "root_task_id 仍为 A。A、B、C 各有自己的结果。wake_on_result 是模型工具参数，"
           "请勿在 HTTP 委派请求中传入。",
           "Suppose the Supervisor delegates B from A with wake_on_result in the delegate_task tool. "
           "After A completes, a summary task C can run on the same Supervisor instance, "
-          "batching updates over a 60-second window. "
+          "batching updates for up to 60 seconds, capped at half the attempt timeout rounded "
+          "down to whole seconds. The wait counts toward that timeout. "
           "Its follows and root_task_id both point to A. A, B and C each have their own result. "
           "wake_on_result is a model tool option. Omit it from HTTP delegation requests.") }}</p>
   <p class="note">{{ t("A 完成后继续接收会话事件。只订阅 task_id=A 会漏掉 B 和 C。"

@@ -281,6 +281,109 @@ async def test_revising_read_evidence_fences_only_its_readers(
     ] == "completed"
 
 
+@pytest.mark.parametrize(("budget", "delay"), [(30, 15), (60, 30), (900, 60)])
+async def test_summary_batch_leaves_time_to_claim(
+    member_client: tuple[httpx.AsyncClient, str],
+    session_factory: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+    budget: int,
+    delay: int,
+) -> None:
+    client, ws = member_client
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    monkeypatch.setitem(config.multi_agent, "attempt_timeout_seconds", budget)
+    base = f"/api/v1/ws/{ws}"
+    cid = (await client.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    path = f"{base}/conversations/{cid}"
+    root = (
+        await client.post(path + "/messages", json={"content": "review", "client_message_id": cid})
+    ).json()
+    lease = await claim(session_factory, root["attempt_id"])
+    tools = await tools_for(session_factory, client, lease)
+    child = await call(
+        tools["delegate_task"], content="stock", agent_id="supervisor", wake_on_result=True
+    )
+    async with session_factory.begin() as db:
+        assert await ExecutionAttemptRepository(db).finish(lease, "completed")
+    current = (await client.get(f"{base}/tasks/{child['task_id']}")).json()
+    owned = await claim(session_factory, current["attempt_id"])
+    async with session_factory.begin() as db:
+        repo = ExecutionAttemptRepository(db)
+        assert await repo.start(owned)
+        assert await repo.finish(owned, "completed")
+    snapshot = (await client.get(path + "/bootstrap")).json()
+    (follow,) = [row for row in snapshot["tasks"] if row["follows"]]
+    async with session_factory.begin() as db:
+        attempt = await db.get(ExecutionAttempt, follow["attempt_id"])
+        assert attempt
+        attempt.queue = uuid4().hex
+        start = attempt.deadline - timedelta(seconds=budget)
+        now = start + timedelta(seconds=delay - 1)
+        repo = ExecutionAttemptRepository(db, clock=lambda: now)
+        assert not await repo.reserve(attempt.queue)
+        now += timedelta(seconds=1)
+        command = await repo.reserve(attempt.queue)
+        assert command and await repo.claim(command)
+
+
+@pytest.mark.parametrize("state", ["unread", "read", "revoked"])
+async def test_upgrading_a_delegation_wakes_only_for_an_unread_passive_delivery(
+    four_layer_admin_and_member: Clients,
+    session_factory: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+    state: str,
+) -> None:
+    from cubeplex.services.orchestration.wake import recover_inbox
+
+    (admin, ws, _), (client, _, _) = four_layer_admin_and_member
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    draft = {"name": "stock", "model_id": "pro", "system_prompt": "stock"}
+    role = (await admin.post(base + "/agents", json=draft)).json()["id"]
+    agent = f"{base}/agents/{role}"
+    assert (await admin.post(agent + "/publish", json={"name": "v1"})).is_success
+    cid = (await client.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    path = f"{base}/conversations/{cid}"
+    root = (
+        await client.post(path + "/messages", json={"content": "review", "client_message_id": cid})
+    ).json()
+    lease = await claim(session_factory, root["attempt_id"])
+    tools = await tools_for(session_factory, client, lease)
+    assignment = {"content": "stock", "agent_id": role}
+    child = await call(tools["delegate_task"], **assignment)
+    current = (await client.get(f"{base}/tasks/{child['task_id']}")).json()
+    owned = await claim(session_factory, current["attempt_id"])
+    async with session_factory.begin() as db:
+        repo = ExecutionAttemptRepository(db)
+        assert await repo.start(owned)
+        assert await repo.finish(owned, "completed")
+    if state == "read":
+        (message,) = await call(tools["read_task_inbox"])
+        assert message["result_ref"]
+    for _ in range(2):
+        upgraded = await call(tools["delegate_task"], **assignment, wake_on_result=True)
+        assert upgraded["task_id"] == child["task_id"]
+    policy = {"enabled": False, "allowed_user_ids": [], "allowed_tools": []}
+    if state == "revoked":
+        assert (await admin.put(agent + "/policy", json=policy)).is_success
+    async with session_factory.begin() as db:
+        assert await ExecutionAttemptRepository(db).finish(lease, "completed")
+    for round_number in range(2):
+        async with session_factory.begin() as db:
+            await recover_inbox(db)
+        snapshot = (await client.get(path + "/bootstrap")).json()
+        follows = [row for row in snapshot["tasks"] if row["follows"] == root["task_id"]]
+        assert len(follows) == (1 if state == "unread" else 0)
+        if state == "revoked" and round_number == 0:
+            policy["enabled"] = True
+            assert (await admin.put(agent + "/policy", json=policy)).is_success
+        replay = {"source_task_id": child["task_id"], "topic": "result"}
+        assert (
+            await client.post(f"{base}/tasks/{root['task_id']}/subscribe", json=replay)
+        ).is_success
+    assert len((await client.get(f"{base}/tasks/{root['task_id']}/messages")).json()) == 1
+
+
 async def test_only_opted_in_results_wake_the_supervisor_once(
     member_client: tuple[httpx.AsyncClient, str],
     session_factory: Sessions,

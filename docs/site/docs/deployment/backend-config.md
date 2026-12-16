@@ -267,7 +267,7 @@ For object contracts, discovery also returns up to ten top-level property names 
 
 For the model, `read_task_inbox` previews up to 600 characters per message and marks shortened content with `truncated`. Each page fits an estimated 2,000 tokens and contains up to ten messages. Pass the last `sequence` as `after` for the next page. The HTTP inbox endpoint still returns full messages.
 
-The model can set `wake_on_result: true` in `delegate_task` to subscribe to an actual completion and finish the current turn. The default leaves the delivery in the parent inbox. Repeating the same role, goal and dependencies within one goal revision reuses the child. A failed task or user publication named `result` cannot trigger this subscription. After the original task completes, eligible updates share the 60-second batch window. The supervisor gets only `read_task_inbox` and `read_task_result` for that batch. Fetch the new task whose `follows` equals the original task ID to obtain the summary. Its `result_ref` is separate from the original and specialist references.
+The model can set `wake_on_result: true` in `delegate_task` to subscribe to an actual completion and finish the current turn. The default leaves the delivery in the parent inbox. Repeating the same role, goal and dependencies within one goal revision reuses the child. If the child finishes before the supervisor opts in, repeating the same delegation with `wake_on_result: true` while the parent is still running can schedule the unread result once. Already read or rejected deliveries stay closed. A failed task or user publication named `result` cannot trigger this subscription. After the original task completes, eligible updates share the batch window. The supervisor gets only `read_task_inbox` and `read_task_result` for that batch. Fetch the new task whose `follows` equals the original task ID to obtain the summary. Its `result_ref` is separate from the original and specialist references.
 
 Only tasks in the same root can use this tool to read the full result. A subscription to another root can deliver a notification. Automatic follow-ups cannot delegate or initiate external work through the API. Send a new user message to authorize another assignment.
 
@@ -358,7 +358,7 @@ To check the transport without model weights, use an isolated test database, Red
 WORKER_MODEL_PROBE_SECONDS=604 uv run pytest -s tests/e2e/test_worker_model_protocol.py --no-cov
 ```
 
-To exercise discovery, delegation, result reading and a separate summary through the API, run the following in the same isolated environment. A local HTTP server delays each streamed model reply by 0.5 seconds. The test starts a Celery worker, waits through the 60-second batch window and checks access after the specialist is disabled.
+To exercise discovery, delegation, result reading and a separate summary through the API, run the following in the same isolated environment. A local HTTP server delays each streamed model reply by 0.5 seconds. The test starts a Celery worker and waits through the configured batch window. It checks that disabling the specialist during generation stops publication, while a summary already delivered remains available.
 
 ```bash
 SUPERVISOR_MODEL_PROBE_SECONDS=0.5 uv run pytest -s tests/e2e/test_supervisor_model_protocol.py --no-cov
@@ -397,7 +397,7 @@ Use the same workspace allowlist on the API and workers. Read `GET /api/v1/ws/{w
 
 Once a worker reads a task message or result, later model calls, tool actions, checkpoints and output depend on continued access to that evidence. Revoking access, changing the source goal or expiring the message stops the affected work. This does not recall answers already delivered or stop work that never read the material.
 
-After an authorized recipient finishes, subscribed updates can start a linked follow-up on the same instance. Updates share a 60-second batch window. A direct request or reply makes the batch eligible immediately. The dispatcher retries deferred deliveries when capacity returns. The worker checks access and expiration again before reading. Automatic results do not trigger another automatic turn. The original task keeps its result. Specialists need `read_task_inbox` in both their published version and current policy. External and inbound A2A tasks require a new explicit request. Inbox deliveries never authorize another adapter call.
+After an authorized recipient finishes, subscribed updates can start a linked follow-up on the same instance. Updates wait up to 60 seconds for batching, capped at half the attempt timeout rounded down to whole seconds. This time counts toward the deadline. For example, a 30-second attempt waits 15 seconds. A direct request or reply makes the batch eligible immediately. The dispatcher retries deferred deliveries when capacity returns. The worker checks access and expiration again before reading. Automatic results do not trigger another automatic turn. The original task keeps its result. Specialists need `read_task_inbox` in both their published version and current policy. External and inbound A2A tasks require a new explicit request. Inbox deliveries never authorize another adapter call.
 
 ## Sandbox
 

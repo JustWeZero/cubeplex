@@ -66,11 +66,22 @@ async def deliver(
     if not target:
         return
     existing = await db.scalar(
-        select(AgentDelivery.id).where(
+        select(AgentDelivery).where(
             AgentDelivery.recipient_task_id == recipient, AgentDelivery.message_id == message.id
         )
     )
     if existing:
+        # A child may finish between a passive delegation and the same call
+        # opting in. Never reopen a consumed, scheduled or declined delivery.
+        if (
+            wake
+            and target.status == "running"
+            and existing.checkpoint_attempt_id == target.id
+            and source.parent_task_id == recipient
+            and message.client_message_id == f"result:{source.attempt_id}"
+            and message.id not in target.intent.get("read_messages", [])
+        ):
+            existing.checkpoint_attempt_id = None
         return
     delivery = AgentDelivery(
         org_id=source.org_id,

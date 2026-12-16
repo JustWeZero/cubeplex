@@ -6,7 +6,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
-from cubeplex.config import config, multi_agent_enabled
+from cubeplex.config import config, multi_agent_enabled, worker_timeout_seconds
 from cubeplex.models import (
     AgentDelivery,
     AgentMessage,
@@ -108,8 +108,9 @@ async def schedule(db: AsyncSession, delivery: AgentDelivery, message: AgentMess
             )
         intent.pop("retry_of", None)
         intent.pop("revision_of", None)
+        delay = 0 if direct else min(60, worker_timeout_seconds("attempt") // 2)
         queued = await enqueue_attempt(
-            db, follow, target, previous, intent, "inbox", delivery.id, delay=0 if direct else 60
+            db, follow, target, previous, intent, "inbox", delivery.id, delay=delay
         )
         queued.intent = {**queued.intent, "inbox_batch": queued.id}
     elif direct:
