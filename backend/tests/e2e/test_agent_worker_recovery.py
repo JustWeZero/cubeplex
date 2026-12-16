@@ -214,3 +214,107 @@ async def test_worker_checkpoint(
         assert [m["content"] for m in (await client.get(f"{follower}/messages")).json()] == [
             "worker reply"
         ]
+
+
+async def test_reverse_approvals_after_worker_restart(
+    member_client: tuple[httpx.AsyncClient, str],
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if not config.get("multi_agent.broker_url"):
+        pytest.skip("needs isolated multi_agent.broker_url")
+    from cubeplex.workers.celery_app import app
+
+    client, workspace = member_client
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [workspace])
+    base = f"/api/v1/ws/{workspace}/conversations"
+    cid = (await client.post(base, params={"multi_agent": True})).json()["id"]
+    path = f"{base}/{cid}"
+    queue = uuid4().hex
+    ids = []
+    for label in ("A", "B"):
+        response = await client.post(
+            f"{path}/messages",
+            json={
+                "client_message_id": cid + label,
+                "content": label,
+                "instance_policy": "new",
+            },
+        )
+        assert response.status_code == 200, response.text
+        ids.append(response.json()["attempt_id"])
+        async with session_factory.begin() as db:
+            attempt = await db.get(ExecutionAttempt, ids[-1])
+            assert attempt
+            attempt.queue = queue
+    a, b = ids
+
+    async def advance(expected: set[str], state: str) -> dict[str, Any]:
+        async with session_factory.begin() as db:
+            repo = ExecutionAttemptRepository(db)
+            commands = [await repo.reserve(queue) for _ in expected]
+            assert {cmd.attempt_id for cmd in commands if cmd} == expected
+            assert await repo.reserve(queue) is None
+        worker = subprocess.Popen(
+            [sys.executable, "-m", "tests.e2e.worker_process"],
+            env={
+                **os.environ,
+                "TEST_QUEUE": queue,
+                "TEST_WS": workspace,
+                "MODE": "ask" if state == "waiting" else "resume",
+            },
+        )
+        try:
+            for command in commands:
+                assert command
+                await asyncio.to_thread(
+                    app.send_task,
+                    "cubeplex.run_step",
+                    kwargs=asdict(command),
+                    queue=queue,
+                    ignore_result=True,
+                )
+            async with asyncio.timeout(30):
+                while True:
+                    snapshot = (await client.get(f"{path}/bootstrap")).json()
+                    statuses = {t["attempt_id"]: t["status"] for t in snapshot["tasks"]}
+                    if all(statuses.get(key) == state for key in expected):
+                        return dict(snapshot)
+                    assert worker.poll() is None and "failed" not in statuses.values(), statuses
+                    await asyncio.sleep(0.2)
+        finally:
+            if worker.poll() is None:
+                worker.terminate()
+            await asyncio.to_thread(worker.wait, 10)
+
+    await advance({a, b}, "waiting")
+    restored = (await client.get(f"{path}/bootstrap")).json()
+    questions = {q["attempt_id"]: q for q in restored["pending_approvals"]}
+    assert set(questions) == {a, b}
+    assert questions[a]["session_id"] != questions[b]["session_id"]
+    for key, other in ((b, a), (a, b)):
+        q = questions[key]
+        url = f"{path}/approvals/{q['approval_id']}/answers"
+        answer = {
+            "attempt_id": key,
+            "question_id": q["question_id"],
+            "version": q["version"],
+            "answer_id": uuid4().hex,
+            "answers": {"choice": key},
+        }
+        assert (await client.post(url, json={**answer, "attempt_id": other})).status_code == 409
+        assert (
+            await client.post(url, json={**answer, "version": q["version"] + 1})
+        ).status_code == 409
+        for _ in range(2):
+            accepted = await client.post(url, json=answer)
+            assert accepted.status_code == 202, accepted.text
+        snapshot = await advance({key}, "completed")
+        assert [p["attempt_id"] for p in snapshot["pending_approvals"]] == ([a] if key == b else [])
+        assert (
+            await client.post(url, json={**answer, "answer_id": uuid4().hex})
+        ).status_code == 409
+    assert {t["attempt_id"]: t["result"] for t in snapshot["tasks"]} == {
+        a: "worker reply",
+        b: "worker reply",
+    }
