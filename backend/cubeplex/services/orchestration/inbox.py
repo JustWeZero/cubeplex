@@ -1,5 +1,6 @@
 """Conversation-serialized publication, authorized fan-out and replay."""
 
+import json
 from datetime import UTC, datetime
 from typing import Any
 
@@ -283,7 +284,8 @@ async def inbox(
     for msg in rows:
         if msg.expires_at and msg.expires_at <= datetime.now(UTC):
             continue
-        if await visible(db, task, msg.source_task_id, revision=msg.source_revision):
+        source = await visible(db, task, msg.source_task_id, revision=msg.source_revision)
+        if source:
             result.append(
                 {
                     "message_id": msg.id,
@@ -295,6 +297,8 @@ async def inbox(
                     "request_id": msg.request_id,
                 }
             )
+            if msg.client_message_id == f"result:{source.id}":
+                result[-1]["result_ref"] = json.loads(msg.content)["result_ref"]
             if len(result) >= limit:
                 break
     return result

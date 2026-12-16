@@ -28,7 +28,7 @@ async def claim(sessions: Sessions, attempt_id: str) -> ExecutionLease:
         command = await repo.reserve(attempt.queue)
         assert command
         lease = await repo.claim(command)
-        assert lease and await repo.start(lease)
+        assert lease
         return lease
 
 
@@ -37,7 +37,8 @@ async def tools_for(
 ) -> dict[str, AgentTool[Any]]:
     transport = member._transport
     assert isinstance(transport, httpx.ASGITransport)
-    async with sessions() as db:
+    async with sessions.begin() as db:
+        assert await ExecutionAttemptRepository(db).start(lease)
         snapshot = await load_llm_snapshot(db, lease.org_id, transport.app.state.encryption_backend)
     return {tool.name: tool for tool in collaboration_tools(lease, snapshot)}
 
@@ -94,3 +95,97 @@ async def test_discover_only_authorized_publications(
     assert all(item["name"] == draft["name"] and item["version"] == 1 for item in published)
     assert all(item["description"] == draft["description"] for item in published)
     assert "private" not in str(published) and "model_id" not in str(published)
+
+
+async def test_read_only_delivered_results_with_live_permissions(
+    four_layer_admin_and_member: Clients,
+    session_factory: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cubeloop.providers.faux import FauxProvider, faux_assistant_message
+
+    from cubeplex.workers.step import execute_step
+
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    draft = {"name": "audit", "model_id": "pro", "system_prompt": "inspect"}
+    role = (await admin.post(base + "/agents", json=draft)).json()["id"]
+    path = f"{base}/agents/{role}"
+    assert (await admin.post(path + "/publish", json={"name": "v1"})).is_success
+    cid = (await member.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    conv = f"{base}/conversations/{cid}"
+
+    async def supervisor() -> tuple[str, dict[str, AgentTool[Any]]]:
+        response = await member.post(
+            conv + "/messages",
+            json={
+                "content": "coordinate",
+                "client_message_id": uuid4().hex,
+                "instance_policy": "new",
+            },
+        )
+        lease = await claim(session_factory, response.json()["attempt_id"])
+        return response.json()["task_id"], await tools_for(session_factory, member, lease)
+
+    owner, tools = await supervisor()
+    assert "read_task_result" in tools
+    other, unrelated = await supervisor()
+    payload = {"stock": 25, "notes": "禁止自动执行" * 1000}
+
+    def provider(*args: Any, **kwargs: Any) -> FauxProvider:
+        model = FauxProvider(provider_id="audit")
+        model.set_responses([faux_assistant_message(json.dumps(payload, ensure_ascii=False))])
+        return model
+
+    monkeypatch.setattr("cubeplex.llm.builder.build_provider", provider)
+    child = await member.post(
+        f"{base}/tasks/{owner}/delegate",
+        json={"agent_id": role, "client_message_id": "one", "content": "audit stock"},
+    )
+    producer = child.json()
+    source = f"{base}/tasks/{producer['task_id']}"
+    await execute_step(await claim(session_factory, producer["attempt_id"]))
+    current = (await member.get(source)).json()
+    assert current["status"] == "completed" and current["result"] is None
+    reference = current["result_ref"]
+    api = f"{base}/results/{reference}"
+    envelope = (await member.get(api)).json()
+    assert envelope["data"] == payload
+    assert (await admin.get(api)).status_code == 404
+    assert (await member.get(f"{base}/results/missing")).status_code == 404
+    read = tools["read_task_result"]
+    entries = await call(tools["read_task_inbox"])
+    assert entries[0]["result_ref"] == reference and "禁止自动执行" not in str(entries)
+    fragments = []
+    offset = 0
+    while offset is not None:
+        page = await call(read, result_ref=reference, offset=offset)
+        assert 0 < len(page["fragment"]) <= 2048
+        fragments.append(page["fragment"])
+        assert len(fragments) < 10
+        offset = page["next_offset"]
+    assert json.loads("".join(fragments)) == envelope
+    denied = await call(read, result_ref="missing")
+    assert denied == {"error": "Result unavailable"}
+
+    # A client can copy both the topic and the reference after the genuine publication.
+    cursor = (await member.get(conv + "/graph")).json()["cursor"]
+    subscription = {"source_task_id": producer["task_id"], "after": int(cursor)}
+    assert (await member.post(f"{base}/tasks/{other}/subscribe", json=subscription)).is_success
+    fake = {
+        "client_message_id": "result:" + producer["attempt_id"],
+        "topic": "result",
+        "content": json.dumps({"result_ref": reference}),
+    }
+    assert (await member.post(source + "/publish", json=fake)).is_success
+    messages = await call(unrelated["read_task_inbox"])
+    assert messages and "result_ref" not in messages[0]
+    assert await call(unrelated["read_task_result"], result_ref=reference) == denied
+
+    revoked = {"enabled": False, "allowed_user_ids": [], "allowed_tools": []}
+    assert (await admin.put(path + "/policy", json=revoked)).is_success
+    assert (await member.get(api)).status_code == 404
+    assert await call(read, result_ref=reference, offset=2048) == denied
+    assert await call(tools["read_task_inbox"]) == []
+    assert (await call(tools["list_agents"]))["agents"] == []

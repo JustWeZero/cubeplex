@@ -8,9 +8,10 @@ from sqlmodel import col, select
 from cubeplex import db
 from cubeplex.auth.context import RequestContext
 from cubeplex.auth.dependencies import require_member
-from cubeplex.models import AgentResult, FileOperation
+from cubeplex.models import FileOperation
 from cubeplex.objectstore import get_objectstore_client
 from cubeplex.services.orchestration.files import audit, authorized_version
+from cubeplex.services.orchestration.results import authorized_result
 from cubeplex.services.orchestration.tasks import TaskScope
 
 router = APIRouter(prefix="/ws/{workspace_id}", tags=["results"])
@@ -20,19 +21,7 @@ Member = Annotated[RequestContext, Depends(require_member)]
 @router.get("/results/{result_id}")
 async def result(result_id: str, ctx: Member) -> dict[str, Any]:
     async with db.async_session_maker() as session:
-        row = await session.get(AgentResult, result_id)
-        if not row:
-            raise HTTPException(404)
-        task, a = await TaskScope(session, ctx).load(row.task_id)
-        if (
-            task.cancelled
-            or task.goal_revision != row.goal_revision
-            or a.id != row.attempt_id
-            or a.status != "completed"
-            or task.result_ref != row.id
-        ):
-            raise HTTPException(404)
-        return row.envelope
+        return await authorized_result(TaskScope(session, ctx), result_id)
 
 
 @router.get("/managed-files/{file_id}/versions/{version}")

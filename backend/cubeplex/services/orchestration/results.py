@@ -3,13 +3,82 @@
 import json
 from typing import Any
 
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
-from cubeplex.models import AgentResult, AgentTask, ExecutionAttempt, FileOperation
+from cubeplex.models import (
+    AgentDelivery,
+    AgentMessage,
+    AgentResult,
+    AgentTask,
+    ExecutionAttempt,
+    FileOperation,
+)
 from cubeplex.services.orchestration.dependencies import changed
+from cubeplex.services.orchestration.tasks import TaskScope
 
 INLINE_BYTES = 4096
+
+
+async def authorized_result(
+    scope: TaskScope, result_id: str, reader: AgentTask | None = None
+) -> dict[str, Any]:
+    """A worker needs an actual delivery in addition to the caller's live access."""
+    ctx = scope.ctx
+    query = (
+        select(AgentResult.task_id)
+        .join(AgentTask, col(AgentResult.task_id) == AgentTask.id)
+        .where(
+            AgentResult.org_id == ctx.org_id,
+            AgentResult.workspace_id == ctx.workspace_id,
+            AgentResult.id == result_id,
+            AgentTask.org_id == ctx.org_id,
+            AgentTask.workspace_id == ctx.workspace_id,
+            AgentTask.actor_user_id == ctx.user.id,
+            AgentTask.result_ref == AgentResult.id,
+            AgentTask.attempt_id == AgentResult.attempt_id,
+            AgentTask.goal_revision == AgentResult.goal_revision,
+        )
+    )
+    if reader:
+        # Only the harness can issue result:<attempt>. Public publications use client:<id>.
+        query = (
+            query.join(AgentMessage, col(AgentMessage.source_task_id) == AgentTask.id)
+            .join(AgentDelivery, col(AgentDelivery.message_id) == AgentMessage.id)
+            .where(
+                AgentTask.conversation_id == reader.conversation_id,
+                AgentDelivery.org_id == ctx.org_id,
+                AgentDelivery.workspace_id == ctx.workspace_id,
+                AgentDelivery.recipient_task_id == reader.id,
+                AgentMessage.org_id == ctx.org_id,
+                AgentMessage.workspace_id == ctx.workspace_id,
+                AgentMessage.source_revision == AgentResult.goal_revision,
+                AgentMessage.kind == "publish",
+                AgentMessage.topic == "result",
+                col(AgentMessage.client_message_id) == "result:" + col(AgentResult.attempt_id),
+                col(AgentMessage.expires_at).is_(None),
+            )
+        )
+    task_id = await scope.db.scalar(query)
+    if not task_id:
+        raise HTTPException(404)
+    task, attempt = await scope.load(task_id)
+    if task.cancelled or task.result_ref != result_id or attempt.status != "completed":
+        raise HTTPException(404)
+    envelope = await scope.db.scalar(
+        select(AgentResult.envelope).where(
+            AgentResult.org_id == ctx.org_id,
+            AgentResult.workspace_id == ctx.workspace_id,
+            AgentResult.id == result_id,
+            AgentResult.task_id == task.id,
+            AgentResult.attempt_id == attempt.id,
+            AgentResult.goal_revision == task.goal_revision,
+        )
+    )
+    if not isinstance(envelope, dict):
+        raise HTTPException(404)
+    return envelope
 
 
 def output(content: str) -> tuple[str, Any]:
