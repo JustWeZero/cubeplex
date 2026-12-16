@@ -1,9 +1,12 @@
 """Run only the command delivered by Celery. No local polling or fallback."""
 
 import asyncio
+import sys
 from collections.abc import Awaitable, Callable
-from importlib import import_module
 
+from celery.signals import worker_process_shutdown, worker_shutdown
+
+from cubeplex.agents.checkpointer import close_shared_checkpointer
 from cubeplex.db.engine import async_session_maker, engine
 from cubeplex.repositories.execution_attempt import (
     DispatchCommand,
@@ -22,17 +25,35 @@ async def consume(
         await execute_step(lease)
 
 
-async def _run(command: DispatchCommand) -> None:
-    # Resolve the executor before claiming. An incomplete deployment must not start work.
-    execute_step = import_module("cubeplex.workers.step").execute_step
-    try:
-        await consume(command, execute_step)
-    finally:
-        await engine.dispose()
+_runner: asyncio.Runner | None = None
+
+
+async def _close() -> None:
+    await close_shared_checkpointer()
+    await engine.dispose()
+
+
+@worker_process_shutdown.connect
+@worker_shutdown.connect
+def shutdown(**kwargs: object) -> None:
+    global _runner
+    if _runner is not None:
+        with _runner:
+            _runner.run(_close())
+        _runner = None
 
 
 def run_step(dispatch_id: str, attempt_id: str, expected_generation: int) -> None:
-    asyncio.run(_run(DispatchCommand(dispatch_id, attempt_id, expected_generation)))
+    from cubeplex.workers.step import execute_step
+
+    global _runner
+    if _runner is None:
+        _runner = asyncio.Runner(
+            loop_factory=asyncio.SelectorEventLoop if sys.platform == "win32" else None
+        )
+    _runner.run(
+        consume(DispatchCommand(dispatch_id, attempt_id, expected_generation), execute_step)
+    )
 
 
 app.task(name="cubeplex.run_step")(run_step)
