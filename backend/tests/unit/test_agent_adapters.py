@@ -17,7 +17,8 @@ from cubeplex.services.agent_adapters.wire import Rejected, Run
             "hermes",
             "/v1/capabilities",
             {
-                "features": {"run_submission": True},
+                "auth": {"type": "bearer", "required": True},
+                "features": {"run_submission": True, "run_status": True},
                 "endpoints": {
                     "runs": {"method": "POST", "path": "/v1/runs"},
                     "run_status": {"method": "GET", "path": "/v1/runs/{run_id}"},
@@ -86,7 +87,13 @@ async def test_hermes_independent_run_and_status() -> None:
             return httpx.Response(202, json={"run_id": "run-1"})
         assert request.url.path == "/v1/runs/run-1"
         return httpx.Response(
-            200, json={"run_id": "run-1", "status": "completed", "output": "done"}
+            200,
+            json={
+                "run_id": "run-1",
+                "session_id": "session",
+                "status": "completed",
+                "output": "done",
+            },
         )
 
     async with httpx.AsyncClient(
@@ -117,6 +124,11 @@ async def test_stop_acknowledgement_does_not_confirm_cancellation() -> None:
     from cubeplex.services.agent_adapters import cancel
 
     def respond(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            assert request.url.path == "/v1/runs/r42"
+            return httpx.Response(
+                200, json={"run_id": "r42", "session_id": "op", "status": "completed"}
+            )
         assert request.url.path == "/v1/runs/r42/stop"
         return httpx.Response(200, json={"run_id": "r42", "status": "stopping"})
 

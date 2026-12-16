@@ -4,46 +4,199 @@ from typing import Any
 
 import httpx
 
-from .wire import Rejected, Run, document, identifier
+from .wire import Rejected, Run, document, event_documents, identifier, read_document
 
 
-def supports(info: dict[str, Any], base: str) -> bool:
-    return any(
-        interface.get("protocolBinding") == "HTTP+JSON"
-        and interface.get("protocolVersion") == "1.0"
-        and str(interface.get("url", "")).rstrip("/") == base.rstrip("/")
-        for interface in info.get("supportedInterfaces", [])
-    )
+class UnsupportedAttachment(PermissionError):
+    pass
+
+
+def supports(
+    info: dict[str, Any], base: str, run: Run | None = None, *, attachment: bool = False
+) -> bool:
+    unsupported_file = False
+    for interface in info.get("supportedInterfaces", []):
+        if (
+            not isinstance(interface, dict)
+            or interface.get("protocolBinding") not in ("HTTP+JSON", "JSONRPC")
+            or interface.get("protocolVersion") != "1.0"
+            or str(interface.get("url", "")).rstrip("/") != base.rstrip("/")
+        ):
+            continue
+        rpc = interface["protocolBinding"] == "JSONRPC"
+        modes = info.get("defaultInputModes", [])
+        if attachment and (rpc or not isinstance(modes, list) or "text/plain" not in modes):
+            unsupported_file = True
+            continue
+        if run:
+            run.stoppable = True
+            run.a2a_rpc = rpc
+            run.stream_events = rpc and info.get("capabilities", {}).get("streaming") is True
+        return True
+    if unsupported_file:
+        raise UnsupportedAttachment
+    return False
+
+
+def is_poll(request: httpx.Request) -> bool:
+    # JSON-RPC uses POST for status reads as well as task submissions.
+    return request.extensions.get("a2a_method") == "GetTask"
+
+
+def _packet(run: Run, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": run.operation, "method": method, "params": params}
+
+
+def _result(packet: dict[str, Any], run: Run) -> dict[str, Any]:
+    if packet.get("jsonrpc") != "2.0" or packet.get("id") != run.operation:
+        raise ValueError("Mismatched JSON-RPC response")
+    if "error" in packet:
+        error = packet["error"]
+        if (
+            not run.remote_id
+            and "result" not in packet
+            and isinstance(error, dict)
+            and type(error.get("code")) is int
+            and isinstance(error.get("message"), str)
+        ):
+            raise Rejected
+        raise ValueError("Unconfirmed JSON-RPC result")
+    result = packet.get("result")
+    if not isinstance(result, dict):
+        raise ValueError("Missing JSON-RPC result")
+    return result
+
+
+async def _rpc(
+    client: httpx.AsyncClient, run: Run, method: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    async with client.stream(
+        "POST",
+        "",
+        json=_packet(run, method, params),
+        extensions={"a2a_method": method},
+        follow_redirects=False,
+    ) as response:
+        return _result(await read_document(response), run)
+
+
+async def cancel(client: httpx.AsyncClient, run: Run) -> bool:
+    remote = identifier(run.remote_id)
+    if run.a2a_rpc:
+        result = await _rpc(client, run, "CancelTask", {"id": remote})
+    else:
+        result = await document(client, f"tasks/{remote}:cancel", {})
+    return result.get("id") == remote and result["status"]["state"] == "TASK_STATE_CANCELED"
+
+
+def _text(parts: list[dict[str, Any]]) -> str:
+    if not parts or any(not isinstance(part.get("text"), str) for part in parts):
+        raise ValueError("Expected text parts")
+    return "\n".join(part["text"] for part in parts)
+
+
+def _reply(message: dict[str, Any], run: Run) -> str:
+    if message["role"] != "ROLE_AGENT":
+        raise ValueError("Unexpected sender")
+    run.session = identifier(message["contextId"]) if message.get("contextId") else None
+    return _text(message["parts"])
+
+
+def _completed(task: dict[str, Any]) -> bool:
+    state = task["status"]["state"]
+    if state in {"TASK_STATE_REJECTED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED"}:
+        raise Rejected
+    if state in {"TASK_STATE_SUBMITTED", "TASK_STATE_WORKING"}:
+        return False
+    if state != "TASK_STATE_COMPLETED":
+        raise ValueError("Unconfirmed remote state")
+    return True
+
+
+def _output(task: dict[str, Any], run: Run) -> str:
+    run.session = identifier(task["contextId"])
+    return _text([part for artifact in task["artifacts"] for part in artifact["parts"]])
+
+
+async def _stream(client: httpx.AsyncClient, run: Run, message: dict[str, Any]) -> str:
+    artifacts: dict[str, list[str]] = {}
+    incomplete: set[str] = set()
+    async with client.stream(
+        "POST",
+        "",
+        json=_packet(run, "SendStreamingMessage", {"message": message}),
+        headers={"Accept": "text/event-stream, application/json"},
+        follow_redirects=False,
+    ) as response:
+        if response.headers.get("content-type", "").startswith("application/json"):
+            # A protocol error can precede the first SSE frame.
+            result = _result(await read_document(response), run)
+            return _reply(result["message"], run)
+        async for packet in event_documents(response):
+            result = _result(packet, run)
+            if "message" in result and not run.remote_id:
+                return _reply(result["message"], run)
+            if "task" in result and not run.remote_id:
+                task = result["task"]
+                await run.accept(task["id"])
+                if _completed(task):
+                    return _output(task, run)
+                run.session = identifier(task["contextId"])
+                continue
+            update = result.get("statusUpdate") or result.get("artifactUpdate")
+            if (
+                not run.remote_id
+                or not isinstance(update, dict)
+                or update.get("taskId") != run.remote_id
+                or update.get("contextId") != run.session
+            ):
+                raise ValueError("Unexpected task update")
+            if "statusUpdate" in result:
+                if not _completed(update):
+                    continue
+                if not artifacts or incomplete:
+                    raise ValueError("Incomplete artifact")
+                return "\n".join("".join(chunks) for chunks in artifacts.values())
+            artifact = update["artifact"]
+            key = identifier(artifact["artifactId"])
+            if update.get("append") is True:
+                if key not in incomplete:
+                    raise ValueError("Unexpected artifact continuation")
+            else:
+                artifacts[key] = []
+                incomplete.add(key)
+            artifacts[key].append(_text(artifact["parts"]))
+            if update.get("lastChunk") is True:
+                incomplete.remove(key)
+    raise ValueError("Missing terminal task status")
 
 
 async def execute(client: httpx.AsyncClient, run: Run) -> str:
     parts = [{"text": run.text}]
     if run.attachment is not None:
+        if run.a2a_rpc:
+            raise UnsupportedAttachment
         parts.append({"raw": b64encode(run.attachment).decode(), "mediaType": "text/plain"})
     message: dict[str, Any] = {"messageId": run.operation, "role": "ROLE_USER", "parts": parts}
     if run.session:
         message["contextId"] = run.session
-    result = await document(client, "/message:send", {"message": message})
-    if "message" in result:
-        reply = result["message"]
-        if reply["role"] != "ROLE_AGENT":
-            raise ValueError("Unexpected sender")
-        run.session = identifier(reply["contextId"]) if reply.get("contextId") else None
-        outputs = reply["parts"]
+    if run.a2a_rpc:
+        if run.stream_events:
+            return await _stream(client, run, message)
+        params = {"message": message, "configuration": {"returnImmediately": True}}
+        result = await _rpc(client, run, "SendMessage", params)
     else:
-        task = result["task"]
-        run.remote_id = identifier(task["id"])
-        state = task["status"]["state"]
-        while state in {"TASK_STATE_SUBMITTED", "TASK_STATE_WORKING"}:
-            await asyncio.sleep(1)
-            task = await document(client, f"tasks/{run.remote_id}")
-            if task["id"] != run.remote_id:
-                raise ValueError("Task identifier changed")
-            state = task["status"]["state"]
-        if state in {"TASK_STATE_REJECTED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED"}:
-            raise Rejected
-        if state != "TASK_STATE_COMPLETED":
-            raise ValueError("Unconfirmed remote state")
-        run.session = identifier(task["contextId"])
-        outputs = [part for artifact in task["artifacts"] for part in artifact["parts"]]
-    return "\n".join(part["text"] for part in outputs)
+        result = await document(client, "/message:send", {"message": message})
+    if "message" in result:
+        return _reply(result["message"], run)
+    task = result["task"]
+    remote = await run.accept(task["id"])
+    while not _completed(task):
+        await asyncio.sleep(1)
+        if run.a2a_rpc:
+            task = await _rpc(client, run, "GetTask", {"id": remote})
+        else:
+            task = await document(client, f"tasks/{remote}")
+        if task["id"] != remote:
+            raise ValueError("Task identifier changed")
+    return _output(task, run)

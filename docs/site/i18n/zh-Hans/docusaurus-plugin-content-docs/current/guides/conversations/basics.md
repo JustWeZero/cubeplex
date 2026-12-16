@@ -202,13 +202,54 @@ multi_agent:
       user_ids: [user-example]
 ```
 
-Dify 的 API 地址以 `/v1` 结尾，类型可选 `workflow`、`chatflow` 或 `agent`。Workflow 接收一个文本输入，默认名为 `query`，可通过 `variable` 修改。独立的 Runs 服务使用 `hermes`，A2A 1.0 HTTP+JSON 服务使用 `a2a`。Worker 先通过只读 GET 检查服务能力，再发送任务。服务方管理当前生效的配置。
+Dify 的 API 地址以 `/v1` 结尾，类型可选 `workflow`、`chatflow` 或 `agent`。Workflow 接收一个文本输入，默认名为 `query`，可通过 `variable` 修改。独立的 Runs 服务使用 `hermes`，A2A 1.0 的 `HTTP+JSON` 或 `JSONRPC` 服务使用 `a2a`。Worker 先通过只读 GET 检查服务能力，再发送任务。服务方管理当前生效的配置。
 
-在 `/api/v1/ws/{workspace_id}` 下调用 `POST /tasks/{parent_id}/external`，传入 `target`（例如 `writer`）、`agent_id`、`client_message_id` 和 `content`。默认仅发送明确指定的文本和必要的协议标识。若同一根任务下已完成的任务使用相同绑定且有远端会话，可通过 `continue_task_id` 续聊。实时追加与回调均关闭。A2A 还可通过含 `file_id` 和 `version` 的 `attachment` 发送一个不超过 1 MiB 的受管文本版本，前提是 `allow_attachment` 为 true 且能力卡声明支持 `text/plain`。
+每个绑定默认要求 HTTPS 和凭据。对于与 Worker 部署在同一主机上的可信服务，可设置 `allow_loopback_http: true`，仅允许通过 `127.0.0.1` 或 `[::1]` 使用 HTTP。回环地址上的 A2A 服务还可设置 `allow_anonymous: true` 并省略 `credential_id`。工作空间、角色和成员白名单仍然生效。Worker 忽略环境代理并拒绝重定向。若响应数据间隔较长，可在绑定中设置 `timeout_seconds`（1–900 秒，默认 20 秒）。Worker 的执行期限仍然生效。
 
-通过 `GET /tasks/{child_id}/external` 单独查询远端状态。本地取消会阻止发布成果。远端能否取消取决于服务能力及是否已取得运行 ID。状态为 `unknown` 时，请先与服务方核实再发起新请求。系统禁止自动重试。
+在 `/api/v1/ws/{workspace_id}` 下调用 `POST /tasks/{parent_id}/external`，传入 `target`（例如 `writer`）、`agent_id`、`client_message_id` 和 `content`。默认仅发送明确指定的文本和必要的协议标识。若同一根任务下已完成的任务使用相同绑定且有远端会话，可通过 `continue_task_id` 续聊。实时追加与回调均关闭。
+
+接入 A2A 时，Worker 读取配置地址下的 `.well-known/agent-card.json`，只使用地址匹配的接口。若 JSON-RPC 接口声明支持流式传输，Worker 通过 `SendStreamingMessage` 接收分段文本，确认完成后再发布拼接结果。否则调用 `SendMessage`，通过 `GetTask` 查询尚未完成的任务。收到远端 ID 后，Worker 可通过 `CancelTask` 请求取消。
+
+JSON-RPC 适配器仅接受文本。使用 `HTTP+JSON` 时，若 `allow_attachment` 为 true 且能力卡声明支持 `text/plain`，可通过含 `file_id` 和 `version` 的 `attachment` 发送一个不超过 1 MiB 的受管文本版本。若绑定允许附件，但目标服务不支持，Worker 会在发送消息或文件前停止。外部状态返回 `state=denied` 和 `reason=attachment_unsupported`。
+
+通过 `GET /tasks/{child_id}/external` 单独查询远端状态。`remote_id_received` 表示 Worker 是否已收到远端 ID。即便该字段为 false，服务也可能已经开始执行。本地取消会阻止发布成果。只有收到远端取消确认，外部状态才会变为 `cancelled`。状态为 `unknown` 时，请先与服务方核实再发起新请求。系统禁止自动重试。
 
 如需允许已认证的入站请求，请设置 `public_base_url`，使用同一工作空间 API 下的 `/tasks/{parent_id}/a2a/{agent_id}`。父任务所有者可通过 `GET /.well-known/agent-card.json` 读取能力卡，通过 `POST /message:send` 发送一个 `ROLE_USER` 文本片段，通过 `GET /tasks/{id}` 轮询，通过 `POST /tasks/{id}:cancel` 取消。此接口不接受文件或推送通知。开放生产流量前，请在目标部署上验证这些行为。
+
+### 验证本地 A2A 测试服务
+
+如果专用 A2A 1.0 JSON-RPC 测试服务监听 `http://127.0.0.1:9999/`，在绑定中设置 `kind: a2a`、`allow_loopback_http: true`、`allow_anonymous: true` 和 `timeout_seconds: 60`，省略 `credential_id`。Worker 和服务必须位于同一网络命名空间。
+
+运行这项可选测试前，请确认服务在本地处理 `/echo`、`/stream`、`/long`、`/error` 和 `/delay`。启动后端测试依赖，并在 `multi_agent.broker_url` 中配置独立的 Redis 消息代理。在 `backend/` 下设置 `CUBEPLEX_TEST_A2A_LOOPBACK=1` 并执行 `uv run pytest tests/e2e/test_a2a_loopback.py --no-cov`。测试会启动独立 Worker，验证权限、重复投递、附件拒绝、流式传输、结果读取、错误、取消和 21 秒延迟。
+
+### 在离线网络中接入 Hermes
+
+将 [Hermes API Server](https://hermesagent.com/docs/user-guide/features/api-server) 作为独立进程运行。仅安装 Desktop 不能保证 Runs API 已启动。离线使用时，将 Hermes 的主模型和辅助模型都指向本地服务，禁用联网工具和云端回退，并限制出站公网访问。即使网关只监听回环地址，其配置仍可能允许访问云端模型。
+
+如果慢模型和网关都在 Worker 所在主机上，将上面的绑定设为 `kind: hermes`、`endpoint: http://127.0.0.1:18642`、`allow_loopback_http: true` 和 `timeout_seconds: 120`。凭据填写网关 `API_SERVER_KEY` 在凭据库中的 ID。Worker 会在网关或指定配置的地址后添加 `/v1`。容器的回环地址只通向同一网络命名空间，跨主机部署请使用可信的 HTTPS 地址。
+
+Worker 通过 `GET /v1/capabilities` 确认网关要求鉴权且支持提交和查询运行。网关支持时，Worker 会发送稳定的操作幂等键、读取运行事件，并在发布最终文本前核对原运行和会话。事件流读取超时后改为查询状态。未收到提交响应时，结果保持未知。停止请求得到受理也要等远端确认取消。可通过 `continue_task_id` 续聊。当前接入不转发运行中追加、审批、附件、中间文本和工具输出。若有未消费的 `pending_steer`，需人工核实。
+
+#### 用慢速测试模型验证网关
+
+在离线测试环境中使用全新的 `HERMES_HOME` 和工作目录，保持个人 Desktop 配置独立。示例使用两个空闲端口和两个新生成的不同密钥。启动后端测试依赖，在 `multi_agent.broker_url` 中配置独立的 Redis 消息代理，然后在 `backend/` 下按以下步骤操作。
+
+1. 在测试模型进程中设置 `HERMES_MODEL_API_KEY`，运行 `uv run python scripts/dev/hermes_test_model.py --port 18643`。这个仅监听回环地址的服务模拟模型响应，包括 22 秒延迟，不加载 Qwen 权重。
+2. 在新 Hermes 配置目录的 `.env` 中设置 `API_SERVER_ENABLED=true`、`API_SERVER_HOST=127.0.0.1`、`API_SERVER_PORT=18642`、相同的 `HERMES_MODEL_API_KEY` 和单独的 `API_SERVER_KEY`。将以下内容保存为该目录下的 `config.yaml`，在独立工作目录运行 `hermes gateway run`。
+
+   ```yaml
+   model:
+     provider: custom
+     default: Qwen3.8-27B-w8a8
+     base_url: http://127.0.0.1:18643/v1
+     api_mode: chat_completions
+     api_key: ${HERMES_MODEL_API_KEY}
+     context_length: 65536
+   platform_toolsets:
+     api_server: []
+   ```
+
+3. 在测试进程中设置 `CUBEPLEX_TEST_HERMES_ENDPOINT=http://127.0.0.1:18642`，将 `CUBEPLEX_TEST_HERMES_KEY` 设为网关密钥，运行 `uv run pytest tests/e2e/test_hermes_gateway.py --no-cov`。测试会启动独立的 Celery Worker，调用真实网关验证续聊、拒收、取消和事件流读取超时一秒后的恢复。结束后停止网关和测试模型并清理临时配置与密钥。
 
 ## 提示
 

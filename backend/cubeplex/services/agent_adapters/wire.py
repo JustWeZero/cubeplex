@@ -1,4 +1,5 @@
 import json
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -6,21 +7,57 @@ import httpx
 
 
 async def document(
-    client: httpx.AsyncClient, path: str, body: dict[str, Any] | None = None
+    client: httpx.AsyncClient,
+    path: str,
+    body: dict[str, Any] | None = None,
+    *,
+    headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     async with client.stream(
-        "GET" if body is None else "POST", path, json=body, follow_redirects=False
+        "GET" if body is None else "POST", path, json=body, headers=headers, follow_redirects=False
     ) as response:
-        response.raise_for_status()
-        data = bytearray()
-        async for chunk in response.aiter_bytes():
-            if len(data) + len(chunk) > 1048576:
-                raise ValueError("Oversized response")
-            data.extend(chunk)
-        value = json.loads(data)
-        if not isinstance(value, dict):
-            raise ValueError("Expected object")
-        return value
+        return await read_document(response)
+
+
+async def read_document(response: httpx.Response) -> dict[str, Any]:
+    response.raise_for_status()
+    data = bytearray()
+    async for chunk in response.aiter_bytes():
+        if len(data) + len(chunk) > 1048576:
+            raise ValueError("Oversized response")
+        data.extend(chunk)
+    value = json.loads(data)
+    if not isinstance(value, dict):
+        raise ValueError("Expected object")
+    return value
+
+
+async def event_documents(response: httpx.Response) -> AsyncIterator[dict[str, Any]]:
+    """Limit bytes before buffering lines, including unterminated event data."""
+    response.raise_for_status()
+    if response.headers.get("content-type", "").partition(";")[0].strip() != "text/event-stream":
+        raise ValueError("Expected event stream")
+    total = 0
+    pending = bytearray()
+    data: list[bytes] = []
+    async for chunk in response.aiter_bytes():
+        total += len(chunk)
+        if total > 4194304:
+            raise ValueError("Oversized event stream")
+        offset = len(pending)
+        pending.extend(chunk)
+        while (end := pending.find(b"\n", offset)) != -1:
+            line = bytes(pending[:end]).removesuffix(b"\r")
+            del pending[: end + 1]
+            offset = 0
+            if line.startswith(b"data:"):
+                data.append(line[5:].removeprefix(b" "))
+            elif not line and data:
+                value = json.loads(b"\n".join(data))
+                data.clear()
+                if not isinstance(value, dict):
+                    raise ValueError("Expected event object")
+                yield value
 
 
 @dataclass
@@ -32,7 +69,21 @@ class Run:
     attachment: bytes | None = None
     variable: str = "query"
     actor: str | None = None
+    idempotent: bool = False
+    stream_events: bool = False
     stoppable: bool = False
+    a2a_rpc: bool = False
+    on_started: Callable[[str], Awaitable[None]] | None = None
+
+    async def accept(self, value: object) -> str:
+        remote = identifier(value)
+        if self.remote_id is None:
+            self.remote_id = remote
+            if self.on_started is not None:
+                await self.on_started(remote)
+        elif self.remote_id != remote:
+            raise ValueError("Task identifier changed")
+        return remote
 
 
 class Rejected(Exception):
