@@ -2090,6 +2090,7 @@
     "completed": "已完成",
     "failed": "失败",
     "cancelled": "已取消",
+    "confirmRelease": "已核实外部操作的结果吗？取消会释放此实例并停止未完成的子任务，无法撤销已发生的外部操作。",
     "reconciling": "正在核对结果",
     "blocked": "等待依赖",
     "preparing": "准备中"

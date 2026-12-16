@@ -2090,6 +2090,7 @@
     "completed": "Completed",
     "failed": "Failed",
     "cancelled": "Cancelled",
+    "confirmRelease": "Have you verified the external outcome? Cancelling releases this instance and stops unfinished child tasks. It cannot undo external actions.",
     "reconciling": "Checking outcome",
     "blocked": "Blocked",
     "preparing": "Preparing"

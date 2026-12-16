@@ -98,6 +98,19 @@ it('keeps replies, retry and follow-up bound to the selected task after reorderi
       ['/api/v1/ws/ws/tasks/A/retry', { goal_revision: 2, attempt_id: 'latest' }],
     ]),
   )
+  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+  vi.stubGlobal('confirm', confirm)
+  rerender(view([{ ...a, status: 'reconciling' }]))
+  const release = row('A').getByText('Cancel task and children')
+  fireEvent.click(release)
+  expect(writes).toHaveLength(2)
+  fireEvent.click(release)
+  await waitFor(() =>
+    expect(writes[2]).toEqual([
+      '/api/v1/ws/ws/tasks/A/cancel',
+      { goal_revision: 2, attempt_id: 'attempt-A' },
+    ]),
+  )
 })
 
 it('keeps root selection across agent and result views and escapes unsupported output', async () => {

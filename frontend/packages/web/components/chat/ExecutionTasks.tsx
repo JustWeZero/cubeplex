@@ -312,7 +312,7 @@ function TaskRow({
   const [agent, setAgent] = useState('')
   const request = useRef<{ signature: string; id: string } | null>(null)
   const active = ['queued', 'running', 'waiting'].includes(task.status)
-  const canCancel = active || task.status === 'blocked' || task.status === 'preparing'
+  const canCancel = active || ['blocked', 'preparing', 'reconciling'].includes(task.status)
   const canDelegate = active && agents.length > 0
   const same = (run: { task_id: string | null; attempt_id: string | null }) =>
     run.task_id === task.task_id && run.attempt_id === task.attempt_id
@@ -339,7 +339,7 @@ function TaskRow({
       })
     }
   }
-  const canFollow = task.status !== 'cancelled'
+  const canFollow = task.status !== 'cancelled' && task.status !== 'reconciling'
   const open = (mode === 'follow' && canFollow) || (mode === 'delegate' && canDelegate)
   const dependencies =
     mode === 'delegate'
@@ -387,7 +387,10 @@ function TaskRow({
             size="xs"
             variant="ghost"
             disabled={busy}
-            onClick={() => void send({ kind: 'cancel' })}
+            onClick={() => {
+              if (task.status === 'reconciling' && !confirm(t('confirmRelease'))) return
+              void send({ kind: 'cancel' })
+            }}
           >
             {t('cancel')}
           </Button>
