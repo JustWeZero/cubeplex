@@ -332,7 +332,7 @@ Compose 的 `WORKER_STOP_GRACE_SECONDS` 默认为 1320 秒。将该值设为任�
 
 启用地址列表时，每条 Chat Completions 流只使用一个生成 ID 和一个候选项（索引 0）。使用 Responses 时，按顺序发送各输出项，保持标识一致，函数调用参数须为完整 JSON 对象。以 `response.completed` 结束，状态为 `completed`，并附上与分片一致的输出。断流或收到 `response.incomplete` 会使该次尝试失败，不会执行工具。
 
-使用 Chat Completions 时，请通过 `reasoning_content` 或 `reasoning` 返回思考内容。启用地址列表后，Worker 也会过滤跨片段的 `<think>…</think>` 内容。每个工具索引的首个片段须带完整调用 ID 和函数名。参数可分片，拼接后须是完整的 JSON 对象。回答被截断、思考标签未闭合或工具调用格式错误都会使该次尝试失败。
+使用 Chat Completions 时，请通过 `reasoning_content` 或 `reasoning` 返回思考内容。多智能体检查点可为模型回放保留私有推理，公开消息历史、启动快照、SSE 和成果均不返回这些内容。启用地址列表后，Worker 也会过滤跨片段的 `<think>…</think>` 内容。每个工具索引的首个片段须带完整调用 ID 和函数名。参数可分片，拼接后须是完整的 JSON 对象。回答被截断、思考标签未闭合或工具调用格式错误都会使该次尝试失败。
 
 无需加载模型权重即可验证传输行为。请使用隔离的测试数据库、Redis 和专用 broker，配置上述超时后在 `backend/` 下运行以下命令。本机回环服务会在首字前或流中静默 604 秒，并在两轮委派中分别等待 604 秒和 302 秒。若只检查协议，可将参数改为 `0.2`。
 

@@ -60,6 +60,7 @@ async def load_history_window(
     limit: int,
     include_background_notices: bool = False,
     visible_run_ids: list[str] | None = None,
+    omit_reasoning: bool = False,
 ) -> HistoryWindow:
     """Load up to ``limit`` messages ending at ``before_seq`` (exclusive).
 
@@ -105,6 +106,15 @@ async def load_history_window(
     for row in reversed(rows):  # DB returned newest-first; flip to chronological
         seq, _role, raw_meta, payload = row
         data = msgpack.unpackb(bytes(payload), raw=False)
+        # Filter the public copy only. The provider may need thinking blocks on replay.
+        if (visible_run_ids is not None or omit_reasoning) and _role == "assistant":
+            content = data.get("content")
+            if isinstance(content, list):
+                data["content"] = [
+                    block for block in content if block.get("type") in {"text", "tool_call"}
+                ]
+            for private in ("thinking", "reasoning", "reasoning_content"):
+                data.pop(private, None)
         if isinstance(raw_meta, str):
             data["metadata"] = json.loads(raw_meta)
         elif raw_meta is not None:

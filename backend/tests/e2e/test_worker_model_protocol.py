@@ -368,6 +368,35 @@ async def test_worker_model_protocol(
                     if mode in LONG_CALLS:
                         assert elapsed >= delay * (1.5 if mode == "delegate" else 1)
                     assert "".join(await read(attempt, 0)) == "已处理"
+                    if mode == "tags":
+                        from cubeplex.auth.dependencies import request_context
+                        from cubeplex.models import Conversation, User
+                        from cubeplex.streams.conversation_view import ConversationView
+
+                        async with session_factory() as session:
+                            row = await session.get(Conversation, conv["id"])
+                            assert row
+                            user = await session.get(User, row.creator_user_id)
+                            assert user
+                            ctx = await request_context(ws, user, session)
+                        events = ConversationView(conv["id"], ctx).stream(0)
+                        frames: list[str] = []
+                        try:
+                            async with asyncio.timeout(5):
+                                async for frame in events:
+                                    if frame.startswith(": heartbeat"):
+                                        break
+                                    frames.append(frame)
+                        finally:
+                            await events.aclose()
+                        messages = await member.get(f"{path}/messages")
+                        assert messages.is_success
+                        for projection in (view["messages"], messages.json()["messages"], frames):
+                            public = str(projection)
+                            assert "已处理" in public
+                            assert "private reasoning" not in public
+                            assert "more reasoning" not in public
+                            assert "thinking" not in public
                     if mode == "delegate":
                         assert len(tasks) == 3
                         assert calls[mode] == 2
@@ -378,6 +407,7 @@ async def test_worker_model_protocol(
                         assert calls[mode] == 1
                     for t in tasks:
                         result = (await member.get(f"{base}/results/{t['result_ref']}")).json()
+                        assert "private reasoning" not in str(result)
                         assert result["producer"]["attempt_id"] == t["attempt_id"]
                         goal = t["goal"]
                         expected = {

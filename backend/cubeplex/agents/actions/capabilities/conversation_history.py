@@ -239,6 +239,7 @@ async def instance_page(
         before_seq=page.before_seq,
         limit=page.limit,
         include_background_notices=True,
+        omit_reasoning=True,
     )
     return {
         "messages": window.messages,
