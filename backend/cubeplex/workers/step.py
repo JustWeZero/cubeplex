@@ -187,12 +187,11 @@ async def _prompt(
             build_worker_model(snap, resolve_task_preset(snap, "compaction"), stack=stack), window
         )
         if attempt.task_id and attempt.agent_id == "supervisor":
-            from cubeplex.workers.collaboration import collaboration_tools, inbox_tool, result_tool
+            from cubeplex.workers.collaboration import collaboration_tools, summary_tools
 
+            tools.extend(collaboration_tools(lease, snap))
             if attempt.intent.get("inbox_for"):
-                tools = [inbox_tool(lease), result_tool(lease)]
-            else:
-                tools.extend(collaboration_tools(lease, snap))
+                tools = summary_tools(tools)
         using_evidence = False
 
         async def require_authority() -> None:

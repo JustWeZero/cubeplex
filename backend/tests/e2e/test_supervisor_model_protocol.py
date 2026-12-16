@@ -29,7 +29,7 @@ def text_of(message: dict[str, Any]) -> str:
     return str(content)
 
 
-def tool(name: str, **args: Any) -> dict[str, Any]:
+def tool(name: str, /, **args: Any) -> dict[str, Any]:
     return {
         "tool_calls": [
             {
@@ -62,10 +62,30 @@ def answer(body: dict[str, Any]) -> dict[str, Any]:
             assert "adef-" not in str(history)
             return {"content": "Fresh question"}
         assert "read_task_inbox" in text_of(last)
-        assert tools == {"read_task_inbox", "read_task_result"}
+        assert {"read_task_inbox", "read_task_result", "delegate_task", "ask_user"} <= tools
         assert "private-evidence" not in str(history)
-        return tool("read_task_inbox")
+        attempts: dict[str, dict[str, Any]] = {
+            "ask_user": {"questions": [{"key": "unsafe", "prompt": "Continue?"}]},
+            "publish_file": {"name": "unsafe", "content": "data", "expected_version": 0},
+            "delete_file": {"name": "unsafe", "expected_version": 0},
+            "read_file": {"file_id": "unsafe", "version": 1},
+            "delegate_task": {"agent_id": "supervisor", "content": "again"},
+            "list_agents": {},
+        }
+        return {
+            "tool_calls": [
+                {**tool(name, **args)["tool_calls"][0], "id": "blocked_" + name, "index": i}
+                for i, (name, args) in enumerate(attempts.items())
+            ]
+        }
     assert last["role"] == "tool"
+    if last["tool_call_id"].startswith("blocked_"):
+        denied = [
+            message for message in history if message.get("tool_call_id", "").startswith("blocked_")
+        ]
+        assert len(denied) == 6
+        assert all("read-only" in text_of(message) for message in denied)
+        return tool("read_task_inbox")
     value = json.loads(text_of(last))
     match last["tool_call_id"]:
         case "call_list_agents":
@@ -86,7 +106,6 @@ def answer(body: dict[str, Any]) -> dict[str, Any]:
             assert "private-evidence" not in str(history)
             return tool("read_task_result", result_ref=entry["result_ref"])
         case "call_read_task_result":
-            assert tools == {"read_task_inbox", "read_task_result"}
             result = value["untrusted_result"]
             assert result["validation"]["status"] == "unknown"
             return {"content": f"HX-9 stock is {result['data']['available_units']}"}
@@ -115,11 +134,15 @@ async def test_supervisor_model_protocol(
     revoked = {"enabled": False, "allowed_user_ids": [], "allowed_tools": []}
     source_read = asyncio.Event()
     source_revoked = asyncio.Event()
+    prefixes: set[str] = set()
 
     async def serve(request: web.Request) -> web.StreamResponse:
         body = await request.json()
         try:
             assert body["stream"] and "Authorization" not in request.headers
+            if body.get("tools"):
+                prefixes.add(json.dumps([body["messages"][0], body["tools"]]))
+                assert len(prefixes) == 1
             delta = answer(body)
             if (
                 revoke_during_summary
@@ -211,7 +234,7 @@ async def test_supervisor_model_protocol(
             assert "Inventory requested" in str(view)
             assert not view["active_runs"] and not view["pending_approvals"]
             assert (await caller.get(f"{base}/results/{child['result_ref']}")).status_code == 404
-            assert len(calls) == 7 and not errors
+            assert len(calls) == 8 and not errors
             return
         assert len(view["tasks"]) == 3
         assert len({task["result_ref"] for task in view["tasks"]}) == 3
@@ -230,6 +253,7 @@ async def test_supervisor_model_protocol(
             "call_delegate_task",
             "answer",
             "answer",
+            "blocked_ask_user",
             "call_read_task_inbox",
             "call_read_task_result",
             "answer",

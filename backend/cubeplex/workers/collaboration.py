@@ -1,6 +1,7 @@
 """Supervisor tools derive their task identity from a live worker lease."""
 
 import json
+from dataclasses import replace
 from hashlib import sha256
 from typing import Any
 
@@ -22,6 +23,19 @@ from cubeplex.services.orchestration.inbox import inbox, subscribe
 from cubeplex.services.orchestration.results import authorized_result
 from cubeplex.services.orchestration.tasks import TaskScope
 from cubeplex.utils.tokens import approx_tokens_of
+
+SUMMARY_READS = {"read_task_inbox", "read_task_result"}
+
+
+def summary_tools(tools: list[AgentTool[Any]]) -> list[AgentTool[Any]]:
+    """Keep the session's tool definitions stable without granting their actions."""
+
+    async def denied(*args: Any, **kwargs: Any) -> AgentToolResult:
+        return AgentToolResult(
+            content=[TextContent(text="Automatic summaries are read-only.")], is_error=True
+        )
+
+    return [tool if tool.name in SUMMARY_READS else replace(tool, execute=denied) for tool in tools]
 
 
 class ReadInbox(BaseModel):
@@ -56,7 +70,7 @@ async def owned(
     if not task or task.attempt_id != attempt.id or task.cancelled:
         raise PermissionError("Task is no longer current")
     if attempt.agent_id == "supervisor":
-        if attempt.intent.get("inbox_for") and tool not in {"read_task_inbox", "read_task_result"}:
+        if attempt.intent.get("inbox_for") and tool not in SUMMARY_READS:
             raise PermissionError("Automatic follow-ups can only read delivered evidence")
     else:
         roles = RoleRepository(db, org_id=task.org_id, workspace_id=task.workspace_id)
