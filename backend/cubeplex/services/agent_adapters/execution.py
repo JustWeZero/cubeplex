@@ -122,7 +122,7 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                 request.headers["Authorization"] = f"Bearer {token}"
             if item.kind == "a2a":
                 request.headers["A2A-Version"] = "1.0"
-            if request.method == "POST" and not stopping:
+            if request.method == "POST" and not stopping and not a2a.is_poll(request):
                 if op.state != "pending":
                     raise PermissionError
                 await audit(scope, op, "unknown")
@@ -181,10 +181,16 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                         # Only an explicit terminal reply confirms remote cancellation.
                         pass
                 raise
+    except a2a.UnsupportedAttachment:
+        state = "unsupported_file"
     except Rejected:
         state = "rejected"
     except httpx.HTTPStatusError as exc:
-        if exc.request.method == "POST" and exc.response.status_code in (400, 401, 403, 404, 422):
+        if (
+            exc.request.method == "POST"
+            and not a2a.is_poll(exc.request)
+            and exc.response.status_code in (400, 401, 403, 404, 422)
+        ):
             state = "rejected"
     except Exception:
         # Never include provider content, bearer tokens or private URLs in worker traces.
@@ -209,6 +215,6 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
             await audit(scope, op, "success")
             task.result = op.output
             return
-        if op.state in ("rejected", "denied"):
+        if op.state in ("rejected", "denied", "unsupported_file"):
             await audit(scope, op, "failed")
     raise RuntimeError("External result unavailable")

@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 from typing import Any
 
@@ -227,10 +228,12 @@ async def test_explicit_external_admission(
             ]
 
 
+@pytest.mark.parametrize("missing_task", [False, True])
 async def test_explicit_loopback_grant_uses_no_vault_or_bearer(
     four_layer_admin_and_member: Clients,
     monkeypatch: pytest.MonkeyPatch,
     session_factory: async_sessionmaker[AsyncSession],
+    missing_task: bool,
 ) -> None:
     import respx
 
@@ -263,17 +266,44 @@ async def test_explicit_loopback_grant_uses_no_vault_or_bearer(
     )
     assert sent.is_success, sent.text
     child = sent.json()
-    interface = {"url": endpoint, "protocolBinding": "HTTP+JSON", "protocolVersion": "1.0"}
+    interface = {"url": endpoint, "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}
+    methods: list[str] = []
+
+    def rpc(request: httpx.Request) -> httpx.Response:
+        packet = json.loads(request.content)
+        methods.append(packet["method"])
+        assert request.headers["A2A-Version"] == "1.0"
+        assert packet["jsonrpc"] == "2.0"
+        task: dict[str, Any] = {"id": "local-1", "contextId": "ctx"}
+        if packet["method"] == "SendMessage":
+            assert packet["params"]["configuration"]["returnImmediately"] is True
+            assert packet["params"]["message"]["parts"] == [{"text": "/echo local"}]
+            task["status"] = {"state": "TASK_STATE_SUBMITTED"}
+            result = {"task": task}
+        else:
+            assert packet["params"] == {"id": "local-1"}
+            if missing_task:
+                return httpx.Response(404)
+            task["status"] = {"state": "TASK_STATE_COMPLETED"}
+            task["artifacts"] = [{"parts": [{"text": "Echo: local"}]}]
+            result = task
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": packet["id"], "result": result})
+
     with respx.mock(assert_all_called=False) as network:
         network.get(endpoint + "/.well-known/agent-card.json").respond(
             json={"supportedInterfaces": [interface]}
         )
-        network.post(endpoint + "/message:send").respond(
-            json={"message": {"role": "ROLE_AGENT", "parts": [{"text": "Echo: local"}]}}
-        )
+        network.post(endpoint + "/").mock(side_effect=rpc)
         await execute_step(await claim_external(session_factory, child))
         assert all("authorization" not in call.request.headers for call in network.calls)
-    assert (await member.get(tasks + child["task_id"])).json()["result"] == "Echo: local"
+    assert methods == ["SendMessage", "GetTask"]
+    result = (await member.get(tasks + child["task_id"])).json()
+    evidence = (await member.get(tasks + child["task_id"] + "/external")).json()
+    assert evidence["remote_id_received"]
+    if missing_task:
+        assert evidence["state"] == "unknown" and result["status"] == "failed"
+    else:
+        assert evidence["state"] == "success" and result["result"] == "Echo: local"
 
 
 async def test_inbound_only_admits_explicit_members_and_roles(

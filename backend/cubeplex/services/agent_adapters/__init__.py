@@ -1,4 +1,4 @@
-"""Read-only provider discovery at a deployment-configured HTTPS endpoint."""
+"""Read-only provider discovery at a deployment-configured endpoint."""
 
 import httpx
 
@@ -19,11 +19,7 @@ async def probe(
         return hermes.supports(info)
     if kind == "a2a":
         info = await document(client, "/.well-known/agent-card.json")
-        if attachment and "text/plain" not in info.get("defaultInputModes", []):
-            return False
-        if run:
-            run.stoppable = True
-        return a2a.supports(info, str(client.base_url))
+        return a2a.supports(info, str(client.base_url), run, attachment=attachment)
     if run:
         run.stoppable = True
     return dify.supports(await document(client, "info"), kind)
@@ -35,8 +31,7 @@ async def cancel(client: httpx.AsyncClient, kind: str, run: Run) -> bool:
         result = await document(client, f"v1/runs/{remote}/stop", {})
         return result.get("run_id") == remote and result.get("status") == "cancelled"
     if kind == "a2a":
-        result = await document(client, f"tasks/{remote}:cancel", {})
-        return result.get("id") == remote and result["status"]["state"] == "TASK_STATE_CANCELED"
+        return await a2a.cancel(client, run)
     path = "workflows/tasks" if kind == "workflow" else "chat-messages"
     await document(client, f"{path}/{remote}/stop", {"user": run.actor or run.operation})
     return False

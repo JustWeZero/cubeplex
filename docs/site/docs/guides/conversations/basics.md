@@ -260,11 +260,15 @@ multi_agent:
       user_ids: [user-example]
 ```
 
-Use `workflow`, `chatflow` or `agent` for a Dify API base ending in `/v1`. Workflow accepts a single text input named `query` unless you configure `variable`. Set `hermes` for a separate Runs server or `a2a` for an A2A 1.0 HTTP+JSON base. The worker checks the service with a read-only GET before sending a task. The provider controls its active configuration.
+Use `workflow`, `chatflow` or `agent` for a Dify API base ending in `/v1`. Workflow accepts a single text input named `query` unless you configure `variable`. Set `hermes` for a separate Runs server or `a2a` for an A2A 1.0 `HTTP+JSON` or `JSONRPC` endpoint. The worker checks the service with a read-only GET before sending a task. The provider controls its active configuration.
 
 Each binding requires HTTPS and a credential by default. For a trusted service on the worker's own host, `allow_loopback_http: true` permits HTTP only at `127.0.0.1` or `[::1]`. A loopback A2A service can also use `allow_anonymous: true` with `credential_id` omitted. Keep the workspace, role and member allowlists in place. The worker ignores environment proxies and rejects redirects. Set `timeout_seconds` on the binding to allow longer gaps between response bytes (1–900 seconds, default 20). The worker's execution deadline still applies.
 
-Under `/api/v1/ws/{workspace_id}`, send `POST /tasks/{parent_id}/external` with `target` (e.g. `writer`), `agent_id`, `client_message_id` and `content`. Only the explicit text and necessary protocol identifiers are sent by default. Use `continue_task_id` for a completed task under the same root with a remote session on the same binding. Live additions and callbacks are disabled. A2A can also send one managed text version up to 1 MiB as `attachment` with `file_id` and `version` when `allow_attachment` is true and the card declares `text/plain`.
+Under `/api/v1/ws/{workspace_id}`, send `POST /tasks/{parent_id}/external` with `target` (e.g. `writer`), `agent_id`, `client_message_id` and `content`. Only the explicit text and necessary protocol identifiers are sent by default. Use `continue_task_id` for a completed task under the same root with a remote session on the same binding. Live additions and callbacks are disabled.
+
+For A2A, the worker reads `.well-known/agent-card.json` under the configured endpoint and requires a matching interface URL. When the JSON-RPC interface advertises streaming, the worker uses `SendStreamingMessage` and publishes the assembled text after completion. Otherwise it uses `SendMessage` and polls a pending task with `GetTask`. The worker can request `CancelTask` once it has a remote ID.
+
+The JSON-RPC adapter accepts text only. With `HTTP+JSON`, you can send one managed text version up to 1 MiB as `attachment` with `file_id` and `version` when `allow_attachment` is true and the card declares `text/plain`. If the binding allows attachments but the selected service cannot accept one, the worker stops before sending the message or file. The external status reports `state=denied` and `reason=attachment_unsupported`.
 
 Check `GET /tasks/{child_id}/external` separately from the local task. `remote_id_received` reports whether the worker has a remote ID. The service may have started work even if this field is false. Local cancellation stops publication. Only a confirmed remote cancellation sets the external state to `cancelled`. If the state is `unknown`, reconcile with the provider before issuing another request. Automatic retries are blocked.
 

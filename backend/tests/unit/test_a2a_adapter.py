@@ -1,10 +1,11 @@
+import json
 from typing import Any
 
 import httpx
 import pytest
 
-from cubeplex.services.agent_adapters import a2a
-from cubeplex.services.agent_adapters.wire import Run
+from cubeplex.services.agent_adapters import a2a, probe
+from cubeplex.services.agent_adapters.wire import Rejected, Run
 
 
 async def test_a2a_records_the_remote_operation_before_waiting_for_output() -> None:
@@ -33,3 +34,141 @@ async def test_a2a_records_the_remote_operation_before_waiting_for_output() -> N
         assert accepted == ["remote"]
         with pytest.raises(ValueError):
             await run.accept("another")
+
+
+def card() -> dict[str, Any]:
+    return {
+        "supportedInterfaces": [
+            {"url": "https://service/", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}
+        ],
+        "capabilities": {"streaming": True},
+        "defaultInputModes": ["text/plain"],
+    }
+
+
+def event(result: dict[str, Any], operation: str = "op") -> str:
+    data = json.dumps({"jsonrpc": "2.0", "id": operation, "result": result})
+    return "data: " + data.replace(', "result"', ',\r\ndata: "result"') + "\r\n\r\n"
+
+
+def artifact(text: str, *, append: bool, last: bool, task_id: str = "remote") -> str:
+    return event(
+        {
+            "artifactUpdate": {
+                "taskId": task_id,
+                "contextId": "ctx",
+                "artifact": {"artifactId": "answer", "parts": [{"text": text}]},
+                "append": append,
+                "lastChunk": last,
+            }
+        }
+    )
+
+
+async def test_a2a_stream_appends_text_by_artifact_and_requires_terminal_status() -> None:
+    run = Run("/stream", "op")
+    submitted = event(
+        {"task": {"id": "remote", "contextId": "ctx", "status": {"state": "TASK_STATE_SUBMITTED"}}}
+    )
+    terminal = event(
+        {
+            "statusUpdate": {
+                "taskId": "remote",
+                "contextId": "ctx",
+                "status": {"state": "TASK_STATE_COMPLETED"},
+            }
+        }
+    )
+    chunks = (
+        ": ping\r\n\r\n"
+        + submitted
+        + artifact("Hello", append=False, last=False)
+        + artifact(" from", append=True, last=False)
+        + artifact(" A2A", append=True, last=True)
+    )
+    stream = chunks + terminal
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json=card())
+        packet = json.loads(request.content)
+        assert packet["method"] == "SendStreamingMessage" and request.url.path == "/"
+        assert packet["params"]["message"]["messageId"] == "op"
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text=stream)
+
+    async with httpx.AsyncClient(
+        base_url="https://service", transport=httpx.MockTransport(respond)
+    ) as client:
+        assert await probe(client, "a2a", run)
+        assert await a2a.execute(client, run) == "Hello from A2A"
+        assert run.session == "ctx" and run.remote_id == "remote"
+        for invalid_stream in (
+            chunks,
+            submitted + artifact("partial", append=False, last=False) + terminal,
+            submitted + artifact("wrong", append=False, last=True, task_id="other") + terminal,
+            submitted + artifact("missing", append=True, last=True) + terminal,
+            chunks + terminal.replace('"ctx"', '"other"'),
+            chunks + terminal.replace('"op"', '"other"'),
+            "data: " + "x" * 4194304,
+        ):
+            stream = invalid_stream
+            invalid = Run("/stream", "op")
+            assert await probe(client, "a2a", invalid)
+            with pytest.raises(ValueError):
+                await a2a.execute(client, invalid)
+
+
+async def test_a2a_jsonrpc_does_not_follow_card_or_redirect_and_rejects_files() -> None:
+    info = card()
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "service"
+        if request.method == "GET":
+            return httpx.Response(200, json=info)
+        return httpx.Response(307, headers={"location": "https://other/"})
+
+    async with httpx.AsyncClient(
+        base_url="https://service", transport=httpx.MockTransport(respond), follow_redirects=True
+    ) as client:
+        run = Run("/echo local", "op")
+        interface = info["supportedInterfaces"][0]
+        interface["url"] = "https://other/"
+        assert not await probe(client, "a2a", run)
+        interface["url"] = "https://service/"
+        interface["protocolVersion"] = "0.3"
+        assert not await probe(client, "a2a", run)
+        interface["protocolVersion"] = "1.0"
+        with pytest.raises(a2a.UnsupportedAttachment):
+            await probe(client, "a2a", run, attachment=True)
+        assert await probe(client, "a2a", run)
+        with pytest.raises(httpx.HTTPStatusError):
+            await a2a.execute(client, run)
+
+
+async def test_a2a_correlates_immediate_jsonrpc_errors_and_messages() -> None:
+    packet: dict[str, Any] = {
+        "jsonrpc": "2.0",
+        "id": "unrelated",
+        "error": {"code": -32603, "message": "Simulated error"},
+    }
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json=card())
+        return httpx.Response(200, json=packet)
+
+    async with httpx.AsyncClient(
+        base_url="https://service", transport=httpx.MockTransport(respond)
+    ) as client:
+        run = Run("/error", "op")
+        assert await probe(client, "a2a", run)
+        with pytest.raises(ValueError):
+            await a2a.execute(client, run)
+        packet["id"] = "op"
+        with pytest.raises(Rejected):
+            await a2a.execute(client, run)
+        packet.pop("error")
+        message = {"role": "ROLE_AGENT", "parts": [{"text": "hi"}], "contextId": "session"}
+        packet["result"] = {"message": message}
+        assert await a2a.execute(client, run) == "hi"
+        assert run.session == "session" and run.remote_id is None

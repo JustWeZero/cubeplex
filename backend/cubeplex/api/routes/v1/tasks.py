@@ -72,12 +72,15 @@ async def external_status(task_id: str, ctx: Member) -> dict[str, Any]:
         )
         if not op:
             raise HTTPException(404)
-        return {
+        evidence: dict[str, Any] = {
             "operation_id": op.id,
             "target": op.target,
             "state": op.state,
             "remote_id_received": op.remote_id is not None,
         }
+        if op.state == "unsupported_file":
+            evidence.update(state="denied", reason="attachment_unsupported")
+        return evidence
 
 
 @router.post("/{task_id}/retry")

@@ -202,11 +202,15 @@ multi_agent:
       user_ids: [user-example]
 ```
 
-Dify 的 API 地址以 `/v1` 结尾，类型可选 `workflow`、`chatflow` 或 `agent`。Workflow 接收一个文本输入，默认名为 `query`，可通过 `variable` 修改。独立的 Runs 服务使用 `hermes`，A2A 1.0 HTTP+JSON 服务使用 `a2a`。Worker 先通过只读 GET 检查服务能力，再发送任务。服务方管理当前生效的配置。
+Dify 的 API 地址以 `/v1` 结尾，类型可选 `workflow`、`chatflow` 或 `agent`。Workflow 接收一个文本输入，默认名为 `query`，可通过 `variable` 修改。独立的 Runs 服务使用 `hermes`，A2A 1.0 的 `HTTP+JSON` 或 `JSONRPC` 服务使用 `a2a`。Worker 先通过只读 GET 检查服务能力，再发送任务。服务方管理当前生效的配置。
 
 每个绑定默认要求 HTTPS 和凭据。对于与 Worker 部署在同一主机上的可信服务，可设置 `allow_loopback_http: true`，仅允许通过 `127.0.0.1` 或 `[::1]` 使用 HTTP。回环地址上的 A2A 服务还可设置 `allow_anonymous: true` 并省略 `credential_id`。工作空间、角色和成员白名单仍然生效。Worker 忽略环境代理并拒绝重定向。若响应数据间隔较长，可在绑定中设置 `timeout_seconds`（1–900 秒，默认 20 秒）。Worker 的执行期限仍然生效。
 
-在 `/api/v1/ws/{workspace_id}` 下调用 `POST /tasks/{parent_id}/external`，传入 `target`（例如 `writer`）、`agent_id`、`client_message_id` 和 `content`。默认仅发送明确指定的文本和必要的协议标识。若同一根任务下已完成的任务使用相同绑定且有远端会话，可通过 `continue_task_id` 续聊。实时追加与回调均关闭。A2A 还可通过含 `file_id` 和 `version` 的 `attachment` 发送一个不超过 1 MiB 的受管文本版本，前提是 `allow_attachment` 为 true 且能力卡声明支持 `text/plain`。
+在 `/api/v1/ws/{workspace_id}` 下调用 `POST /tasks/{parent_id}/external`，传入 `target`（例如 `writer`）、`agent_id`、`client_message_id` 和 `content`。默认仅发送明确指定的文本和必要的协议标识。若同一根任务下已完成的任务使用相同绑定且有远端会话，可通过 `continue_task_id` 续聊。实时追加与回调均关闭。
+
+接入 A2A 时，Worker 读取配置地址下的 `.well-known/agent-card.json`，只使用地址匹配的接口。若 JSON-RPC 接口声明支持流式传输，Worker 通过 `SendStreamingMessage` 接收分段文本，确认完成后再发布拼接结果。否则调用 `SendMessage`，通过 `GetTask` 查询尚未完成的任务。收到远端 ID 后，Worker 可通过 `CancelTask` 请求取消。
+
+JSON-RPC 适配器仅接受文本。使用 `HTTP+JSON` 时，若 `allow_attachment` 为 true 且能力卡声明支持 `text/plain`，可通过含 `file_id` 和 `version` 的 `attachment` 发送一个不超过 1 MiB 的受管文本版本。若绑定允许附件，但目标服务不支持，Worker 会在发送消息或文件前停止。外部状态返回 `state=denied` 和 `reason=attachment_unsupported`。
 
 通过 `GET /tasks/{child_id}/external` 单独查询远端状态。`remote_id_received` 表示 Worker 是否已收到远端 ID。即便该字段为 false，服务也可能已经开始执行。本地取消会阻止发布成果。只有收到远端取消确认，外部状态才会变为 `cancelled`。状态为 `unknown` 时，请先与服务方核实再发起新请求。系统禁止自动重试。
 
