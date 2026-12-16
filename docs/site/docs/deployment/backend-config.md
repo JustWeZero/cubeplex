@@ -226,6 +226,16 @@ Retry with the same ID, content and routing fields. Changing the target on a ret
 
 During outages the API never runs queued work. The default `multi_agent.max_queued_per_workspace` is 32 queued or blocked interactive and agent requests. A full queue rejects new requests with 429. Reads and cancellation remain available. The dispatcher checks the 15-minute deadline when it resumes. To roll back, clear the workspace list and restart the API. Drain or cancel remaining work before stopping the dispatcher and workers. Retain the history and pending deliveries.
 
+### Monitor and drain workers
+
+Run `python -m cubeplex.workers.monitor` inside the dispatcher. Each JSON snapshot lists responding workers and their queues, plus database counts per queue. A nonzero exit signals no reply, queued work without a consumer, overdue pickup, an expired lease, a run awaiting reconciliation, an unresolved external effect after execution (`external_unknown`), or a probe failure. A busy development worker can miss the three-second reply window. Confirm repeated failures against dispatcher readiness and the database.
+
+Watch `pending` and `in_transit` for backlog. `expired_deliveries` includes cancelled deliveries. `failure_rate` is failed attempts divided by all completed and failed attempts retained in the database. Check logs for `worker_redelivery`, `worker_rejected` (including duplicate deliveries), `worker_claim` (queue and dispatch-to-claim milliseconds), `worker_model` (context ready to first text), `worker_usage` (input and cache tokens), `summary`, `external_call` and `sandbox_create`. Redis gives maintenance summaries the lowest priority when jobs are queued together.
+
+After disabling admission, keep consumers running until `queued`, `active`, `waiting`, `pending`, `in_transit` and `reconciling` reach zero. Resolve uncertain external effects before retrying. Check the retained conversation after restarting the previous compatible image.
+
+For an isolated rehearsal from `backend/`, configure a dedicated test database and Redis broker and run `WORKER_PROBE_TURNS=20 uv run pytest -s tests/e2e/test_worker_latency.py --no-cov` without a separate dispatcher. The test starts five workers, holds four children busy with six queued, stores 1,000 internal messages and checks cancellation after disabling admission. It reports P95 request-to-visible-snapshot time with a substitute model and a separate busy-supervisor sample. Use the nightly real-model run to assess the 20% first-text target.
+
 ### Task controls and messages
 
 Use the same workspace allowlist on the API and workers. Read `GET /api/v1/ws/{ws}/tasks/{task_id}` for the current attempt, goal revision, status and available result. Append the paths below to that URL. Send JSON bodies for POST requests.

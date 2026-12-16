@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -5,6 +6,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from cubeplex.config import config
+from cubeplex.workers.monitor import queue_metrics
 
 Clients = tuple[tuple[httpx.AsyncClient, str, str], tuple[httpx.AsyncClient, str, str]]
 
@@ -205,6 +207,9 @@ async def test_explicit_external_admission(
         result = (await member.get(child_url)).json()
         if key == "timeout":
             assert evidence["state"] == "unknown"
+            async with session_factory() as db:
+                metrics = (await queue_metrics(db, datetime.now(UTC)))[child["attempt_id"]]
+                assert metrics["external_unknown"] == 1 and metrics["failure_rate"] == 1
             assert result["status"] == "failed"
             assert (
                 await member.post(

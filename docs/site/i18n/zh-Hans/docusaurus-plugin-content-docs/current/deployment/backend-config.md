@@ -214,6 +214,16 @@ Compose 和 Helm 分别用独立的池消费 `interactive` 和 `agent,external,b
 
 发生故障时，API 不会代跑排队任务。`multi_agent.max_queued_per_workspace` 默认为 32 条排队或等待启动的交互及智能体请求。队列满后，新请求返回 429，查询和取消仍可用。派发器恢复后会核对 15 分钟的截止时间。回退时清空工作空间列表并重启 API，排空或取消剩余任务后再停止派发器和 Worker。保留历史和待派发记录。
 
+### 监控和排空 Worker
+
+在派发器容器内运行 `python -m cubeplex.workers.monitor`。每次输出一份 JSON 快照，列出响应的 Worker、监听队列和数据库中各队列的统计值。没有响应、排队任务没有消费者、领取超时、租约过期、运行等待核对、执行结束后外部操作结果不明（`external_unknown`）或探测失败时，命令以非零状态退出。繁忙的开发 Worker 可能错过 3 秒响应窗口。连续失败时，请结合派发器就绪状态和数据库核实。
+
+通过 `pending` 和 `in_transit` 观察积压。`expired_deliveries` 包含已取消的投递。`failure_rate` 是数据库保留的失败尝试数除以已完成和失败尝试的总数。日志中的 `worker_redelivery` 表示重新派发，`worker_rejected` 包括重复投递，`worker_claim` 记录排队及派发到领取的毫秒数，`worker_model` 记录上下文就绪到模型首段文本的耗时，`worker_usage` 记录输入和缓存 Token，`summary`、`external_call` 和 `sandbox_create` 记录摘要、外部调用与沙箱创建耗时。多种任务同时排队时，Redis 优先级最低的是维护队列的摘要任务。
+
+关闭准入后，保持消费者运行，直到 `queued`、`active`、`waiting`、`pending`、`in_transit` 和 `reconciling` 全部归零。外部操作结果不明时先核对再重试。重启上一个兼容版本的镜像后，检查保留的会话。
+
+在隔离环境中演练时，配置专用测试数据库和 Redis broker，在 `backend/` 下运行 `WORKER_PROBE_TURNS=20 uv run pytest -s tests/e2e/test_worker_latency.py --no-cov`，无需另启派发器。测试启动五个 Worker，让四个子任务保持忙碌、六个排队，写入 1000 条内部消息，并在关闭准入后检查取消结果。报告给出替代模型下从请求到快照显示回答的 P95，以及 Supervisor 忙碌时的独立样本。首字增幅 20% 的目标需要在夜间真实模型测试中评估。
+
 ### 任务控制和消息
 
 API 和 Worker 使用相同的工作空间启用列表。通过 `GET /api/v1/ws/{ws}/tasks/{task_id}` 查询当前尝试、目标修订、状态和可用成果。下表路径追加到此 URL，POST 使用 JSON 请求体。

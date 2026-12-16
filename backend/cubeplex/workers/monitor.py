@@ -14,6 +14,7 @@ async def queue_metrics(db: AsyncSession, now: datetime) -> dict[str, dict[str, 
         text("""
             WITH attempts AS (
               SELECT a.queue, a.status, a.lease_until,
+                bool_or(op.state = 'unknown') AS uncertain,
                 count(*) FILTER (WHERE d.status = 'pending') AS pending,
                 count(*) FILTER (WHERE d.status IN ('sending','sent')) AS in_transit,
                 count(*) FILTER (WHERE d.status IN ('sending','sent')
@@ -21,6 +22,7 @@ async def queue_metrics(db: AsyncSession, now: datetime) -> dict[str, dict[str, 
                 count(*) FILTER (WHERE d.status = 'expired') AS expired
               FROM execution_attempts a
               LEFT JOIN execution_dispatches d ON d.attempt_id = a.id
+              LEFT JOIN external_operations op ON op.attempt_id = a.id
               GROUP BY a.id
             )
             SELECT queue,
@@ -30,6 +32,7 @@ async def queue_metrics(db: AsyncSession, now: datetime) -> dict[str, dict[str, 
               count(*) FILTER (WHERE status = 'reconciling') AS reconciling,
               count(*) FILTER (WHERE status = 'running' AND lease_until <= :now)
                 AS expired_leases,
+              count(*) FILTER (WHERE uncertain AND status <> 'running') AS external_unknown,
               sum(pending)::bigint AS pending,
               sum(in_transit)::bigint AS in_transit,
               sum(overdue)::bigint AS overdue,
@@ -62,6 +65,7 @@ async def main() -> int:
             m["overdue"]
             or m["expired_leases"]
             or m["reconciling"]
+            or m["external_unknown"]
             or (m["queued"] and queue not in served)
             for queue, m in queues.items()
         )
