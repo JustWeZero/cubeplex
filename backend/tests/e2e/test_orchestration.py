@@ -104,7 +104,53 @@ async def test_dependencies_and_retry(
     retry = (await client.post(url, json=body)).json()
     assert retry["attempt_id"] != a["attempt_id"]
     assert (await client.post(url, json=body)).json() == retry
+    from cubeplex.auth.dependencies import request_context
+    from cubeplex.models import Conversation, User
+    from cubeplex.streams.conversation_view import ConversationView
+
+    graph_url = f"{base}/conversations/{cid}/graph"
+    before = (await client.get(graph_url)).json()
+    other = (
+        await client.post(
+            f"{base}/conversations/{cid}/messages",
+            json={"content": "second", "client_message_id": "other", "instance_policy": "new"},
+        )
+    ).json()
     await finish(retry, "completed")
+    restored = (await client.get(graph_url)).json()
+    bootstrap = (await client.get(f"{base}/conversations/{cid}/bootstrap")).json()
+    assert restored["tasks"] == bootstrap["tasks"]
+    assert restored["cursor"] == bootstrap["cursor"]
+    assert any(t["task_id"] == other["task_id"] for t in restored["tasks"])
+    async with session_factory() as db:
+        conv = await db.get(Conversation, cid)
+        assert conv
+        user = await db.get(User, conv.creator_user_id)
+        assert user
+        view = ConversationView(cid, await request_context(ws, user, db))
+    import json
+    from contextlib import aclosing
+
+    events = view.stream(int(before["cursor"]))
+    seen: set[str] = set()
+    async with aclosing(events):
+        async for frame in events:
+            if frame.startswith(":"):
+                break
+            event = json.loads(frame.split("data: ")[1])
+            if "result" in event["data"]:
+                ref = event["data"]["result_ref"]
+                assert event["data"]["result"] == (await client.get(f"{base}/results/{ref}")).json()
+                seen.add(ref)
+    assert seen == {t["result_ref"] for t in restored["tasks"] if t["result_ref"]}
+    assert len(seen) == 2
+    historical = (await client.get(f"{base}/conversations/{cid}/runs/{a['run_id']}/graph")).json()
+    assert {row["task_id"] for row in historical["tasks"]} == {
+        root["task_id"],
+        a["task_id"],
+        b["task_id"],
+        c["task_id"],
+    }
     assert (await current(c))["status"] == "completed"
     assert (await current(b))["status"] == "queued"
 
@@ -152,6 +198,23 @@ def test_authorized_inbox(client: TestClient, monkeypatch: pytest.MonkeyPatch) -
     assert client.post(url, json=response).status_code == 200
     assert client.post(url, json={**response, "client_message_id": "twice"}).status_code == 409
     assert [m["content"] for m in client.get(target + "/messages").json()] == ["finding", "because"]
+
+    path = f"{base}/conversations/{cid}"
+    graph = client.get(path + "/graph").json()
+    snapshot = client.get(path + "/bootstrap").json()
+    assert graph["cursor"] == snapshot["cursor"]
+    assert graph["links"] == snapshot["links"]
+    assert sorted(link["kind"] for link in graph["links"]) == [
+        "publish",
+        "reply",
+        "request",
+        "subscribe",
+        "subscribe",
+    ]
+    filtered = client.get(path + "/graph", params={"root_task_id": receiver}).json()
+    assert [task["task_id"] for task in filtered["tasks"]] == [receiver]
+    assert filtered["links"] == []
+    assert [run["task_id"] for run in filtered["attempts"]] == [receiver]
 
 
 def test_goal_revision_fences_old_controls(

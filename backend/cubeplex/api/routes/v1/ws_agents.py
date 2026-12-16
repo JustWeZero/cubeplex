@@ -5,6 +5,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import col, select
 
 from cubeplex.auth.context import RequestContext
 from cubeplex.auth.dependencies import require_admin, require_member
@@ -12,11 +13,12 @@ from cubeplex.db import get_session
 from cubeplex.llm.builder import build_chain_model
 from cubeplex.llm.resolver import resolve_model_preset
 from cubeplex.llm.snapshot import load_llm_snapshot
-from cubeplex.models import Role
+from cubeplex.models import ExecutionAttempt, Role
 from cubeplex.models.agent_role import AgentDefinition, AgentPolicy, AgentRevision
 from cubeplex.prompts.system import BASE_SYSTEM_PROMPT
 from cubeplex.repositories.agent_role import RoleRepository
 from cubeplex.services.llm_oneshot import run_oneshot_llm
+from cubeplex.streams.conversation_events import append_event
 
 router = APIRouter(prefix="/ws/{workspace_id}/agents", tags=["workspace-agents"])
 Admin = Annotated[RequestContext, Depends(require_admin)]
@@ -147,6 +149,19 @@ async def edit_draft(body: Draft, ctx: Admin, role: Locked, roles: Roles) -> dic
 @router.put("/{agent_id}/policy")
 async def update_policy(body: Policy, ctx: Admin, role: Locked, roles: Roles) -> dict[str, Any]:
     policy = await roles.policy(role.id)
+    if policy.enabled != body.enabled or policy.allowed_user_ids != body.allowed_user_ids:
+        conversations = await roles.session.scalars(
+            select(ExecutionAttempt.conversation_id)
+            .where(
+                ExecutionAttempt.agent_id == role.id,
+                ExecutionAttempt.org_id == ctx.org_id,
+                ExecutionAttempt.workspace_id == ctx.workspace_id,
+            )
+            .distinct()
+            .order_by(col(ExecutionAttempt.conversation_id))
+        )
+        for cid in conversations:
+            await append_event(roles.session, cid, event_type="visibility_changed", data={})
     policy.enabled = body.enabled
     policy.allowed_user_ids = body.allowed_user_ids
     policy.allowed_tools = body.allowed_tools

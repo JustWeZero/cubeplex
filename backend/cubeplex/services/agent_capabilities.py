@@ -36,6 +36,9 @@ def tool_identities(specs: list[MCPRuntimeConnectorSpec]) -> dict[str, str]:
     return identities
 
 
+INSTANCE_SANDBOX_TOOLS = frozenset({"read", "write", "edit", "execute"})
+
+
 async def pin_capabilities(
     db: AsyncSession, org_id: str, workspace_id: str, user_id: str, draft: dict[str, Any]
 ) -> dict[str, Any]:
@@ -44,6 +47,7 @@ async def pin_capabilities(
         "publish_file",
         "read_file",
         "delete_file",
+        *INSTANCE_SANDBOX_TOOLS,
         "memory_search",
         "memory_save",
         "memory_update",

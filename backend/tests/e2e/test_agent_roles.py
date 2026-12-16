@@ -87,6 +87,8 @@ async def test_instance_pins_revision_and_respects_policy(
         assert command and await repo.claim(command)
     steering = {"run_id": first.json()["run_id"], "steer_id": "before", "content": "hello"}
     assert (await member.post(conv + "/steer", json=steering)).status_code == 202
+    graph = (await member.get(conv + "/graph")).json()
+    assert graph["attempts"]
     await admin.put(
         path + "/policy", json={"enabled": False, "allowed_tools": [], "allowed_user_ids": []}
     )
@@ -94,6 +96,12 @@ async def test_instance_pins_revision_and_respects_policy(
         await member.post(conv + "/steer", json={**steering, "steer_id": "after"})
     ).status_code == 404
     assert (await member.get(conv + "/bootstrap")).json()["roots"] == []
+    restricted = (await member.get(conv + "/graph")).json()
+    assert not restricted["attempts"] and not restricted["links"] and not restricted["tasks"]
+    assert int(restricted["cursor"]) > int(graph["cursor"])
+    assert (
+        await member.get(conv + "/stream", headers={"Last-Event-ID": graph["cursor"]})
+    ).status_code == 409
     assert (await member.post(conv + "/messages", json=body)).status_code == 404
     assert (await member.get(conv + "/instances")).json() == []
     assert (

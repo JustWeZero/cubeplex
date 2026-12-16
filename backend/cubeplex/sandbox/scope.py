@@ -19,7 +19,7 @@ WORKSPACE_SANDBOX_MODES: tuple[WorkspaceSandboxMode, ...] = ("per_user", "worksp
 class ResolvedSandboxTarget:
     """Authoritative sandbox scope + owner tuple for a workspace operation."""
 
-    scope_type: Literal["workspace", "user", "conversation", "topic"]
+    scope_type: Literal["workspace", "user", "conversation", "topic", "instance"]
     scope_id: str
     owner_user_id: str | None
     workspace_sandbox_mode: WorkspaceSandboxMode
@@ -30,6 +30,7 @@ def resolve_sandbox_target_pure(
     workspace_id: str,
     workspace_sandbox_mode: WorkspaceSandboxMode,
     caller_user_id: str,
+    instance_id: str | None = None,
     conversation_id: str | None = None,
     is_group_chat: bool = False,
     conversation_creator_user_id: str | None = None,
@@ -38,6 +39,15 @@ def resolve_sandbox_target_pure(
     topic_creator_user_id: str | None = None,
 ) -> ResolvedSandboxTarget:
     """Pure scope resolution from preloaded workspace/conversation/topic attributes."""
+    if instance_id is not None:
+        if not instance_id:
+            raise ValueError("Missing instance ID")
+        return ResolvedSandboxTarget(
+            scope_type="instance",
+            scope_id=instance_id,
+            owner_user_id=caller_user_id,
+            workspace_sandbox_mode=workspace_sandbox_mode,
+        )
     if workspace_sandbox_mode == "workspace":
         return ResolvedSandboxTarget(
             scope_type="workspace",
