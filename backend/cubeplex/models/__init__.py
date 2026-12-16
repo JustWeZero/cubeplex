@@ -9,6 +9,7 @@ from cubeplex.models.background_task import BackgroundTask, BackgroundTaskEvent
 from cubeplex.models.billing import BillingEvent, LlmBillingEvent
 from cubeplex.models.conversation import Conversation
 from cubeplex.models.conversation_chunk import ConversationChunk
+from cubeplex.models.conversation_event import ConversationEvent
 from cubeplex.models.conversation_execution import ConversationExecutionAdmission
 from cubeplex.models.conversation_participant import ConversationParticipant
 from cubeplex.models.conversation_share import ConversationShare, ShareScope
@@ -87,6 +88,7 @@ __all__ = [
     "BillingEvent",
     "Conversation",
     "ConversationChunk",
+    "ConversationEvent",
     "ConversationExecutionAdmission",
     "ConversationParticipant",
     "ConversationShare",
