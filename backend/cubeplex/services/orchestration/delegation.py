@@ -41,6 +41,7 @@ async def handoff(
     if (
         "external_operation" in source.intent
         or source.intent.get("a2a")
+        or source.intent.get("inbox_for")
         or parent.depth >= 3
         or parent.cancelled
         or source.status not in {"queued", "running", "waiting"}

@@ -135,6 +135,11 @@ function buildNavigation() {
   for (const tag of order) {
     const rows = groups.get(tag)?.filter(row => matches(row.search));
     if (!rows?.length) continue;
+    // Prefer an actual path match over words found only in a shared response schema.
+    if (pathSearch) {
+      const direct = row => Number(matches(row.path.toLowerCase()));
+      rows.sort((a, b) => direct(b) - direct(a));
+    }
     if (!count) list.append(element("h2", t("接口目录", "Endpoints")));
     count += rows.length;
     const group = element("details");
@@ -274,7 +279,14 @@ function payload(body) {
   for (const [type, part] of Object.entries(body.content || {})) {
     main.append(element("p", type, "lead"));
     if (part.schema) main.append(describe(part.schema));
-    if ("example" in part) main.append(codeBox(part.example, t("示例", "Example")));
+    if ("example" in part) {
+      const example = codeBox(part.example, t("示例", "Example"));
+      if (type === "text/event-stream" && typeof part.example === "string") {
+        example.textContent = part.example;
+        example.className = "wrap";
+      }
+      main.append(example);
+    }
     if (part.examples) main.append(codeBox(part.examples, t("示例", "Examples")));
   }
 }

@@ -57,6 +57,10 @@ async def test_portable_docs_match_the_started_api(
     live = (await client.get("/openapi.json")).json()
     assert "/api/v1/auth/me" in live["paths"]
     assert "/api/v1/ws/{workspace_id}/results/{result_id}" in live["paths"]
+    operations = [op["operationId"] for path in live["paths"].values() for op in path.values()]
+    assert len(set(operations)) == len(operations), "Generated clients need unique operation IDs"
+    panel = live["paths"]["/sandbox-panel/{token}/{full_path}"]
+    assert set(panel) == {"get", "post", "put", "patch", "delete", "head", "options"}
 
     directory = tmp_path / "exports"
     result = CliRunner().invoke(main, ["export-api-docs", "--output-dir", str(directory)])

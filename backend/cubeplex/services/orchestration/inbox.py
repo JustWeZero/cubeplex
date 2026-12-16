@@ -1,5 +1,6 @@
 """Conversation-serialized publication, authorized fan-out and replay."""
 
+import json
 from datetime import UTC, datetime
 from typing import Any
 
@@ -146,6 +147,8 @@ async def subscribe(
     )
     if topic:
         query = query.where(AgentMessage.topic == topic)
+    if topic == "result":
+        query = query.where(col(AgentMessage.client_message_id).startswith("result:"))
     for message in await db.scalars(query.order_by(col(AgentMessage.sequence))):
         await deliver(db, source, message, target_id, wake=True)
     return row.id
@@ -244,11 +247,13 @@ async def publish(
     if recipient:
         recipients = {recipient}
     else:
+        # A user message named "result" is an ordinary update, never a completion.
+        topics = ("",) if topic == "result" and not key.startswith("result:") else ("", topic)
         recipients = set(
             await db.scalars(
                 select(AgentSubscription.recipient_task_id).where(
                     AgentSubscription.source_task_id == source.id,
-                    col(AgentSubscription.topic).in_(("", topic)),
+                    col(AgentSubscription.topic).in_(topics),
                 )
             )
         )
@@ -271,19 +276,27 @@ async def inbox(
         select(AgentMessage)
         .join(AgentDelivery)
         .where(
+            AgentDelivery.org_id == task.org_id,
+            AgentDelivery.workspace_id == task.workspace_id,
             AgentDelivery.recipient_task_id == task.id,
+            AgentMessage.org_id == task.org_id,
+            AgentMessage.workspace_id == task.workspace_id,
             AgentMessage.sequence > after,
         )
         .order_by(col(AgentMessage.sequence))
+        .execution_options(yield_per=limit)
     )
     if assigned:
         query = query.where(AgentDelivery.checkpoint_attempt_id == assigned)
-    rows = await db.scalars(query)
+    rows = await db.stream_scalars(query)
     result = []
-    for msg in rows:
-        if msg.expires_at and msg.expires_at <= datetime.now(UTC):
-            continue
-        if await visible(db, task, msg.source_task_id, revision=msg.source_revision):
+    try:
+        async for msg in rows:
+            if msg.expires_at and msg.expires_at <= datetime.now(UTC):
+                continue
+            source = await visible(db, task, msg.source_task_id, revision=msg.source_revision)
+            if not source:
+                continue
             result.append(
                 {
                     "message_id": msg.id,
@@ -295,8 +308,12 @@ async def inbox(
                     "request_id": msg.request_id,
                 }
             )
+            if msg.client_message_id == f"result:{source.id}":
+                result[-1]["result_ref"] = json.loads(msg.content)["result_ref"]
             if len(result) >= limit:
                 break
+    finally:
+        await rows.close()
     return result
 
 

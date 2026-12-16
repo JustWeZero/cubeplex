@@ -2,15 +2,21 @@
 
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
-from functools import wraps
+from functools import partial, wraps
 from typing import Any, Literal
 
 from cubeloop.agent.types import AgentEvent, HitlRequestEvent, MessageEndEvent, MessageUpdateEvent
 from cubeloop.checkpointer.postgres import PostgresCheckpointer
 from cubeloop.hitl import CheckpointedChannel, ask_user_tool
 from cubeloop.hitl.types import HitlRequest
-from cubeloop.providers.base import AssistantMessage, TextContent, UserMessage
+from cubeloop.providers.base import (
+    AssistantMessage,
+    Message,
+    TextContent,
+    UserMessage,
+)
 from cubeloop.session.input import InputEnvelope
 from cubeloop.session.session import ExecutionSession
 from cubeloop.session.types import ExecutionRequest, PromptExecutionRequest, RespondExecutionRequest
@@ -36,7 +42,12 @@ from cubeplex.services.worker_control import listen
 from cubeplex.streams import worker_fragments
 from cubeplex.streams.conversation_events import append_event
 from cubeplex.streams.execution_adapter import execute_session, require_host_success
-from cubeplex.workers.context import InstanceCompaction, enqueue_summary, prepare_context
+from cubeplex.workers.context import (
+    InstanceCompaction,
+    enqueue_summary,
+    prepare_context,
+    replay_message,
+)
 from cubeplex.workers.model import build_worker_model
 from cubeplex.workers.role_tools import live_tools, role_inputs
 
@@ -48,17 +59,21 @@ class LeasedCheckpointer:
         self.cp = cp
         self.lease = lease
 
+    async def guarded(
+        self, operation: Callable[..., Awaitable[Any]], *args: Any, **kwargs: Any
+    ) -> Any:
+        async with async_session_maker.begin() as db:
+            if not await ExecutionAttemptRepository(db).lock_owned(self.lease):
+                raise RuntimeError("Lost execution lease before checkpoint")
+            return await operation(*args, **kwargs)
+
+    async def append(self, thread_id: str, messages: list[Message]) -> None:
+        saved = [replay_message(message) for message in messages]
+        await self.guarded(self.cp.append, thread_id, saved)
+
     def __getattr__(self, name: str) -> Any:
         operation = getattr(self.cp, name)
-
-        @wraps(operation)
-        async def guarded(*args: Any, **kwargs: Any) -> Any:
-            async with async_session_maker.begin() as db:
-                if not await ExecutionAttemptRepository(db).lock_owned(self.lease):
-                    raise RuntimeError("Lost execution lease before checkpoint")
-                return await operation(*args, **kwargs)
-
-        return guarded
+        return wraps(operation)(partial(self.guarded, operation))
 
 
 class WorkerInputs:
@@ -171,9 +186,12 @@ async def _prompt(
             build_worker_model(snap, resolve_task_preset(snap, "compaction"), stack=stack), window
         )
         if attempt.task_id and attempt.agent_id == "supervisor":
-            from cubeplex.workers.collaboration import collaboration_tools
+            from cubeplex.workers.collaboration import collaboration_tools, inbox_tool, result_tool
 
-            tools.extend(collaboration_tools(lease, snap))
+            if attempt.intent.get("inbox_for"):
+                tools = [inbox_tool(lease), result_tool(lease)]
+            else:
+                tools.extend(collaboration_tools(lease, snap))
         agent = create_cubeplex_agent(
             middleware=[compaction],
             channel=channel,

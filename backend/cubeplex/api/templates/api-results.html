@@ -5,14 +5,40 @@
                       "progress and business data separate.") }}</p>
   <h2>{{ t("先确定归属", "Identify the producer") }}</h2>
   {{ api("GET", conversation + "/graph") }}
-  <p>{{ t("按 task_id 关联 tasks 和 attempts。agent_id 为 supervisor 时是主智能体，其他值是专业角色。"
-          "parent_task_id 表示可见的委派关系。",
-          "Join tasks and attempts by task_id. The supervisor agent_id identifies the Supervisor. "
-          "Other IDs identify specialists. parent_task_id records visible delegation.") }}</p>
+  {{ api("GET", task) }}
+  <p>{{ t("tasks 列出当前任务。用 attempt_id 关联图中的 attempts 或快照中的 roots，"
+          "再用 run_id 找到对应消息。roots 也包含子任务和历史尝试。agent_id 为 supervisor 时是主智能体。",
+          "Use attempt_id to join each current task to attempts in the graph or roots in the "
+          "snapshot. Both include children and earlier attempts. Match messages by run_id. "
+          "The supervisor agent_id identifies the Supervisor.") }}</p>
   <p>{{ t("同一角色可以并行运行。用 instance_id 区分实例，保留每个 attempt_id 的版本。角色也可被直接点名，父任务还可能因权限不可见，不能仅凭父字段为空推断角色。",
           "Roles may run in parallel. Keep instance_id and each attempt_id. A specialist can be "
           "addressed directly and permissions may hide a parent. A null parent cannot identify "
           "the Supervisor.") }}</p>
+  <h2>{{ t("跟踪委派和后续汇总", "Track delegation and follow-up summaries") }}</h2>
+  <ul>
+    <li><code>root_task_id</code>{{ t(" 将同一目标下的任务分组。可用它筛选任务图。",
+          " groups work for one goal. Use it to filter the graph.") }}</li>
+    <li><code>parent_task_id</code>{{ t(" 指向委派这个子任务的任务。",
+          " identifies the task that delegated this child.") }}</li>
+    <li><code>follows</code>{{ t(" 指向后续任务接续的原任务。用户主动追问时，新任务可有自己的根。",
+          " links a follow-up to the earlier task. An explicit user follow-up can start a new root.") }}</li>
+  </ul>
+  <p>{{ t("例如 Supervisor 在任务 A 中用 delegate_task 工具委派 B，并选择 wake_on_result。"
+          "A 完成后，系统可在同一 Supervisor 实例新建汇总任务 C，合并 60 秒内收到的更新。"
+          "C 的 follows 指向 A，"
+          "root_task_id 仍为 A。A、B、C 各有自己的结果。wake_on_result 是模型工具参数，"
+          "请勿在 HTTP 委派请求中传入。",
+          "Suppose the Supervisor delegates B from A with wake_on_result in the delegate_task tool. "
+          "After A completes, a summary task C can run on the same Supervisor instance, "
+          "batching updates over a 60-second window. "
+          "Its follows and root_task_id both point to A. A, B and C each have their own result. "
+          "wake_on_result is a model tool option. Omit it from HTTP delegation requests.") }}</p>
+  <p class="note">{{ t("A 完成后继续接收会话事件。只订阅 task_id=A 会漏掉 B 和 C。"
+          "出现新任务时刷新任务图，按 C 自己的 result_ref 读取汇总。权限或筛选范围会使关联字段变为 null。",
+          "Keep the conversation stream open after A completes. Filtering by task_id=A misses B and C. "
+          "Refresh the graph when new tasks appear and use C’s own result_ref for the summary. "
+          "Permissions or filters can leave links null.") }}</p>
   <h2>{{ t("内联与引用", "Inline and referenced results") }}</h2>
   <table>
     <thead><tr>
@@ -34,8 +60,16 @@
     </tbody>
   </table>
   {{ api("GET", "/results/{result_id}") }}
+  {{ api("GET", task + "/messages") }}
   <p>{{ t("用 result_ref 填充路径中的 result_id。返回对象与内联对象格式相同。",
           "Use result_ref as result_id. The response matches the inline result format.") }}</p>
+  <p>{{ t("任务收件箱每次最多返回 100 条。用最后一条的 sequence 作为下一次的 after。"
+          "只用系统通知顶层的 result_ref 回查结果。普通消息也能把 topic 设为 result，"
+          "或在 content 中粘贴引用，这些都不能证明任务已完成。",
+          "The task inbox returns up to 100 messages per page. Pass the last sequence as after. "
+          "Look up results using the system notification’s top-level result_ref. "
+          "An ordinary message can use the result topic or copy a reference into content. "
+          "Neither proves that a task has completed.") }}</p>
   <pre data-label="{{ t('200 · 子任务返回的 JSON 结果', '200 · Specialist JSON result') }}">{
   "result_id": "ares-00000000000002",
   "type": "json",

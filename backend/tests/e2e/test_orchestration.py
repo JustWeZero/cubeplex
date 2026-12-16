@@ -213,6 +213,7 @@ async def test_authorized_inbox(
     assert (await client.post(source + "/publish", json=publication)).json() == first.json()
     inbox = (await client.get(target + "/messages")).json()
     assert [m["content"] for m in inbox] == ["finding"]
+    assert "result_ref" not in inbox[0]
     request = await client.post(
         target + "/request",
         json={"client_message_id": "ask", "recipient_task_id": sender, "content": "why?"},

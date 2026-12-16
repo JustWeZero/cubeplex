@@ -5,7 +5,14 @@ from typing import Any
 import httpx
 import pytest
 from cubeloop.agent.types import AgentContext
-from cubeloop.providers.base import Message, TextContent, UserMessage
+from cubeloop.providers.base import (
+    AssistantMessage,
+    Message,
+    TextContent,
+    ToolCall,
+    ToolResultMessage,
+    UserMessage,
+)
 from cubeloop.providers.faux import FauxProvider, faux_assistant_message
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -47,15 +54,40 @@ async def test_incremental_context(
                 faux_assistant_message("history " * 100),
             ]
         )
+    history[1:1] = [
+        AssistantMessage(
+            content=[
+                ToolCall(
+                    id="read", name="read_task_result", arguments={"result_ref": "private-ref"}
+                )
+            ]
+        ),
+        ToolResultMessage(
+            tool_call_id="read",
+            tool_name="read_task_result",
+            content=[TextContent(text="private-result")],
+        ),
+    ]
+    summaries: list[str] = []
+
+    def summarize(messages: Any, *args: Any) -> Any:
+        summaries.append(str(messages))
+        return faux_assistant_message("summary")
+
     async with shared_checkpointer() as cp:
         await cp.append(tid, history)
 
-        async def append_during_summary(*args: Any) -> Any:
+        async def append_during_summary(messages: Any, *args: Any) -> Any:
             await cp.append(tid, [UserMessage(content=[TextContent(text="new")], timestamp=9.0)])
-            return faux_assistant_message("summary")
+            return summarize(messages)
 
         provider = FauxProvider(provider_id="test-summary")
         monkeypatch.setattr("cubeplex.llm.builder.build_provider", lambda *a, **kw: provider)
+        provider.set_responses([summarize])
+        auto = InstanceCompaction(provider.model("test"), 512)
+        context = AgentContext(system_prompt="stable role", messages=history)
+        await auto.transform_context(history, ctx=context)
+        assert context.extra.get("compaction_until_msg_index")
         provider.set_responses([faux_assistant_message("", stop_reason="error")])
         await stage_summary(attempt.id)
         await prepare_context(cp, attempt, actor, resume=False)
@@ -66,6 +98,8 @@ async def test_incremental_context(
         await prepare_context(cp, attempt, actor, resume=False)
         fresh = await cp.load(tid)
         assert fresh and fresh.extra and fresh.extra["summary_revision"] == 1
+        assert len(summaries) == 2 and all("turn 0" in body for body in summaries)
+        assert "private-result" not in str(summaries) and "private-ref" not in str(summaries)
         assert len(fresh.messages) == len(history) + 1
         ctx = AgentContext(
             system_prompt="stable role", messages=list(fresh.messages), extra=fresh.extra
@@ -84,7 +118,10 @@ async def test_incremental_context(
             latest = await instance_page(db, attempt, actor, InstancePage(limit=1))
             assert latest["messages"][0]["content"][0]["text"] == "new"
             earlier = await instance_page(
-                db, attempt, actor, InstancePage(before_seq=latest["next_before_seq"], limit=16)
+                db,
+                attempt,
+                actor,
+                InstancePage(before_seq=latest["next_before_seq"], limit=len(history)),
             )
             assert earlier["messages"][0]["content"][0]["text"] == "turn 0"
             membership = await db.get(Membership, (actor, ws))

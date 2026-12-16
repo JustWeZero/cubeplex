@@ -9,7 +9,13 @@ from typing import TYPE_CHECKING, Any
 from cubeloop.agent.types import AgentContext
 from cubeloop.checkpointer.postgres import PostgresCheckpointer
 from cubeloop.middleware.compaction import CompactionMiddleware
-from cubeloop.providers.base import Message
+from cubeloop.providers.base import (
+    AssistantMessage,
+    Message,
+    TextContent,
+    ToolCall,
+    ToolResultMessage,
+)
 from loguru import logger
 
 from cubeplex.agents.actions.capabilities.conversation_history import authorized_instance
@@ -33,6 +39,31 @@ if TYPE_CHECKING:
     from cubeplex.workers.step import LeasedCheckpointer
 
 
+_LIVE_TOOLS = {"list_agents", "delegate_task", "read_task_inbox", "read_task_result"}
+
+
+def replay_message(message: Message) -> Message:
+    """Keep call IDs paired, but omit the arguments and evidence from durable history."""
+    if isinstance(message, ToolResultMessage) and message.tool_name in _LIVE_TOOLS:
+        return message.model_copy(
+            update={
+                "content": [TextContent(text="Evidence omitted. Recheck access to read.")],
+                "details": None,
+            }
+        )
+    if isinstance(message, AssistantMessage) and any(
+        isinstance(part, ToolCall) and part.name in _LIVE_TOOLS for part in message.content
+    ):
+        content = [
+            part.model_copy(update={"arguments": {}})
+            if isinstance(part, ToolCall) and part.name in _LIVE_TOOLS
+            else part
+            for part in message.content
+        ]
+        return message.model_copy(update={"content": content})
+    return message
+
+
 class InstanceCompaction(CompactionMiddleware):
     queue: str | None = None
 
@@ -50,7 +81,16 @@ class InstanceCompaction(CompactionMiddleware):
     async def transform_context(
         self, messages: list[Message], *, ctx: AgentContext, signal: asyncio.Event | None = None
     ) -> list[Message]:
-        view = await super().transform_context(messages, ctx=ctx, signal=signal)
+        # The summarizer sees the same projection as the checkpoint. Restore only current
+        # observations still present in the uncompacted tail for the executing model.
+        history = [replay_message(m) for m in messages]
+        live = {
+            id(saved): current
+            for saved, current in zip(history, messages, strict=True)
+            if current is not saved and ctx.run_id and current.run_id == ctx.run_id
+        }
+        compressed = await super().transform_context(history, ctx=ctx, signal=signal)
+        view = [live.get(id(m), m) for m in compressed]
         used = sum(approx_tokens_of(m.model_dump(mode="json")) for m in view)
         ratio = used / self.window
         self.queue = "background" if ratio >= 0.6 else "maintenance" if ratio >= 0.4 else None
@@ -72,7 +112,9 @@ async def prepare_context(
         data = await cp.load(instance.id)
         if data:
             merged = activate_summary(
-                list(data.messages), data.extra or {}, instance.pending_summary
+                [replay_message(m) for m in data.messages],
+                data.extra or {},
+                instance.pending_summary,
             )
             if merged:
                 await cp.save_extra(instance.id, merged)
@@ -93,7 +135,7 @@ async def stage_summary(attempt_id: str) -> None:
         data = await cp.load(attempt.session_id)
     if not data or not data.messages:
         return
-    history = list(data.messages)
+    history = [replay_message(m) for m in data.messages]
     extra = data.extra or {}
     boundary = extra.get("compaction_until_msg_index", 0)
     if not isinstance(boundary, int) or not 0 <= boundary < len(history):
@@ -118,7 +160,9 @@ async def stage_summary(attempt_id: str) -> None:
         instance = await authorized_instance(db, attempt, actor)
         async with shared_checkpointer() as cp:
             fresh = await cp.load(instance.id)
-        if fresh and activate_summary(list(fresh.messages), fresh.extra or {}, candidate):
+        if fresh and activate_summary(
+            [replay_message(m) for m in fresh.messages], fresh.extra or {}, candidate
+        ):
             instance.pending_summary = candidate
 
 

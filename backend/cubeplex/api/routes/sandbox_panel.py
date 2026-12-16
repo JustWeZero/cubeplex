@@ -56,10 +56,6 @@ _WS_POLICY_VIOLATION = 1008
 _WS_INTERNAL_ERROR = 1011
 
 
-@router.api_route(
-    "/sandbox-panel/{token}/{full_path:path}",
-    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
-)
 async def panel_http(token: str, request: Request, full_path: str = "") -> Response:
     try:
         claims = verify_panel_token(token, secret=get_panel_secret())
@@ -119,7 +115,13 @@ async def panel_http(token: str, request: Request, full_path: str = "") -> Respo
     )
 
 
-@router.websocket("/sandbox-panel/{token}/{full_path:path}")
+# FastAPI assigns one operation ID per route. Register each HTTP method separately.
+_PANEL_PATH = "/sandbox-panel/{token}/{full_path:path}"
+for method in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):
+    router.add_api_route(_PANEL_PATH, panel_http, methods=[method])
+
+
+@router.websocket(_PANEL_PATH)
 async def panel_ws(websocket: WebSocket, token: str, full_path: str = "") -> None:
     try:
         claims = verify_panel_token(token, secret=get_panel_secret())

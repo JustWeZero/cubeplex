@@ -1,0 +1,331 @@
+"""Test the actual tools available to an executing supervisor and the caller's result API."""
+
+import json
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import uuid4
+
+import httpx
+import pytest
+from cubeloop.agent.types import AgentTool
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from cubeplex.config import config
+from cubeplex.llm.snapshot import load_llm_snapshot
+from cubeplex.models import ExecutionAttempt
+from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
+from cubeplex.workers.collaboration import collaboration_tools
+
+Clients = tuple[tuple[httpx.AsyncClient, str, str], tuple[httpx.AsyncClient, str, str]]
+Sessions = async_sessionmaker[AsyncSession]
+
+
+async def claim(sessions: Sessions, attempt_id: str, *, batch: bool = False) -> ExecutionLease:
+    async with sessions.begin() as db:
+        attempt = await db.get(ExecutionAttempt, attempt_id)
+        assert attempt
+        attempt.queue = uuid4().hex
+        now = datetime.now(UTC) + timedelta(seconds=61 if batch else 0)
+        repo = ExecutionAttemptRepository(db, clock=lambda: now)
+        command = await repo.reserve(attempt.queue)
+        assert command
+        lease = await repo.claim(command)
+        assert lease
+        return lease
+
+
+async def tools_for(
+    sessions: Sessions, member: httpx.AsyncClient, lease: ExecutionLease
+) -> dict[str, AgentTool[Any]]:
+    transport = member._transport
+    assert isinstance(transport, httpx.ASGITransport)
+    async with sessions.begin() as db:
+        assert await ExecutionAttemptRepository(db).start(lease)
+        snapshot = await load_llm_snapshot(db, lease.org_id, transport.app.state.encryption_backend)
+    return {tool.name: tool for tool in collaboration_tools(lease, snapshot)}
+
+
+async def call(tool: AgentTool[Any], **kwargs: Any) -> Any:
+    result = await tool.execute(uuid4().hex, tool.parameters(**kwargs))
+    return json.loads(result.content[0].text)
+
+
+async def test_discover_only_authorized_publications(
+    four_layer_admin_and_member: Clients,
+    session_factory: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (admin, ws, uid), (member, _, _) = four_layer_admin_and_member
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    draft = {
+        "name": "inventory",
+        "description": "Check warehouse stock",
+        "model_id": "pro",
+        "system_prompt": "private instructions",
+    }
+    expected = set()
+    for index in range(9):
+        created = await admin.post(base + "/agents", json=draft)
+        agent = created.json()["id"]
+        path = f"{base}/agents/{agent}"
+        if index == 0:
+            continue
+        assert (await admin.post(path + "/publish", json={"name": "v1"})).is_success
+        if index in (1, 2):
+            policy = {"enabled": index == 1, "allowed_user_ids": [uid], "allowed_tools": []}
+            assert (await admin.put(path + "/policy", json=policy)).is_success
+        else:
+            expected.add(agent)
+            edited = {**draft, "name": "private draft"}
+            assert (await admin.put(path + "/draft", json=edited)).is_success
+    cid = (await member.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    root = await member.post(
+        f"{base}/conversations/{cid}/messages",
+        json={"content": "check stock", "client_message_id": cid},
+    )
+    lease = await claim(session_factory, root.json()["attempt_id"])
+    tools = await tools_for(session_factory, member, lease)
+    assert "list_agents" in tools
+    page = await call(tools["list_agents"])
+    assert len(page["agents"]) == 5 and page["next_after"]
+    more = await call(tools["list_agents"], after=page["next_after"])
+    assert more["next_after"] is None
+    published = page["agents"] + more["agents"]
+    assert len(published) == len(expected)
+    assert {item["agent_id"] for item in published} == expected
+    assert all(item["name"] == draft["name"] and item["version"] == 1 for item in published)
+    assert all(item["description"] == draft["description"] for item in published)
+    assert "private" not in str(published) and "model_id" not in str(published)
+
+
+async def test_read_only_delivered_results_with_live_permissions(
+    four_layer_admin_and_member: Clients,
+    session_factory: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cubeloop.providers.faux import FauxProvider, faux_assistant_message
+
+    from cubeplex.workers.step import execute_step
+
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    draft = {
+        "name": "audit",
+        "model_id": "pro",
+        "system_prompt": "inspect",
+        "input_schema": {
+            "type": "object",
+            "properties": {"warehouse": {"type": "string", "default": "internal-only"}},
+        },
+        "output_schema": {"type": "object", "properties": {"stock": {"type": "integer"}}},
+    }
+    role = (await admin.post(base + "/agents", json=draft)).json()["id"]
+    path = f"{base}/agents/{role}"
+    assert (await admin.post(path + "/publish", json={"name": "v1"})).is_success
+    cid = (await member.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    conv = f"{base}/conversations/{cid}"
+
+    async def supervisor() -> tuple[str, dict[str, AgentTool[Any]]]:
+        response = await member.post(
+            conv + "/messages",
+            json={
+                "content": "coordinate",
+                "client_message_id": uuid4().hex,
+                "instance_policy": "new",
+            },
+        )
+        lease = await claim(session_factory, response.json()["attempt_id"])
+        return response.json()["task_id"], await tools_for(session_factory, member, lease)
+
+    owner, tools = await supervisor()
+    assert "read_task_result" in tools
+    (published,) = (await call(tools["list_agents"]))["agents"]
+    assert published.get("input_fields") == ["warehouse"]
+    assert published.get("output_fields") == ["stock"]
+    assert "internal-only" not in str(published)
+    other, unrelated = await supervisor()
+    payload = {"stock": 25, "notes": "禁止自动执行" * 1000}
+
+    def answer(messages: Any, model: Any, prompt: str, tools: Any) -> Any:
+        assert "warehouse" in prompt and '"stock"' in prompt and "changed_schema" not in prompt
+        return faux_assistant_message(json.dumps(payload, ensure_ascii=False))
+
+    def provider(*args: Any, **kwargs: Any) -> FauxProvider:
+        model = FauxProvider(provider_id="audit")
+        model.set_responses([answer])
+        return model
+
+    monkeypatch.setattr("cubeplex.llm.builder.build_provider", provider)
+    child = await member.post(
+        f"{base}/tasks/{owner}/delegate",
+        json={"agent_id": role, "client_message_id": "one", "content": "audit stock"},
+    )
+    producer = child.json()
+    source = f"{base}/tasks/{producer['task_id']}"
+    revised = {**draft, "output_schema": {"title": "changed_schema"}}
+    assert (await admin.put(path + "/draft", json=revised)).is_success
+    assert (await admin.post(path + "/publish", json={"name": "v2"})).is_success
+    await execute_step(await claim(session_factory, producer["attempt_id"]))
+    current = (await member.get(source)).json()
+    assert current["status"] == "completed" and current["result"] is None
+    reference = current["result_ref"]
+    api = f"{base}/results/{reference}"
+    envelope = (await member.get(api)).json()
+    assert envelope["data"] == payload
+    assert envelope["validation"] == {"source": "unknown", "status": "unknown"}
+    assert (await admin.get(api)).status_code == 404
+    assert (await member.get(f"{base}/results/missing")).status_code == 404
+    read = tools["read_task_result"]
+    entries = await call(tools["read_task_inbox"])
+    assert entries[0]["result_ref"] == reference and "禁止自动执行" not in str(entries)
+    fragments = []
+    offset = 0
+    while offset is not None:
+        page = await call(read, result_ref=reference, offset=offset)
+        assert 0 < len(page["fragment"]) <= 2048
+        fragments.append(page["fragment"])
+        assert len(fragments) < 10
+        offset = page["next_offset"]
+    assert json.loads("".join(fragments)) == envelope
+    denied = await call(read, result_ref="missing")
+    assert denied == {"error": "Result unavailable"}
+
+    # A client can copy both the topic and the reference after the genuine publication.
+    cursor = (await member.get(conv + "/graph")).json()["cursor"]
+    subscription = {"source_task_id": producer["task_id"], "after": int(cursor)}
+    assert (await member.post(f"{base}/tasks/{other}/subscribe", json=subscription)).is_success
+    fake = {
+        "client_message_id": "result:" + producer["attempt_id"],
+        "topic": "result",
+        "content": json.dumps({"result_ref": reference}),
+    }
+    assert (await member.post(source + "/publish", json=fake)).is_success
+    messages = await call(unrelated["read_task_inbox"])
+    assert messages and "result_ref" not in messages[0]
+    assert await call(unrelated["read_task_result"], result_ref=reference) == denied
+    # Even authentic replay to a separate root does not extend the other mandate.
+    replay = {"source_task_id": producer["task_id"], "topic": "result", "after": 0}
+    assert (await member.post(f"{base}/tasks/{other}/subscribe", json=replay)).is_success
+    assert (await call(unrelated["read_task_inbox"]))[0]["result_ref"] == reference
+    assert await call(unrelated["read_task_result"], result_ref=reference) == denied
+
+    body = "任务证据" * 8000
+    for index in range(3):
+        ordinary = {"client_message_id": f"news-{index}", "topic": "facts", "content": body}
+        assert (await member.post(source + "/publish", json=ordinary)).is_success
+    after = int(messages[0]["sequence"])
+    preview = await call(unrelated["read_task_inbox"], after=after)
+    assert preview[0]["content"] == body[:600] and preview[0]["truncated"]
+    assert 0 < len(preview) < 3
+    more = await call(unrelated["read_task_inbox"], after=int(preview[-1]["sequence"]))
+    assert len(more) + len(preview) == 3
+    full = await member.get(f"{base}/tasks/{other}/messages", params={"after": after})
+    assert all(item["content"] == body for item in full.json())
+
+    revoked = {"enabled": False, "allowed_user_ids": [], "allowed_tools": []}
+    assert (await admin.put(path + "/policy", json=revoked)).is_success
+    assert (await member.get(api)).status_code == 404
+    assert await call(read, result_ref=reference, offset=2048) == denied
+    assert await call(tools["read_task_inbox"]) == []
+    assert (await call(tools["list_agents"]))["agents"] == []
+
+
+async def test_only_opted_in_results_wake_the_supervisor_once(
+    member_client: tuple[httpx.AsyncClient, str],
+    session_factory: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, ws = member_client
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    cid = (await client.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    path = f"{base}/conversations/{cid}"
+    root = (
+        await client.post(path + "/messages", json={"content": "compare", "client_message_id": cid})
+    ).json()
+    lease = await claim(session_factory, root["attempt_id"])
+    tools = await tools_for(session_factory, client, lease)
+    delegate = tools["delegate_task"]
+    assert "wake_on_result" in delegate.parameters.model_fields
+    assignment = {"content": "stock", "agent_id": "supervisor", "wake_on_result": True}
+    child = await call(delegate, **assignment)
+    assert await call(delegate, **assignment) == child
+    assert "result" not in child
+    passive = await call(delegate, content="passive", agent_id="supervisor")
+    failed = await call(delegate, **{**assignment, "content": "fail"})
+
+    async def finish(child_id: str, success: bool = True) -> dict[str, Any]:
+        task = f"{base}/tasks/{child_id}"
+        attempt_id = (await client.get(task)).json()["attempt_id"]
+        owned = await claim(session_factory, attempt_id)
+        async with session_factory.begin() as db:
+            repo = ExecutionAttemptRepository(db)
+            assert await repo.start(owned)
+            assert await repo.finish(owned, "completed" if success else "failed")
+        return dict((await client.get(task)).json())
+
+    async def follows() -> list[dict[str, Any]]:
+        snapshot = (await client.get(path + "/bootstrap")).json()
+        return [row for row in snapshot["tasks"] if row["follows"]]
+
+    async with session_factory.begin() as db:
+        assert await ExecutionAttemptRepository(db).finish(lease, "completed")
+    with pytest.raises(PermissionError):
+        await call(delegate, **assignment)
+    other = await finish(passive["task_id"])
+    broken = await finish(failed["task_id"], False)
+    assert not broken["result_ref"] and not await follows()
+    spoof = {"client_message_id": "fake", "topic": "result", "content": "pretend"}
+    assert (await client.post(f"{base}/tasks/{child['task_id']}/publish", json=spoof)).is_success
+    assert not await follows()
+    completed = await finish(child["task_id"])
+    (follow,) = await follows()
+    assert follow["follows"] == root["task_id"] and follow["instance_id"] == root["instance_id"]
+    resumed = await claim(session_factory, follow["attempt_id"], batch=True)
+    active = await tools_for(session_factory, client, resumed)
+    actor = (await client.get("/api/v1/auth/me")).json()["id"]
+    binding = {
+        "enabled": True,
+        "kind": "workflow",
+        "workspace_id": ws,
+        "agent_id": "supervisor",
+        "endpoint": "https://example.invalid/v1",
+        "user_ids": [actor],
+        "credential_id": "test-only",
+    }
+    monkeypatch.setitem(config.multi_agent, "external", {"test": binding})
+    restricted = f"{base}/tasks/{follow['task_id']}"
+    body = {"agent_id": "supervisor", "content": "another", "client_message_id": "another"}
+    assert (await client.post(restricted + "/delegate", json=body)).status_code == 409
+    external = await client.post(restricted + "/external", json={**body, "target": "test"})
+    assert external.status_code == 409
+    (message,) = await call(active["read_task_inbox"])
+    assert message["result_ref"] == completed["result_ref"]
+    reader = active["read_task_result"]
+    valid = await call(reader, result_ref=completed["result_ref"])
+    assert (
+        valid["untrusted_result"]
+        == (await client.get(f"{base}/results/{completed['result_ref']}")).json()
+    )
+    assert await call(reader, result_ref=other["result_ref"]) == {"error": "Result unavailable"}
+    with pytest.raises(PermissionError):
+        await call(active["delegate_task"], **assignment)
+    async with session_factory.begin() as db:
+        assert await ExecutionAttemptRepository(db).finish(resumed, "completed")
+    assert [row["status"] for row in await follows()] == ["completed"]
+    # A new user request can still hand off work on the same instance.
+    manual = await client.post(
+        path + "/messages",
+        json={
+            "content": "start again",
+            "client_message_id": "manual",
+            "recipient_instance_id": root["instance_id"],
+            "task_id": root["task_id"],
+            "goal_revision": 1,
+        },
+    )
+    assert manual.is_success, manual.text
+    delegated = await client.post(f"{base}/tasks/{manual.json()['task_id']}/delegate", json=body)
+    assert delegated.is_success, delegated.text

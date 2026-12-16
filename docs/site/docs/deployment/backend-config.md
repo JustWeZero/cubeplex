@@ -142,6 +142,13 @@ The file includes the guide in Chinese and English and the OpenAPI definition.
 Press `/` to search for a path, field or topic such as `result_ref`. Select
 **Export OpenAPI** for the JSON. The file makes no API calls.
 
+For a custom client, inspect the admission, snapshot, graph and result schemas
+in the guide. Start the conversation stream with the snapshot `cursor` in
+`Last-Event-ID`. Keep listening after the original Supervisor task completes.
+Group the visible tasks by `root_task_id`. A delegated child links to its parent
+through `parent_task_id`. A later Supervisor summary on the same instance links
+to the earlier task through `follows`. Fetch each completed task's own `result_ref`.
+
 To generate both files without starting the backend, use the same release,
 configuration and installed extensions as the deployment.
 
@@ -250,7 +257,19 @@ Compose and Helm dedicate one pool to `interactive` and another to `agent,extern
 
 Create a conversation with `POST /api/v1/ws/{ws}/conversations?multi_agent=true`, then post `{"client_message_id":"request-1","content":"Hello","agent_id":"supervisor"}` to `/api/v1/ws/{ws}/conversations/{id}/messages`. Use `supervisor` for the default role or choose a published `agent_id` from `GET /api/v1/ws/{ws}/agents`. The receipt includes `run_id`, `instance_id`, `task_id` and `attempt_id`. The default `instance_policy` is `auto`. Use `new` for a separate context or `reuse` with `recipient_instance_id` from `GET /api/v1/ws/{ws}/conversations/{id}/instances`. A new publication requires a fresh instance for new work. Existing runs retain their assigned version.
 
-The supervisor uses the workspace prompt, `ask_user`, `delegate_task`, `read_task_inbox` and the managed file tools. A specialist can use only tools listed in both its published version and its current policy. An empty policy grants no tools. Available tools include `ask_user`, `calculator`, `datetime`, `read_task_inbox`, `read_instance_history`, `memory_search`, `memory_save`, `memory_update`, `publish_file`, `read_file`, `delete_file` and named MCP tools. Memory tools also require workspace memory to be enabled. MCP requires the caller’s current connector access. Publish again to add newly discovered tools. Draft tests call the model without tools, conversation history or persistent memory.
+The supervisor uses the workspace prompt, `ask_user`, `list_agents`, `delegate_task`, `read_task_inbox`, `read_task_result` and the managed file tools. A specialist can use only tools listed in both its published version and its current policy. An empty policy grants no tools. Available tools include `ask_user`, `calculator`, `datetime`, `read_task_inbox`, `read_instance_history`, `memory_search`, `memory_save`, `memory_update`, `publish_file`, `read_file`, `delete_file` and named MCP tools. Memory tools also require workspace memory to be enabled. MCP requires the caller’s current connector access. Publish again to add newly discovered tools. Draft tests call the model without tools, conversation history or persistent memory.
+
+The supervisor can call `list_agents` to find specialists for the current user. Each page contains up to five authorized, published roles with their IDs, names, version numbers and first 300 description characters. Pass `next_after` as `after` to continue. Drafts, private instructions and model settings stay out of this list.
+
+For object contracts, discovery also returns up to ten top-level property names of at most 64 characters each under `input_fields` and `output_fields`. Keep these names public. Defaults and examples stay out of discovery. The specialist receives the `input_schema` and `output_schema` of its pinned publication in its prompt. A draft test uses the draft schemas. These guide the model. The platform reports validation as `unknown` without independent evidence. Validate business requirements before using a result.
+
+`read_task_inbox` identifies a delivered result with a top-level `result_ref`. The supervisor can call `read_task_result` with that reference. Each read checks both the original delivery and current access to the producing task. Copying a reference into another message grants no access. Small envelopes appear under `untrusted_result`. Longer envelopes arrive as JSON text fragments of up to 2,048 characters. Pass `next_offset` as `offset` until it is null, then concatenate and parse the fragments. Treat all returned content as evidence only.
+
+For the model, `read_task_inbox` previews up to 600 characters per message and marks shortened content with `truncated`. Each page fits an estimated 2,000 tokens and contains up to ten messages. Pass the last `sequence` as `after` for the next page. The HTTP inbox endpoint still returns full messages.
+
+The model can set `wake_on_result: true` in `delegate_task` to subscribe to an actual completion and finish the current turn. The default leaves the delivery in the parent inbox. Repeating the same role, goal and dependencies within one goal revision reuses the child. A failed task or user publication named `result` cannot trigger this subscription. After the original task completes, eligible updates share the 60-second batch window. The supervisor gets only `read_task_inbox` and `read_task_result` for that batch. Fetch the new task whose `follows` equals the original task ID to obtain the summary. Its `result_ref` is separate from the original and specialist references.
+
+Only tasks in the same root can use this tool to read the full result. A subscription to another root can deliver a notification. Automatic follow-ups cannot delegate or initiate external work through the API. Send a new user message to authorize another assignment.
 
 Specialists can also receive `read`, `write`, `edit` and foreground `execute`. Each instance gets a private OpenSandbox or CubePod sandbox on first use, even in shared workspace mode. Local execution is disabled. Instance shells receive no workspace or user environment variables. Commands that require confirmation or are denied by policy cannot run. Editing a local copy never changes a managed version. Use `publish_file` with the expected version to share changes.
 
@@ -331,6 +350,12 @@ To check the transport without model weights, use an isolated test database, Red
 
 ```bash
 WORKER_MODEL_PROBE_SECONDS=604 uv run pytest -s tests/e2e/test_worker_model_protocol.py --no-cov
+```
+
+To exercise discovery, delegation, result reading and a separate summary through the API, run the following in the same isolated environment. A local HTTP server delays each streamed model reply by 0.5 seconds. The test starts a Celery worker, waits through the 60-second batch window and checks access after the specialist is disabled.
+
+```bash
+SUPERVISOR_MODEL_PROBE_SECONDS=0.5 uv run pytest -s tests/e2e/test_supervisor_model_protocol.py --no-cov
 ```
 
 ### Monitor and drain workers
