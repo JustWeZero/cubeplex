@@ -1,0 +1,123 @@
+import json
+from collections.abc import AsyncIterator
+from typing import Any
+
+import httpx
+import pytest
+
+from cubeplex.services.agent_adapters import dify
+from cubeplex.services.agent_adapters.wire import Rejected, Run
+
+
+def stream(*events: dict[str, Any]) -> httpx.AsyncClient:
+    def respond(request: httpx.Request) -> httpx.Response:
+        data = "event: ping\r\n\r\n"
+        for event in events:
+            item = {"task_id": "task", "conversation_id": "session", **event}
+            data += f"data: {json.dumps(item)}\r\n\r\n"
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=data)
+
+    return httpx.AsyncClient(base_url="https://service/v1", transport=httpx.MockTransport(respond))
+
+
+async def test_agent_closing_message_replaces_streamed_fragments() -> None:
+    async with stream(
+        {"event": "agent_message", "answer": "hel"},
+        {"event": "agent_message", "answer": "lo"},
+        {"event": "message", "answer": "hello"},
+        {"event": "message_end"},
+    ) as client:
+        run = Run("query", "op")
+        assert await dify.execute(client, "agent", run) == "hello"
+        assert run.session == "session"
+
+
+async def test_chatflow_does_not_publish_a_failed_workflow_after_message_end() -> None:
+    async with stream(
+        {"event": "workflow_started"},
+        {"event": "message", "answer": "partial"},
+        {"event": "message_end"},
+        {"event": "workflow_finished", "data": {"status": "failed"}},
+    ) as client:
+        run = Run("query", "op")
+        with pytest.raises(Rejected):
+            await dify.execute(client, "chatflow", run)
+        assert run.session is None
+
+
+async def test_disconnected_chatflow_retains_started_task_but_no_partial_result() -> None:
+    accepted: list[str] = []
+
+    async def started(remote_id: str) -> None:
+        accepted.append(remote_id)
+
+    class Incomplete(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b'data: {"event":"workflow_started","task_id":"started"}\n\n'
+            assert accepted == ["started"]
+            yield b'data: {"event":"message","answer":"partial"}\n\n'
+            yield b'data: {"event":"message_end","conversation_id":"session"}\n\n'
+            raise httpx.ReadError("disconnected")
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=Incomplete()
+        )
+
+    async with httpx.AsyncClient(
+        base_url="https://service/v1", transport=httpx.MockTransport(respond)
+    ) as client:
+        run = Run("query", "op", on_started=started)
+        with pytest.raises(httpx.ReadError):
+            await dify.execute(client, "chatflow", run)
+        assert run.remote_id == "started"
+        assert run.session is None
+
+
+@pytest.mark.parametrize("finish", ["before", "after", "direct"])
+async def test_chatflow_completion_requires_the_terminals_of_its_own_path(finish: str) -> None:
+    events: list[dict[str, Any]] = [{"event": "message", "answer": "ok"}, {"event": "message_end"}]
+    if finish != "direct":
+        events.insert(0, {"event": "workflow_started"})
+        events.insert(
+            2 if finish == "before" else 3,
+            {"event": "workflow_finished", "data": {"status": "succeeded"}},
+        )
+    async with stream(*events) as client:
+        run = Run("query", "op")
+        assert await dify.execute(client, "chatflow", run) == "ok"
+        assert run.session == "session"
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        [{"event": "message_end"}],
+        [{"event": "agent_message", "answer": "hello"}, {"event": "message_end", "task_id": "x"}],
+        [{"event": "agent_message", "answer": ""}, {"event": "message_end"}],
+    ],
+)
+async def test_empty_or_mixed_agent_stream_never_yields_a_result(
+    invalid: list[dict[str, Any]],
+) -> None:
+    async with stream(*invalid) as client:
+        run = Run("query", "op")
+        with pytest.raises(ValueError):
+            await dify.execute(client, "agent", run)
+        assert run.session is None
+
+
+async def test_agent_message_replacement_does_not_publish_prior_content() -> None:
+    async with stream(
+        {"event": "agent_message", "answer": "unreleased"},
+        {"event": "message_replace", "answer": "released"},
+        {"event": "message_end"},
+    ) as client:
+        assert await dify.execute(client, "agent", Run("query", "op")) == "released"
+
+
+@pytest.mark.parametrize("kind", ["agent", "chatflow", "workflow"])
+async def test_explicit_error_is_a_terminal_rejection_even_without_a_task_id(kind: str) -> None:
+    async with stream({"event": "error", "task_id": None}) as client:
+        with pytest.raises(Rejected):
+            await dify.execute(client, kind, Run("query", "op"))
