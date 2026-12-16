@@ -216,6 +216,12 @@ JSON-RPC 适配器仅接受文本。使用 `HTTP+JSON` 时，若 `allow_attachme
 
 如需允许已认证的入站请求，请设置 `public_base_url`，使用同一工作空间 API 下的 `/tasks/{parent_id}/a2a/{agent_id}`。父任务所有者可通过 `GET /.well-known/agent-card.json` 读取能力卡，通过 `POST /message:send` 发送一个 `ROLE_USER` 文本片段，通过 `GET /tasks/{id}` 轮询，通过 `POST /tasks/{id}:cancel` 取消。此接口不接受文件或推送通知。开放生产流量前，请在目标部署上验证这些行为。
 
+### 验证本地 A2A 测试服务
+
+如果专用 A2A 1.0 JSON-RPC 测试服务监听 `http://127.0.0.1:9999/`，在绑定中设置 `kind: a2a`、`allow_loopback_http: true`、`allow_anonymous: true` 和 `timeout_seconds: 60`，省略 `credential_id`。Worker 和服务必须位于同一网络命名空间。
+
+运行这项可选测试前，请确认服务在本地处理 `/echo`、`/stream`、`/long`、`/error` 和 `/delay`。启动后端测试依赖，并在 `multi_agent.broker_url` 中配置独立的 Redis 消息代理。在 `backend/` 下设置 `CUBEPLEX_TEST_A2A_LOOPBACK=1` 并执行 `uv run pytest tests/e2e/test_a2a_loopback.py --no-cov`。测试会启动独立 Worker，验证权限、重复投递、附件拒绝、流式传输、结果读取、错误、取消和 21 秒延迟。
+
 ### 在离线网络中接入 Hermes
 
 将 [Hermes API Server](https://hermesagent.com/docs/user-guide/features/api-server) 作为独立进程运行。仅安装 Desktop 不能保证 Runs API 已启动。离线使用时，将 Hermes 的主模型和辅助模型都指向本地服务，禁用联网工具和云端回退，并限制出站公网访问。即使网关只监听回环地址，其配置仍可能允许访问云端模型。

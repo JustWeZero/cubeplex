@@ -274,6 +274,12 @@ Check `GET /tasks/{child_id}/external` separately from the local task. `remote_i
 
 For authenticated inbound access, set `public_base_url` and use `/tasks/{parent_id}/a2a/{agent_id}` under the same workspace API. The parent owner can read `GET /.well-known/agent-card.json`, send one `ROLE_USER` text part with `POST /message:send`, poll `GET /tasks/{id}` and cancel with `POST /tasks/{id}:cancel`. This subset does not accept files or push notifications. Validate these behaviors on your target deployment before enabling production traffic.
 
+### Check a local A2A test server
+
+For a dedicated A2A 1.0 JSON-RPC test server at `http://127.0.0.1:9999/`, set `kind: a2a`, `allow_loopback_http: true`, `allow_anonymous: true` and `timeout_seconds: 60` on the binding. Omit `credential_id`. The worker and the service must share the same network namespace.
+
+To run the opt-in test, use a server that handles `/echo`, `/stream`, `/long`, `/error` and `/delay` locally. Start the backend test services and configure a separate Redis broker in `multi_agent.broker_url`. From `backend/`, set `CUBEPLEX_TEST_A2A_LOOPBACK=1` and run `uv run pytest tests/e2e/test_a2a_loopback.py --no-cov`. The test starts its own worker and checks authorization, duplicate delivery, file refusal, streaming, result retrieval, errors, cancellation and a 21-second wait.
+
 ### Use Hermes on an isolated network
 
 Run the [Hermes API Server](https://hermesagent.com/docs/user-guide/features/api-server) as a separate process. The Desktop app alone does not guarantee that the Runs API is listening. For offline use, point Hermes and its auxiliary models at local providers, disable network tools and cloud fallbacks, and block outbound internet access. A loopback gateway can still use a cloud model if its profile allows it.
