@@ -57,6 +57,7 @@ import {
   getHistoryWindow,
   listBackgroundTaskEvents,
   listBackgroundTasks,
+  startMessageRun,
   stopAllConversationWork,
   stopBackgroundTask as requestBackgroundTaskStop,
   steerRun,
@@ -3369,6 +3370,25 @@ export const useMessageStore = create<MessageStore>((set, get) => ({
   ) {
     if (get().cancellingConversationIds[conversationId]) {
       throw new ApiError('Previous turn is still finishing.', 409, 'active_run_conflict', null)
+    }
+    const workerConversation =
+      get().executions[conversationId] ||
+      useConversationStore.getState().conversations.find((c) => c.id === conversationId)
+        ?.multi_agent
+    if (workerConversation) {
+      const epoch = accessEpoch.get(conversationId)
+      const user = useAuthStore.getState().user?.id
+      await startMessageRun(client, conversationId, content, attachmentIds, {
+        ...options,
+        client_message_id: globalThis.crypto.randomUUID(),
+      })
+      if (epoch === accessEpoch.get(conversationId) && user === useAuthStore.getState().user?.id) {
+        await get().loadMessages(client, conversationId, {
+          force: true,
+          preserveOtherConversationStream: true,
+        })
+      }
+      return
     }
     const isFirstTurn = (get().messages[conversationId] ?? []).length === 0
     if (isFirstTurn && content.trim()) {

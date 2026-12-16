@@ -1,3 +1,4 @@
+import type { SendMessageRequest } from './stream'
 import { executionQuery, type ExecutionFilter } from './conversationReplay'
 import type { AgentEvent, Message, PendingHitl, TodoItem } from '../types'
 import type {
@@ -170,8 +171,13 @@ export async function startMessageRun(
   conversationId: string,
   content: string,
   attachmentIds?: string[],
+  options?: Omit<SendMessageRequest, 'content' | 'attachments'>,
 ): Promise<StartRunResponse> {
-  const body: { content: string; attachments?: string[] } = { content }
+  const body: SendMessageRequest = {
+    content,
+    client_message_id: options?.client_message_id ?? globalThis.crypto.randomUUID(),
+    ...options,
+  }
   if (attachmentIds && attachmentIds.length) body.attachments = attachmentIds
   const res = await client.post(`/api/v1/conversations/${conversationId}/messages`, body)
   if (!res.ok) throw await toApiError(res)

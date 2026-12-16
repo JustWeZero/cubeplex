@@ -155,3 +155,18 @@ it('opens a new snapshot when switching from one task to all tasks at the same c
   expect(approvals).toEqual([])
   expect(useMessageStore.getState().executions.c?.pending_approvals[0].approval_id).toBe('a')
 })
+
+it('hands worker sends to the conversation stream without starting a legacy run tail', async () => {
+  fetch.mockResolvedValueOnce(snapshot('1'))
+  await useMessageStore.getState().loadMessages(client, 'c')
+  fetch.mockResolvedValueOnce(Response.json({ ...run, status: 'queued' }))
+  fetch.mockResolvedValueOnce(snapshot('2'))
+  await useMessageStore.getState().send(client, 'c', 'next')
+  expect(fetch.mock.calls.map(([url]) => String(url).split('/').pop())).toEqual([
+    'bootstrap',
+    'messages',
+    'bootstrap',
+  ])
+  expect(useMessageStore.getState().isStreaming).toBe(false)
+  expect(useMessageStore.getState().executions.c?.cursor).toBe('2')
+})

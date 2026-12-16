@@ -18,6 +18,17 @@ When you open a workspace, you land on the home page with an empty input bar. Ty
 
 You can also click **New Chat** in the sidebar to start fresh at any time.
 
+### Start a multi-agent conversation
+
+If your administrator has enabled multi-agent conversations for this workspace, open
+`/w/<workspace-id>?multi_agent=true`. Check for **Multi-agent conversation** above
+the input, then send your message. The queue count shows how many runs are waiting
+for a worker. You can refresh or reopen the conversation while you wait. After a
+disconnect, the page resumes from the last applied event. If access is revoked,
+the page clears the affected conversation and reloads what you can still see.
+
+**New Chat** opens a regular conversation. Existing conversations keep their mode.
+
 ## The conversation interface
 
 The layout has three main areas:

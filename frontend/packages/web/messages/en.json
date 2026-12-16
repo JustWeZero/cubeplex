@@ -644,6 +644,8 @@
     "allDone": "{count} tasks completed"
   },
   "home": {
+    "multiAgent": "Multi-agent conversation · A worker will pick up your message.",
+    "multiAgentUnavailable": "Could not start a multi-agent conversation. Check that it is enabled for this workspace.",
     "subtitle": "Agents do the work. Teams stay in control.",
     "promptCards": {
       "document": {
@@ -2001,7 +2003,7 @@
     "notFoundTitle": "Conversation not found",
     "notFoundBody": "It may have been deleted, or it belongs to a different workspace.",
     "notFoundBack": "Back to workspace",
-    "executionSummary": "{active, plural, one {# active run} other {# active runs}} · {waiting, plural, one {# pending approval} other {# pending approvals}}",
+    "executionSummary": "{queued} queued · {active, plural, one {# active run} other {# active runs}} · {waiting, plural, one {# pending approval} other {# pending approvals}}",
     "noAccessTitle": "No access",
     "noAccessBody": "You are not a member of this workspace.",
     "noAccessBack": "Choose a workspace"

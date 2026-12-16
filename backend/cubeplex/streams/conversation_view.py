@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 from sqlmodel.sql.expression import SelectOfScalar
@@ -89,6 +89,30 @@ class ConversationView:
                 limit=history_limit,
                 visible_run_ids=[row.run_id for row in attempts],
             )
+            # The worker may not have checkpointed the accepted turn yet. Check the
+            # full thread so pagination never brings an older turn back into the tail.
+            uncommitted = [row for row in attempts if row.status in {"queued", "running"}]
+            if uncommitted:
+                recorded = set(
+                    await session.scalars(
+                        text(
+                            "SELECT DISTINCT run_id FROM cubepi_messages "
+                            "WHERE thread_id = :tid AND run_id = ANY(CAST(:runs AS text[]))"
+                        ),
+                        {"tid": self.conversation_id, "runs": [row.run_id for row in uncommitted]},
+                    )
+                )
+                for row in uncommitted:
+                    if row.run_id not in recorded and isinstance(row.intent.get("content"), str):
+                        history.messages.append(
+                            {
+                                "id": f"pending-{row.run_id}",
+                                "run_id": row.run_id,
+                                "role": "user",
+                                "timestamp": row.created_at.timestamp(),
+                                "content": [{"type": "text", "text": row.intent["content"]}],
+                            }
+                        )
             roots = [
                 {
                     "session_id": row.session_id,

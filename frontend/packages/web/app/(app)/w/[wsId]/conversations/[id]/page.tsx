@@ -6,6 +6,7 @@ import {
   createApiClient,
   type Conversation,
   useArtifactStore,
+  useAuthStore,
   useConversationStore,
   useMessageStore,
   usePanelStore,
@@ -28,6 +29,7 @@ import { ErrorState } from '@/components/shared/ErrorState'
 export default function ChatPage({ params }: { params: Promise<{ wsId: string; id: string }> }) {
   const t = useTranslations('conversationPage')
   const { wsId, id: conversationId } = use(params)
+  const userId = useAuthStore((s) => s.user?.id)
   const setActive = useConversationStore((s) => s.setActive)
   const setViewingConversation = useConversationStore((s) => s.setViewingConversation)
   const setActiveTopic = useConversationStore((s) => s.setActiveTopic)
@@ -46,6 +48,7 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
   // body, which would be a synchronous setState-in-effect.
   const [syncedConvId, setSyncedConvId] = useState<string | null>(null)
   const execution = useMessageStore((s) => s.executions[conversationId])
+  const queued = execution?.active_runs.filter((run) => run.status === 'queued').length ?? 0
   const modelSyncPending = syncedConvId !== conversationId
 
   const client = useMemo(() => {
@@ -80,18 +83,20 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
     // Previously the bootstrap (the largest payload by far) didn't start
     // until <MessageList> mounted in its own useEffect.
     const stream = new AbortController()
-    void useMessageStore
-      .getState()
-      .watchConversation(client, conversationId, stream.signal, {
-        task_id: taskId,
-        instance_id: instanceId,
-      })
-      .then((result) => {
-        if (!cancelled && result === 'forbidden') {
-          setStatus('forbidden')
-          cancelled = true
-        }
-      })
+    // A reload can mount the page before /auth/me has hydrated the session.
+    if (userId)
+      void useMessageStore
+        .getState()
+        .watchConversation(client, conversationId, stream.signal, {
+          task_id: taskId,
+          instance_id: instanceId,
+        })
+        .then((result) => {
+          if (!cancelled && result === 'forbidden') {
+            setStatus('forbidden')
+            cancelled = true
+          }
+        })
     loadArtifacts(client, conversationId)
     ;(async () => {
       const res = await client.get(`/api/v1/conversations/${conversationId}`)
@@ -151,6 +156,7 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
     loadArtifacts,
     taskId,
     instanceId,
+    userId,
   ])
 
   // Arriving from the artifacts library with `?artifact=<id>` auto-opens that
@@ -208,7 +214,8 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
             <div className="max-h-32 overflow-auto py-1 text-sm text-muted-foreground">
               <p role="status">
                 {t('executionSummary', {
-                  active: execution.active_runs.length,
+                  queued,
+                  active: execution.active_runs.length - queued,
                   waiting: execution.pending_approvals.length,
                 })}
               </p>

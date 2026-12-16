@@ -644,6 +644,8 @@
     "allDone": "{count} 个任务已完成"
   },
   "home": {
+    "multiAgent": "多智能体对话 · 消息将排队等待 Worker 处理。",
+    "multiAgentUnavailable": "无法创建多智能体对话。请确认此工作区已启用多智能体模式。",
     "subtitle": "工作交给 Agent，团队始终掌控。",
     "promptCards": {
       "document": {
@@ -2001,7 +2003,7 @@
     "notFoundTitle": "找不到该对话",
     "notFoundBody": "它可能已被删除，或归属于其他工作区。",
     "notFoundBack": "返回工作区",
-    "executionSummary": "运行中 {active} 项 · 待审批 {waiting} 项",
+    "executionSummary": "排队中 {queued} 项 · 运行中 {active} 项 · 待审批 {waiting} 项",
     "noAccessTitle": "无权限",
     "noAccessBody": "你不是这个工作区的成员。",
     "noAccessBack": "选择工作区"

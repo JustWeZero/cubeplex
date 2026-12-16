@@ -145,6 +145,9 @@ async def test_bootstrap_and_history_expose_only_actor_runs(
     )
     assert response.status_code == 200, response.text
     run_id = response.json()["run_id"]
+    queued = (await client.get(f"{path}/bootstrap")).json()
+    assert [m["content"][0]["text"] for m in queued["messages"]] == ["hello"]
+    assert queued["messages"][0]["run_id"] == run_id
     async with shared_checkpointer() as cp:
         await cp.append(
             cid,

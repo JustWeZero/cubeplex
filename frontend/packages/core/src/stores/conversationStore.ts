@@ -44,7 +44,11 @@ export interface ConversationStore {
   pinPending: Record<string, true>
   conversationParticipants: Record<string, ConversationParticipant[]>
   fetchList(client: ApiClient): Promise<void>
-  create(client: ApiClient, title?: string, opts?: { draft?: boolean }): Promise<Conversation>
+  create(
+    client: ApiClient,
+    title?: string,
+    opts?: { draft?: boolean; multiAgent?: boolean },
+  ): Promise<Conversation>
   fork(client: ApiClient, sourceId: string, afterRunId: string): Promise<Conversation>
   remove(client: ApiClient, id: string): Promise<DeleteConversationResult>
   rename(client: ApiClient, id: string, title: string): Promise<void>
@@ -81,7 +85,11 @@ export const useConversationStore = create<ConversationStore>((set, get) => ({
     }
   },
 
-  async create(client: ApiClient, title?: string, opts?: { draft?: boolean }) {
+  async create(
+    client: ApiClient,
+    title?: string,
+    opts?: { draft?: boolean; multiAgent?: boolean },
+  ) {
     set({ isLoading: true, error: null })
     try {
       const convo = await createConversation(client, title, opts)
