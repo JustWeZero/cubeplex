@@ -202,13 +202,25 @@ objectstore:
 
 Compose 和 Helm 分别用独立的池消费 `interactive` 和 `agent,external,background,maintenance`。还需单独预留模型并发额度。通过 `/health/ready` 检查 API。运行 `docker compose --profile workers ps` 或 `kubectl get pods`，查看 `dispatcher` 的派发进度与 broker 连通性，以及 `interactive` 和 `worker` 的 Celery 响应。Worker 就绪后仍须取得数据库租约才能执行。
 
-通过 `POST /api/v1/ws/{ws}/conversations?multi_agent=true` 创建会话，再向 `/api/v1/ws/{ws}/conversations/{id}/messages` 提交 `{"client_message_id":"request-1","content":"Hello","agent_id":"supervisor"}`。默认主智能体为 `supervisor`，也可从 `GET /api/v1/ws/{ws}/agents` 选择已发布的 `agent_id`。回执包含 `run_id` 和 `instance_id`。`instance_policy` 默认为 `auto`。使用 `new` 创建独立上下文，或用 `reuse` 配合从 `GET /api/v1/ws/{ws}/conversations/{id}/instances` 取得的 `recipient_instance_id` 复用实例。发布新版后，新工作使用新实例，已受理的运行保留原版本。
+通过 `POST /api/v1/ws/{ws}/conversations?multi_agent=true` 创建会话，再向 `/api/v1/ws/{ws}/conversations/{id}/messages` 提交 `{"client_message_id":"request-1","content":"Hello","agent_id":"supervisor"}`。默认主智能体为 `supervisor`，也可从 `GET /api/v1/ws/{ws}/agents` 选择已发布的 `agent_id`。回执包含 `run_id`、`instance_id`、`task_id` 和 `attempt_id`。`instance_policy` 默认为 `auto`。使用 `new` 创建独立上下文，或用 `reuse` 配合从 `GET /api/v1/ws/{ws}/conversations/{id}/instances` 取得的 `recipient_instance_id` 复用实例。发布新版后，新工作使用新实例，已受理的运行保留原版本。
 
-主智能体使用工作空间提示词和 `ask_user`。专业角色仅可使用发布清单与当前策略共同允许的 `ask_user`、`calculator`、`datetime` 和指定的 MCP 工具。工具授权列表为空时不授予任何工具。调用 MCP 还要求调用者当前有权使用对应连接器。新发现的工具需重新发布后才能加入。草稿测试只调用模型，不使用工具、会话历史或持久记忆。
+主智能体使用工作空间提示词、`ask_user`、`delegate_task` 和 `read_task_inbox`。专业角色仅可使用发布清单与当前策略共同允许的 `ask_user`、`calculator`、`datetime` 和指定的 MCP 工具。工具授权列表为空时不授予任何工具。调用 MCP 还要求调用者当前有权使用对应连接器。新发现的工具需重新发布后才能加入。草稿测试只调用模型，不使用工具、会话历史或持久记忆。
 
 重试须使用相同的 ID、内容和路由字段。重试时更换目标会返回 409。现有单智能体会话行为不变。
 
-发生故障时，API 不会代跑排队任务。`multi_agent.max_queued_per_workspace` 默认为 32 条交互请求。队列满后，新请求返回 429，查询和取消仍可用。派发器恢复后会核对 15 分钟的截止时间。回退时清空工作空间列表并重启 API，排空或取消剩余任务后再停止派发器和 Worker。保留历史和待派发记录。
+发生故障时，API 不会代跑排队任务。`multi_agent.max_queued_per_workspace` 默认为 32 条排队或等待启动的交互及智能体请求。队列满后，新请求返回 429，查询和取消仍可用。派发器恢复后会核对 15 分钟的截止时间。回退时清空工作空间列表并重启 API，排空或取消剩余任务后再停止派发器和 Worker。保留历史和待派发记录。
+
+### 任务控制和消息
+
+API 和 Worker 使用相同的工作空间启用列表。通过 `GET /api/v1/ws/{ws}/tasks/{task_id}` 查询当前尝试、目标修订、状态和可用成果。下表路径追加到此 URL，POST 使用 JSON 请求体。
+
+| 方法和路径 | 字段和行为 |
+| --- | --- |
+| POST `/delegate` | 提供 `client_message_id`、`content` 和 `agent_id`。子任务使用独立实例，最多委派三级。可选的 `start_after` 和 `submit_after` 数组填写同一任务树中已有的任务 ID，分别限制启动和提交成果。 |
+| POST `/cancel` 或 `/retry` | 提供 `attempt_id` 和 `goal_revision`。取消覆盖子树，单独停止生成会保留已委派的任务。失败任务可使用原角色版本重试，最多三次。 |
+| POST `/subscribe` | 提供 `source_task_id`，可选填 `topic` 和 `after`。默认游标为零。使用 `result` 主题订阅已完成的成果。 |
+| POST `/publish`、`/request` 或 `/reply` | 提供 `client_message_id` 和 `content`，可用 `expires_at` 指定带时区的过期时间。发布另填 `topic`，定向请求另填 `recipient_task_id`，唯一回复另填 `request_id`。定向消息无需订阅。 |
+| GET `/messages?after=0` | 每次最多读取 100 条有权查看的收件箱消息。将最后一条的 `sequence` 作为 `after` 继续读取。多个订阅命中同一消息只入箱一次，普通消息不会重启失败任务。 |
 
 ## Sandbox
 
