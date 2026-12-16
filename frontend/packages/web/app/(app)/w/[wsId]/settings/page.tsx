@@ -1,4 +1,5 @@
 import { use } from 'react'
+import { AgentsPanel } from '@/components/workspace-settings/AgentsPanel'
 import { ImPanel } from '@/components/workspace-settings/ImPanel'
 import { MemoryPanel } from '@/components/workspace-settings/MemoryPanel'
 import { MembersPanel } from '@/components/workspace-settings/MembersPanel'
@@ -25,6 +26,7 @@ export default function WorkspaceSettingsPage({
       <SettingsTabs wsId={wsId} active={tab} />
       <div className="flex flex-1 flex-col overflow-hidden">
         {tab === 'workspace' && <PersonaEditor wsId={wsId} />}
+        {tab === 'agents' && <AgentsPanel key={wsId} wsId={wsId} />}
         {tab === 'im' && <ImPanel wsId={wsId} />}
         {tab === 'memory' && <MemoryPanel key={wsId} wsId={wsId} />}
         {tab === 'sandboxEnv' && <SandboxEnvPanel wsId={wsId} />}

@@ -32,6 +32,16 @@ Choose **Submit** to queue your reply for the same run or **Cancel** to stop it.
 
 **New Chat** opens a regular conversation. Existing conversations keep their mode.
 
+### Choose a specialist and instance
+
+Use the selector above the message box in a multi-agent conversation. Keep **Supervisor** for general requests or choose a published specialist you can use. The specialist uses its published model.
+
+- **Automatic** prefers a compatible instance in this conversation.
+- **New instance** starts a separate context, even for the same specialist.
+- **Reuse** sends the message directly to the instance shown by its ID.
+
+Reopening the conversation restores the latest specialist binding in the current view. If that instance is no longer available, refresh the list and choose a permitted target. A disabled role, revoked access or an incompatible version can prevent reuse.
+
 ## The conversation interface
 
 The layout has three main areas:

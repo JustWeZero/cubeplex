@@ -284,7 +284,11 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
           )}
         <ConversationTaskProgress conversationId={conversationId} />
         <div className="py-3">
-          <InputBar conversationId={conversationId} modelSyncPending={modelSyncPending} />
+          <InputBar
+            multiAgent={!!execution}
+            conversationId={conversationId}
+            modelSyncPending={modelSyncPending}
+          />
         </div>
       </div>
     </AppShell>

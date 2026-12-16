@@ -12,7 +12,15 @@ import { streamRun } from './runStreams'
  * and is sticky across messages on the composer side, so it is sent on every
  * request rather than only when it changes.
  */
+export type AgentTarget = { agent_id: string } & (
+  | { instance_policy: 'new' | 'auto'; recipient_instance_id?: never }
+  | { instance_policy: 'reuse'; recipient_instance_id: string }
+)
+
 export interface SendMessageRequest {
+  agent_id?: string
+  instance_policy?: AgentTarget['instance_policy']
+  recipient_instance_id?: string
   client_message_id: string
   content: string
   attachments?: string[]

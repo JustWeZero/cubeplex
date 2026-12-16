@@ -170,3 +170,21 @@ it('hands worker sends to the conversation stream without starting a legacy run 
   expect(useMessageStore.getState().isStreaming).toBe(false)
   expect(useMessageStore.getState().executions.c?.cursor).toBe('2')
 })
+
+it('routes a follow-up to the chosen specialist without overriding its model', async () => {
+  fetch.mockResolvedValueOnce(snapshot('1'))
+  await useMessageStore.getState().loadMessages(client, 'c')
+  fetch.mockResolvedValueOnce(Response.json({ ...run, status: 'queued' }))
+  fetch.mockResolvedValueOnce(snapshot('2'))
+  await useMessageStore.getState().send(client, 'c', 'next', [], [], {
+    model_key: 'composer',
+    target: { agent_id: 'analyst', instance_policy: 'reuse', recipient_instance_id: 'i2' },
+  })
+  expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual({
+    content: 'next',
+    client_message_id: expect.any(String),
+    agent_id: 'analyst',
+    instance_policy: 'reuse',
+    recipient_instance_id: 'i2',
+  })
+})

@@ -53,6 +53,7 @@ vi.mock('@cubeplex/core', () => ({
     setWorkspaceId: storeMocks.setWorkspaceId,
   }),
   compactConversation: storeMocks.compactConversation,
+  useAuthStore: () => 'user',
   useMessageStore: (
     selector: (state: {
       send: typeof storeMocks.send

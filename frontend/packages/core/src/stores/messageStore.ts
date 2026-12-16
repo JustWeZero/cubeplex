@@ -40,7 +40,7 @@ import {
   toolTimingFromDetails,
 } from '../types'
 
-import type { ApiClient } from '../api'
+import type { AgentTarget, ApiClient } from '../api'
 import {
   ApiError,
   ConversationReplay,
@@ -356,7 +356,11 @@ export interface MessageStore {
     content: string,
     attachmentIds?: string[],
     attachments?: import('../types').MessageAttachment[],
-    options?: { model_key?: string | null; reasoning?: ReasoningControl | null },
+    options?: {
+      target?: AgentTarget
+      model_key?: string | null
+      reasoning?: ReasoningControl | null
+    },
   ): Promise<void>
   /**
    * Append a ``model_failover`` event to the conversation's banner list.
@@ -3366,7 +3370,11 @@ export const useMessageStore = create<MessageStore>((set, get) => ({
     content: string,
     attachmentIds?: string[],
     attachments?: import('../types').MessageAttachment[],
-    options?: { model_key?: string | null; reasoning?: ReasoningControl | null },
+    options?: {
+      target?: AgentTarget
+      model_key?: string | null
+      reasoning?: ReasoningControl | null
+    },
   ) {
     if (get().cancellingConversationIds[conversationId]) {
       throw new ApiError('Previous turn is still finishing.', 409, 'active_run_conflict', null)
@@ -3375,11 +3383,13 @@ export const useMessageStore = create<MessageStore>((set, get) => ({
       get().executions[conversationId] ||
       useConversationStore.getState().conversations.find((c) => c.id === conversationId)
         ?.multi_agent
+    if (options?.target && !workerConversation)
+      throw new ApiError('Invalid conversation', 409, 'invalid_target', null)
     if (workerConversation) {
       const epoch = accessEpoch.get(conversationId)
       const user = useAuthStore.getState().user?.id
       await startMessageRun(client, conversationId, content, attachmentIds, {
-        ...options,
+        ...(options?.target ?? options),
         client_message_id: globalThis.crypto.randomUUID(),
       })
       if (epoch === accessEpoch.get(conversationId) && user === useAuthStore.getState().user?.id) {

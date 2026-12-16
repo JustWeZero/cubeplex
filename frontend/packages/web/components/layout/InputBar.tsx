@@ -12,9 +12,12 @@ import {
   createApiClient,
   compactConversation,
   ApiError,
+  type AgentTarget,
   type Message,
   type SkillSummary,
 } from '@cubeplex/core'
+import { AgentPicker } from '@/components/chat/AgentPicker'
+import { useAgentTarget } from '@/hooks/useAgentTarget'
 import { X } from 'lucide-react'
 import { ComposerSendButton, ComposerShell, ComposerStopButton } from '@cubeplex/ui'
 import { cn } from '@/lib/utils'
@@ -59,7 +62,8 @@ type ComposerPanel = 'slash' | 'plus' | 'skills' | 'mcp' | null
 
 interface InputBarProps {
   conversationId?: string
-  onSubmit?: (content: string, files: File[]) => void | Promise<void>
+  multiAgent?: boolean
+  onSubmit?: (content: string, files: File[], target?: AgentTarget) => void | Promise<void>
   onCreateConversation?: () => Promise<string>
   isLoading?: boolean
   // True while the opened conversation's stored model selection is still being
@@ -76,6 +80,7 @@ function isInteractiveTarget(target: EventTarget): boolean {
 
 export function InputBar({
   conversationId,
+  multiAgent = false,
   onSubmit,
   onCreateConversation,
   isLoading = false,
@@ -101,6 +106,18 @@ export function InputBar({
   const steer = useMessageStore((s) => s.steer)
   const appendHistoryMessage = useMessageStore((s) => s.appendHistoryMessage)
   const { workspaceId } = useWorkspaceContext()
+  const last = useMessageStore((s) =>
+    multiAgent && !onSubmit && conversationId
+      ? s.executions[conversationId]?.roots.at(-1)
+      : undefined,
+  )
+  const picker = useAgentTarget(
+    multiAgent ? workspaceId : null,
+    onSubmit ? undefined : conversationId,
+    last,
+  )
+  const target = multiAgent ? picker.target : undefined
+  const agentsT = useTranslations('specialists')
   // Keep subscriptions unconditional: tests and non-workspace shells may have
   // no workspace id, but a workspace composer still needs fresh preset state.
   const presetStore = useMemo(
@@ -241,6 +258,7 @@ export function InputBar({
   const handleSubmit = async (): Promise<void> => {
     const submittedText = applySkillChipsToContent(content, skillChips)
     if (
+      picker.blocked ||
       isSubmitting ||
       shouldSteer ||
       uploadInFlight ||
@@ -257,7 +275,8 @@ export function InputBar({
     try {
       setIsHandlingSubmit(true)
       if (onSubmit) {
-        await onSubmit(submittedText, [...pendingFiles])
+        if (target) await onSubmit(submittedText, [...pendingFiles], target)
+        else await onSubmit(submittedText, [...pendingFiles])
         setContent('')
         setPendingFiles([])
         setSkillChips([])
@@ -287,7 +306,7 @@ export function InputBar({
       setSkillChips([])
       clearedSubmittedText = true
       resetTextareaHeight()
-      clearStaging(conversationId!)
+      if (!multiAgent) clearStaging(conversationId!)
       // Pull the per-workspace preset + thinking choice at send time so the
       // user's most recent toolbar change is always reflected (no stale
       // closure). Falls back to `undefined` when no workspace is available
@@ -300,7 +319,18 @@ export function InputBar({
             reasoning: reasoningFromThinking(selection.thinking),
           }
         : undefined
-      await send(client, conversationId!, submittedText, ids, optimisticAttachments, sendOptions)
+      await send(
+        client,
+        conversationId!,
+        submittedText,
+        ids,
+        optimisticAttachments,
+        target ? { target } : sendOptions,
+      )
+      if (multiAgent) {
+        clearStaging(conversationId!)
+        picker.reset()
+      }
     } catch (err) {
       if (clearedSubmittedText) {
         setContent((current) =>
@@ -321,6 +351,10 @@ export function InputBar({
         }
         toast.error(t('activeRunConflict'))
         return
+      }
+      if (multiAgent) {
+        toast.error(err instanceof ApiError ? err.message : agentsT('failed'))
+        void picker.refresh()
       }
       console.error('Failed to send message:', err)
     } finally {
@@ -627,6 +661,7 @@ export function InputBar({
 
   return (
     <div className={cn(CHAT_COLUMN_CLASS, 'pb-[env(safe-area-inset-bottom)]')}>
+      {multiAgent && <AgentPicker picker={picker} disabled={isHandlingSubmit} />}
       {conversationId && <PendingSteers conversationId={conversationId} />}
       {conversationId && <UploadDropzone conversationId={conversationId} />}
       {conversationId && <AttachmentChips conversationId={conversationId} />}
@@ -727,7 +762,7 @@ export function InputBar({
         }
         rightActions={
           <>
-            {workspaceId && (
+            {workspaceId && !target && (
               <ModelPicker
                 wsId={workspaceId}
                 open={modelPickerOpen}
@@ -743,6 +778,7 @@ export function InputBar({
               <ComposerSendButton
                 onClick={() => void (shouldSteer ? handleSteer() : handleSubmit())}
                 disabled={
+                  picker.blocked ||
                   !canSendPayload ||
                   (isSubmitting && !shouldSteer) ||
                   uploadInFlight ||

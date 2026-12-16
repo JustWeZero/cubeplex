@@ -1,0 +1,60 @@
+import { useState } from 'react'
+import useSWR from 'swr'
+import { useAuthStore, type AgentTarget } from '@cubeplex/core'
+import { agentApi } from '@/lib/api/agents'
+
+export function useAgentTarget(
+  wsId?: string | null,
+  cid?: string,
+  last?: { agent_id?: string; instance_id: string | null },
+) {
+  const user = useAuthStore((s) => s.user?.id)
+  const scope = JSON.stringify([wsId, user, cid])
+  const [choice, setChoice] = useState<{ scope: string; value?: AgentTarget }>()
+  const { data, error, mutate } = useSWR(
+    wsId ? ['agentTargets', scope, last?.instance_id] : null,
+    async () => {
+      const api = agentApi(wsId!)
+      const [agents, instances] = await Promise.all([api.list(), cid ? api.instances(cid) : []])
+      return {
+        agents: agents.filter(
+          (a) =>
+            a.enabled &&
+            a.active_revision_id &&
+            (!a.allowed_user_ids?.length || (!!user && a.allowed_user_ids.includes(user))),
+        ),
+        instances,
+      }
+    },
+    { shouldRetryOnError: false },
+  )
+  const target: AgentTarget | undefined =
+    choice?.scope === scope
+      ? choice.value
+      : wsId && last?.agent_id && last.agent_id !== 'supervisor' && last.instance_id
+        ? {
+            agent_id: last.agent_id,
+            instance_policy: 'reuse',
+            recipient_instance_id: last.instance_id,
+          }
+        : undefined
+  const agents = error ? [] : (data?.agents ?? [])
+  const instances = error
+    ? []
+    : (data?.instances.filter((i) => i.agent_id === target?.agent_id && i.reusable) ?? [])
+  const blocked =
+    !!target &&
+    (!agents.some((a) => a.id === target.agent_id) ||
+      (target.instance_policy === 'reuse' &&
+        !instances.some((i) => i.id === target.recipient_instance_id)))
+  return {
+    agents,
+    instances,
+    target,
+    blocked,
+    error,
+    refresh: mutate,
+    select: (value?: AgentTarget) => setChoice({ scope, value }),
+    reset: () => setChoice(undefined),
+  }
+}

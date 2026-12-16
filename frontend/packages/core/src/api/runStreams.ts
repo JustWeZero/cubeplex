@@ -41,6 +41,7 @@ export interface HistoryWindowPage {
 }
 
 export interface ExecutionRun {
+  agent_id?: string
   text?: string
   fragment_no?: number
   session_id: string

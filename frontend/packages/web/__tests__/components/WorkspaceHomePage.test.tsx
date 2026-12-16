@@ -47,6 +47,8 @@ vi.mock('@cubeplex/core', () => {
     ApiError: class ApiError extends Error {},
     createApiClient: () => ({
       setWorkspaceId: storeMocks.setWorkspaceId,
+      get: async () =>
+        Response.json([{ id: 'expert', name: 'Analyst', enabled: true, active_revision_id: 'v1' }]),
     }),
     useAttachmentStore,
     useConversationStore: Object.assign(
@@ -81,6 +83,7 @@ vi.mock('@cubeplex/core', () => {
         }),
       { getState: () => ({ close: storeMocks.closePanel }) },
     ),
+    useAuthStore: () => 'user',
     useMessageStore: (
       selector: (state: {
         send: typeof storeMocks.send
@@ -177,12 +180,22 @@ describe('WorkspaceHomePage', () => {
       renderWithIntl(<WorkspaceHomePage params={Promise.resolve({ wsId: 'ws-1' })} />)
     })
     const input = await screen.findByTestId('chat-input')
+    const role = await screen.findByRole('combobox', { name: en.specialists.role })
+    await screen.findByRole('option', { name: 'Analyst' })
+    fireEvent.change(role, { target: { value: 'expert' } })
+    fireEvent.change(screen.getByRole('combobox', { name: en.specialists.instance }), {
+      target: { value: 'new' },
+    })
     fireEvent.change(input, { target: { value: 'Queue this turn' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() => expect(storeMocks.send).toHaveBeenCalledOnce())
     expect(storeMocks.createConversation).toHaveBeenCalledWith(expect.anything(), '', {
       draft: true,
       multiAgent: true,
+    })
+    expect(storeMocks.send.mock.calls[0][5].target).toEqual({
+      agent_id: 'expert',
+      instance_policy: 'new',
     })
     expect(storeMocks.push).not.toHaveBeenCalled()
     admission.resolve()

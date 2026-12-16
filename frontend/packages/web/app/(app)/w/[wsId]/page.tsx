@@ -4,6 +4,7 @@ import { use, useState, useCallback, useEffect } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 import {
+  type AgentTarget,
   createApiClient,
   useAttachmentStore,
   useConversationStore,
@@ -58,7 +59,11 @@ export default function WorkspaceHomePage({
     return convo.id
   }, [draftConvId, wsId, createConversation, multiAgent])
 
-  const handleSubmit = async (content: string): Promise<void> => {
+  const handleSubmit = async (
+    content: string,
+    _files: File[],
+    target?: AgentTarget,
+  ): Promise<void> => {
     const client = createApiClient('')
     client.setWorkspaceId(wsId)
     try {
@@ -104,8 +109,6 @@ export default function WorkspaceHomePage({
         })
       }
 
-      useAttachmentStore.getState().clear(convId)
-      useAttachmentStore.getState().markSkipHydrate(convId)
       // Mirror InputBar.handleSubmit: the composer's preset + thinking choice
       // is a per-message field, so the home page's first-send path must read
       // and forward it too. Without this, the first message after opening a
@@ -115,6 +118,7 @@ export default function WorkspaceHomePage({
       // a different mode between turns."
       const selection = getPresetSelectionStore(wsId).getState()
       const sendOptions = {
+        ...(target ? { target } : {}),
         model_key: validatedModelKey(selection),
         reasoning: reasoningFromThinking(selection.thinking),
       }
@@ -124,6 +128,8 @@ export default function WorkspaceHomePage({
         sent.catch((err) => {
           console.error('Failed to send message:', err)
         })
+      useAttachmentStore.getState().clear(convId)
+      useAttachmentStore.getState().markSkipHydrate(convId)
       // The composer already holds the user's choice for this brand-new
       // conversation; tell the conversation page to skip its open-sync so a
       // not-yet-committed model_setting read doesn't reset the picker.
@@ -151,6 +157,7 @@ export default function WorkspaceHomePage({
             the wider CHAT_COLUMN_CLASS from InputBar itself. */}
         <div className="w-full max-w-2xl">
           <InputBar
+            multiAgent={multiAgent}
             conversationId={draftConvId ?? undefined}
             onCreateConversation={ensureConversation}
             onSubmit={handleSubmit}
