@@ -13,6 +13,22 @@ from cubeplex.workers.celery_app import app
 def provider(*args: Any, **kwargs: Any) -> FauxProvider:
     model = FauxProvider(provider_id="worker")
     model.set_responses([faux_assistant_message([faux_text("worker reply")], stop_reason="stop")])
+    if os.getenv("MODE") == "delegate":
+        model.set_responses(
+            [
+                faux_assistant_message(
+                    faux_tool_call(
+                        "delegate_task",
+                        {
+                            "content": "collect",
+                            "agent_id": "supervisor",
+                        },
+                    ),
+                    stop_reason="tool_use",
+                ),
+                faux_assistant_message("worker reply"),
+            ]
+        )
     if os.getenv("MODE") == "ask":
         model.set_responses(
             [
@@ -54,6 +70,9 @@ if __name__ == "__main__":
 
         # Keep Celery's configured broker but isolate this subscriber from API wakeups.
         config.set("redis.key_prefix", os.environ["TEST_QUEUE"])
+    from cubeplex.config import config
+
+    config.set("multi_agent.workspace_ids", [os.environ["TEST_WS"]])
     with MonkeyPatch.context() as patch:
         patch.setattr("cubeplex.llm.builder.build_provider", provider)
         app.worker_main(

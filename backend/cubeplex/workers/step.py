@@ -134,6 +134,10 @@ async def _prompt(
         prompt, tools, groups = await role_inputs(
             stack, lease, attempt, backend, ask_user_tool(channel), model.spec.context_window
         )
+        if attempt.task_id and attempt.agent_id == "supervisor":
+            from cubeplex.workers.collaboration import collaboration_tools
+
+            tools.extend(collaboration_tools(lease, snap))
         agent = create_cubeplex_agent(
             channel=channel,
             tools=tools,

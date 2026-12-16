@@ -21,7 +21,7 @@ from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
 
 
-@pytest.mark.parametrize("mode", ["normal", "cancel", "ask", "pause_cancel", "steer"])
+@pytest.mark.parametrize("mode", ["normal", "cancel", "ask", "pause_cancel", "steer", "delegate"])
 async def test_worker_checkpoint(
     mode: str,
     member_client: tuple[httpx.AsyncClient, str],
@@ -57,7 +57,7 @@ async def test_worker_checkpoint(
     async def deliver(mode: str) -> dict[str, Any]:
         worker = subprocess.Popen(
             [sys.executable, "-m", "tests.e2e.worker_process"],
-            env={**os.environ, "TEST_QUEUE": queue, "MODE": mode},
+            env={**os.environ, "TEST_QUEUE": queue, "MODE": mode, "TEST_WS": workspace},
         )
         try:
             for _ in range(2):
@@ -165,6 +165,11 @@ async def test_worker_checkpoint(
                 )
             )
             assert state == "injected"
+    if mode == "delegate":
+        parent, child = snapshot["tasks"]
+        assert child["parent_task_id"] == parent["task_id"]
+        assert child["status"] == "queued"
+        assert child["instance_id"] != parent["instance_id"]
     if mode == "normal":
         assert [m["content"][0]["text"] for m in snapshot["messages"]] == ["hello", "worker reply"]
 
@@ -181,3 +186,31 @@ async def test_worker_checkpoint(
             ) = None
             assert await ExecutionAttemptRepository(db).reserve(queue) is None
             assert record.status == "completed"
+
+        task_id = response.json()["task_id"]
+        task_url = f"/api/v1/ws/{workspace}/tasks"
+        output = (await client.get(f"{task_url}/{task_id}")).json()
+        assert output["result"] == "worker reply"
+        follow = (
+            await client.post(
+                f"{path}/messages",
+                json={
+                    "content": "inspect result",
+                    "client_message_id": uuid4().hex,
+                    "recipient_instance_id": response.json()["instance_id"],
+                    "instance_policy": "reuse",
+                    "task_id": task_id,
+                    "goal_revision": 1,
+                },
+            )
+        ).json()
+        assert follow["task_id"] != task_id
+        follower = f"{task_url}/{follow['task_id']}"
+        assert (
+            await client.post(
+                f"{follower}/subscribe", json={"source_task_id": task_id, "topic": "result"}
+            )
+        ).status_code == 200
+        assert [m["content"] for m in (await client.get(f"{follower}/messages")).json()] == [
+            "worker reply"
+        ]

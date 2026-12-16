@@ -46,7 +46,10 @@ worker_shutdown.connect(shutdown)
 
 
 def run_step(dispatch_id: str, attempt_id: str, expected_generation: int) -> None:
+    from cubeplex.plugins import ensure_registry_bound
     from cubeplex.workers.step import execute_step
+
+    ensure_registry_bound()
 
     global _runner
     if _runner is None:
