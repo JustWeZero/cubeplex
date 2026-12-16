@@ -218,6 +218,14 @@ This access is read-only: the agent cannot delete artifacts through it.
 
 With multi-agent execution enabled, the conversation shows the number of active runs and pending approvals above the input. Use `?task_id=…` or `?instance_id=…` on a conversation link to narrow the counts. Removing the filter reloads all runs and approvals you can see. Reopening the page loads the current state. After a connection drops, the page resumes from the last update it applied. If that position has expired or your access changes, it reloads the state you can still see. Live text may skip fragments during a disconnect. The saved reply appears when it is available.
 
+## Task results and managed files
+
+In a multi-agent conversation, a completed task carries a `result_ref`. Under `/api/v1/ws/{workspace_id}`, use `GET /results/{result_ref}` to fetch its text or JSON, producer, validation status and file references. A task update can inline the same envelope up to 4 KiB. The inbox receives references only. A validation status of `unknown` means the producer supplied no verified evidence.
+
+For a specialist, publish and allow the tools it needs. `publish_file` accepts a name, UTF-8 text (up to 1,000,000 characters) and an expected version. Use 0 for a new file. Tasks under the same root can share versions. On conflict, use `read_file` with the returned file ID and `previous_version` before retrying. `delete_file` records a deletion while preserving historical versions.
+
+Use `GET /managed-files/{file_id}/versions/{version}` to download an authorized version. Access is checked again on each request. Query `GET /file-operations?task_id=…` or `GET /file-operations?file_id=…` for changes, conflicts, failures and transfers recorded by managed adapters. The log returns 100 entries by default and accepts `offset` and `limit` (1–200). Ordinary reads and changes made directly by external MCP tools are outside this log.
+
 ## Tips
 
 - **Use pinning for active projects.** Pin conversations you return to frequently so they stay visible regardless of how many new chats you start.

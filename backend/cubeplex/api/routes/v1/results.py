@@ -10,7 +10,7 @@ from cubeplex.auth.context import RequestContext
 from cubeplex.auth.dependencies import require_member
 from cubeplex.models import AgentResult, FileOperation
 from cubeplex.objectstore import get_objectstore_client
-from cubeplex.services.orchestration.files import audit, version_key
+from cubeplex.services.orchestration.files import audit, authorized_version
 from cubeplex.services.orchestration.tasks import TaskScope
 
 router = APIRouter(prefix="/ws/{workspace_id}", tags=["results"])
@@ -38,8 +38,9 @@ async def result(result_id: str, ctx: Member) -> dict[str, Any]:
 @router.get("/managed-files/{file_id}/versions/{version}")
 async def download(file_id: str, version: int, ctx: Member) -> Response:
     async with db.async_session_maker() as session:
-        key = await version_key(TaskScope(session, ctx), file_id, version)
-    data, _ = await get_objectstore_client().download_file(key)
+        op = await authorized_version(TaskScope(session, ctx), file_id, version)
+    assert op.object_key
+    data, _ = await get_objectstore_client().download_file(op.object_key)
     return Response(
         data,
         media_type="application/octet-stream",
