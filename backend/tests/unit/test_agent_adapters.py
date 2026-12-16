@@ -124,3 +124,49 @@ async def test_stop_acknowledgement_does_not_confirm_cancellation() -> None:
         base_url="https://service", transport=httpx.MockTransport(respond)
     ) as client:
         assert not await cancel(client, "hermes", Run("", "op", remote_id="r42"))
+
+
+async def test_workflow_uses_only_bound_input_and_preserves_unknown_outputs() -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/workflows/run"
+        assert json.loads(request.content) == {
+            "user": "public",
+            "response_mode": "streaming",
+            "inputs": {"question": "hello"},
+        }
+        return httpx.Response(
+            200,
+            text='data: {"event":"workflow_finished","data":{"status":"succeeded","outputs":{"custom":[1,2]}}}\n\n',
+        )
+
+    async with httpx.AsyncClient(
+        base_url="https://service/v1", transport=httpx.MockTransport(respond)
+    ) as client:
+        answer = await dify.execute(client, "workflow", Run("hello", "public", variable="question"))
+        assert json.loads(answer) == {"custom": [1, 2]}
+
+
+async def test_discovery_rejects_redirects_and_foreign_interfaces() -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "service"
+        if request.url.path == "/info":
+            return httpx.Response(307, headers={"location": "https://other/info"})
+        return httpx.Response(
+            200,
+            json={
+                "supportedInterfaces": [
+                    {
+                        "url": "https://other",
+                        "protocolBinding": "HTTP+JSON",
+                        "protocolVersion": "1.0",
+                    }
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(
+        base_url="https://service", transport=httpx.MockTransport(respond), follow_redirects=True
+    ) as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            await probe(client, "workflow")
+        assert not await probe(client, "a2a")
