@@ -1015,7 +1015,7 @@ class ConversationExecutionService:
             raise ExecutionRevokedError("original admission has been revoked")
         return admission
 
-    async def _check_worker_capacity(self) -> None:
+    async def check_worker_capacity(self) -> None:
         # Conversation locks alone cannot protect capacity shared across conversations.
         key = f"worker-admission:{self.workspace_id}"
         await self.session.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
@@ -1110,7 +1110,7 @@ class ConversationExecutionService:
 
         binding = None
         if route is not None:
-            await self._check_worker_capacity()
+            await self.check_worker_capacity()
             binding = await bind_instance(
                 InstanceRepository(
                     self.session, org_id=self.org_id, workspace_id=self.workspace_id
