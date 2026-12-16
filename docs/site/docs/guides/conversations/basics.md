@@ -237,6 +237,37 @@ For a specialist, publish and allow the tools it needs. `publish_file` accepts a
 
 Use `GET /managed-files/{file_id}/versions/{version}` to download an authorized version. Access is checked again on each request. Query `GET /file-operations?task_id=…` or `GET /file-operations?file_id=…` for changes, conflicts, failures and transfers recorded by managed adapters. The log returns 100 entries by default and accepts `offset` and `limit` (1–200). Ordinary reads and changes made directly by external MCP tools are outside this log.
 
+## Delegate to an external service
+
+Outbound calls and inbound A2A requests are independently disabled by default. Administrators can add the following settings to the active backend environment on the API and workers. Replace the example IDs and endpoint, use an organization vault entry of kind `agent_adapter` for the bearer token, and enable only the required direction. The published role and its current access policy still apply.
+
+```yaml
+multi_agent:
+  workspace_ids: [ws-example]
+  external:
+    writer:
+      enabled: false
+      workspace_id: ws-example
+      agent_id: adef-example
+      user_ids: [user-example]
+      kind: chatflow
+      endpoint: https://dify.example/v1
+      credential_id: cred-example
+  a2a_inbound:
+    - enabled: false
+      workspace_id: ws-example
+      agent_id: adef-example
+      user_ids: [user-example]
+```
+
+Use `workflow`, `chatflow` or `agent` for a Dify API base ending in `/v1`. Workflow accepts a single text input named `query` unless you configure `variable`. Set `hermes` for a separate Runs server or `a2a` for an A2A 1.0 HTTP+JSON base. The worker checks the service with a read-only GET before sending a task. The provider controls its active configuration.
+
+Under `/api/v1/ws/{workspace_id}`, send `POST /tasks/{parent_id}/external` with `target` (e.g. `writer`), `agent_id`, `client_message_id` and `content`. Only the explicit text and necessary protocol identifiers are sent by default. Use `continue_task_id` for a completed task under the same root with a remote session on the same binding. Live additions and callbacks are disabled. A2A can also send one managed text version up to 1 MiB as `attachment` with `file_id` and `version` when `allow_attachment` is true and the card declares `text/plain`.
+
+Check `GET /tasks/{child_id}/external` separately from the local task. Local cancellation stops publication. Remote cancellation depends on the service and an available run ID. If state is `unknown`, reconcile with the provider before issuing another request. Automatic retries are blocked.
+
+For authenticated inbound access, set `public_base_url` and use `/tasks/{parent_id}/a2a/{agent_id}` under the same workspace API. The parent owner can read `GET /.well-known/agent-card.json`, send one `ROLE_USER` text part with `POST /message:send`, poll `GET /tasks/{id}` and cancel with `POST /tasks/{id}:cancel`. This subset does not accept files or push notifications. Validate these behaviors on your target deployment before enabling production traffic.
+
 ## Tips
 
 - **Use pinning for active projects.** Pin conversations you return to frequently so they stay visible regardless of how many new chats you start.
