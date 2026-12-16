@@ -99,16 +99,19 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
         async with async_session_maker.begin() as db:
             op = await operation(db, lease, key)
             scope, task, item = await authorize(db, lease, op, actor, stopping=stopping)
-            service = CredentialService(
-                CredentialRepository(db, org_id=lease.org_id),
-                FernetBackend(parse_vault_keys(config.get("auth.vault_key"))),
-                org_id=lease.org_id,
-                actor_user_id=actor,
-            )
-            token = await service.get_decrypted(
-                credential_id=item.credential_id, requesting_kind="agent_adapter"
-            )
-            request.headers["Authorization"] = f"Bearer {token}"
+            if not item.permits(request.url):
+                raise PermissionError
+            if item.credential_id:
+                service = CredentialService(
+                    CredentialRepository(db, org_id=lease.org_id),
+                    FernetBackend(parse_vault_keys(config.get("auth.vault_key"))),
+                    org_id=lease.org_id,
+                    actor_user_id=actor,
+                )
+                token = await service.get_decrypted(
+                    credential_id=item.credential_id, requesting_kind="agent_adapter"
+                )
+                request.headers["Authorization"] = f"Bearer {token}"
             if item.kind == "a2a":
                 request.headers["A2A-Version"] = "1.0"
             if request.method == "POST" and not stopping:
@@ -139,8 +142,9 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                     raise PermissionError
         async with httpx.AsyncClient(
             base_url=item.endpoint,
-            timeout=20,
+            timeout=httpx.Timeout(20, read=item.timeout_seconds),
             trust_env=False,
+            follow_redirects=False,
             event_hooks={"request": [before_send]},
             headers={"Accept-Encoding": "identity"},
         ) as client:

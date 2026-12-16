@@ -23,13 +23,27 @@ class Binding(BaseModel):
     user_ids: list[str]
     kind: Literal["workflow", "chatflow", "agent", "hermes", "a2a"]
     endpoint: str
-    credential_id: str
+    credential_id: str | None = Field(default=None, min_length=1)
     enabled: bool = False
+    allow_loopback_http: bool = False
+    allow_anonymous: bool = False
+    timeout_seconds: int = Field(default=20, ge=1, le=900)
     allow_attachment: bool = False
     variable: str = Field("query", pattern=r"^[A-Za-z_][A-Za-z_0-9]{0,63}$")
 
     def digest(self) -> str:
         return sha256(self.model_dump_json().encode()).hexdigest()
+
+    def permits(self, url: httpx.URL) -> bool:
+        base = httpx.URL(self.endpoint)
+        prefix = base.path.rstrip("/")
+        return (
+            url.scheme == base.scheme
+            and url.netloc == base.netloc
+            and not url.userinfo
+            and (url.path == prefix or url.path.startswith(prefix + "/"))
+            and ".." not in url.path.split("/")
+        )
 
 
 def resolve(target: str, ws: str, actor: str, agent_id: str) -> Binding:
@@ -38,14 +52,20 @@ def resolve(target: str, ws: str, actor: str, agent_id: str) -> Binding:
         url = httpx.URL(item.endpoint)
     except (ValidationError, httpx.InvalidURL):
         raise HTTPException(403) from None
+    loopback = url.host in {"127.0.0.1", "::1"}
+    local_http = url.scheme == "http" and loopback and item.allow_loopback_http
+    if item.allow_anonymous:
+        if not loopback or item.kind != "a2a" or item.credential_id is not None:
+            raise HTTPException(403)
+    elif not item.credential_id:
+        raise HTTPException(403)
     if (
         not multi_agent_enabled(ws)
         or not item.enabled
         or item.workspace_id != ws
         or item.agent_id != agent_id
         or actor not in item.user_ids
-        or not item.credential_id
-        or url.scheme != "https"
+        or (url.scheme != "https" and not local_http)
         or not url.host
         or url.userinfo
         or url.fragment

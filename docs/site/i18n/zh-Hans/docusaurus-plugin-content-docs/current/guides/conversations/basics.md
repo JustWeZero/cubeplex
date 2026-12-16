@@ -204,6 +204,8 @@ multi_agent:
 
 Dify 的 API 地址以 `/v1` 结尾，类型可选 `workflow`、`chatflow` 或 `agent`。Workflow 接收一个文本输入，默认名为 `query`，可通过 `variable` 修改。独立的 Runs 服务使用 `hermes`，A2A 1.0 HTTP+JSON 服务使用 `a2a`。Worker 先通过只读 GET 检查服务能力，再发送任务。服务方管理当前生效的配置。
 
+每个绑定默认要求 HTTPS 和凭据。对于与 Worker 部署在同一主机上的可信服务，可设置 `allow_loopback_http: true`，仅允许通过 `127.0.0.1` 或 `[::1]` 使用 HTTP。回环地址上的 A2A 服务还可设置 `allow_anonymous: true` 并省略 `credential_id`。工作空间、角色和成员白名单仍然生效。Worker 忽略环境代理并拒绝重定向。若响应数据间隔较长，可在绑定中设置 `timeout_seconds`（1–900 秒，默认 20 秒）。Worker 的执行期限仍然生效。
+
 在 `/api/v1/ws/{workspace_id}` 下调用 `POST /tasks/{parent_id}/external`，传入 `target`（例如 `writer`）、`agent_id`、`client_message_id` 和 `content`。默认仅发送明确指定的文本和必要的协议标识。若同一根任务下已完成的任务使用相同绑定且有远端会话，可通过 `continue_task_id` 续聊。实时追加与回调均关闭。A2A 还可通过含 `file_id` 和 `version` 的 `attachment` 发送一个不超过 1 MiB 的受管文本版本，前提是 `allow_attachment` 为 true 且能力卡声明支持 `text/plain`。
 
 通过 `GET /tasks/{child_id}/external` 单独查询远端状态。本地取消会阻止发布成果。远端能否取消取决于服务能力及是否已取得运行 ID。状态为 `unknown` 时，请先与服务方核实再发起新请求。系统禁止自动重试。

@@ -7,8 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from cubeplex.config import config
 from cubeplex.workers.monitor import queue_metrics
-
-Clients = tuple[tuple[httpx.AsyncClient, str, str], tuple[httpx.AsyncClient, str, str]]
+from tests.e2e.external_fixtures import Clients, claim_external, prepare_external
 
 
 async def test_explicit_external_admission(
@@ -17,29 +16,8 @@ async def test_explicit_external_admission(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     (admin, ws, _), (member, _, uid) = four_layer_admin_and_member
-    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    role, cid, parent = await prepare_external(four_layer_admin_and_member, monkeypatch)
     base = f"/api/v1/ws/{ws}"
-    draft: dict[str, Any] = {"name": "writer", "model_id": "pro", "system_prompt": "private"}
-    draft["tools"] = ["read_task_inbox"]
-    role = (await admin.post(base + "/agents", json=draft)).json()["id"]
-    path = base + "/agents/" + role
-    await admin.post(path + "/publish", json={"name": "v1"})
-    policy = await admin.put(
-        path + "/policy",
-        json={
-            "enabled": True,
-            "allowed_user_ids": [],
-            "allowed_tools": ["read_task_inbox"],
-        },
-    )
-    assert policy.is_success, policy.text
-    cid = (await member.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
-    parent = (
-        await member.post(
-            f"{base}/conversations/{cid}/messages",
-            json={"content": "private", "client_message_id": "new"},
-        )
-    ).json()
     root = parent["task_id"]
     url = f"{base}/tasks/{root}/external"
     body: dict[str, Any] = {
@@ -85,26 +63,12 @@ async def test_explicit_external_admission(
 
     import respx
 
-    from cubeplex.models import ExecutionAttempt
-    from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
+    from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
     from cubeplex.workers.step import execute_step
-
-    async def claim(record: dict[str, Any]) -> ExecutionLease:
-        async with session_factory.begin() as db:
-            row = await db.get(ExecutionAttempt, record["attempt_id"])
-            assert row
-            assert row.queue == ("interactive" if record is parent else "external")
-            row.queue = row.id
-            repo = ExecutionAttemptRepository(db)
-            cmd = await repo.reserve(row.queue)
-            assert cmd
-            lease = await repo.claim(cmd)
-            assert lease
-        return lease
 
     monkeypatch.setitem(config.multi_agent, "external", {})
     with respx.mock(assert_all_called=False) as network:
-        await execute_step(await claim(task))
+        await execute_step(await claim_external(session_factory, task))
         assert not network.calls
     assert (await member.get(status)).json()["state"] == "denied"
 
@@ -114,7 +78,7 @@ async def test_explicit_external_admission(
     from cubeplex.services.credential import CredentialService
     from cubeplex.workers.files import Publish, mutate
 
-    root_lease = await claim(parent)
+    root_lease = await claim_external(session_factory, parent, root=True)
     async with session_factory.begin() as db:
         assert await ExecutionAttemptRepository(db).start(root_lease)
         credentials = CredentialService(
@@ -210,7 +174,7 @@ async def test_explicit_external_admission(
                     )
 
                 submitted.mock(side_effect=reply)
-            await execute_step(await claim(child))
+            await execute_step(await claim_external(session_factory, child))
             call = submitted.calls.last.request
             assert call.headers["authorization"] == "Bearer test-key"
             assert b"private" not in call.content and b"YWJj" in call.content
@@ -255,6 +219,55 @@ async def test_explicit_external_admission(
                 "unknown",
                 "success",
             ]
+
+
+async def test_explicit_loopback_grant_uses_no_vault_or_bearer(
+    four_layer_admin_and_member: Clients,
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    import respx
+
+    from cubeplex.workers.step import execute_step
+
+    _, (member, ws, uid) = four_layer_admin_and_member
+    role, _, parent = await prepare_external(four_layer_admin_and_member, monkeypatch)
+    endpoint = "http://127.0.0.1:9999"
+    target = {
+        "agent_id": role,
+        "workspace_id": ws,
+        "user_ids": [uid],
+        "enabled": True,
+        "endpoint": endpoint,
+        "kind": "a2a",
+        "allow_loopback_http": True,
+        "allow_anonymous": True,
+        "timeout_seconds": 120,
+    }
+    monkeypatch.setitem(config.multi_agent, "external", {"local": target})
+    tasks = f"/api/v1/ws/{ws}/tasks/"
+    sent = await member.post(
+        tasks + parent["task_id"] + "/external",
+        json={
+            "client_message_id": "local",
+            "agent_id": role,
+            "content": "/echo local",
+            "target": "local",
+        },
+    )
+    assert sent.is_success, sent.text
+    child = sent.json()
+    interface = {"url": endpoint, "protocolBinding": "HTTP+JSON", "protocolVersion": "1.0"}
+    with respx.mock(assert_all_called=False) as network:
+        network.get(endpoint + "/.well-known/agent-card.json").respond(
+            json={"supportedInterfaces": [interface]}
+        )
+        network.post(endpoint + "/message:send").respond(
+            json={"message": {"role": "ROLE_AGENT", "parts": [{"text": "Echo: local"}]}}
+        )
+        await execute_step(await claim_external(session_factory, child))
+        assert all("authorization" not in call.request.headers for call in network.calls)
+    assert (await member.get(tasks + child["task_id"])).json()["result"] == "Echo: local"
 
 
 async def test_inbound_only_admits_explicit_members_and_roles(

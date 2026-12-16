@@ -1,0 +1,59 @@
+"""Exercise deployment-bound roles through user APIs and worker leases."""
+
+from typing import Any
+
+import httpx
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from cubeplex.config import config
+from cubeplex.models import ExecutionAttempt
+from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
+
+Clients = tuple[tuple[httpx.AsyncClient, str, str], tuple[httpx.AsyncClient, str, str]]
+
+
+async def prepare_external(
+    clients: Clients, monkeypatch: pytest.MonkeyPatch
+) -> tuple[str, str, dict[str, Any]]:
+    (admin, ws, _), (member, _, _) = clients
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    draft: dict[str, Any] = {"name": "writer", "model_id": "pro", "system_prompt": "private"}
+    draft["tools"] = ["read_task_inbox"]
+    role = (await admin.post(base + "/agents", json=draft)).json()["id"]
+    path = base + "/agents/" + role
+    await admin.post(path + "/publish", json={"name": "v1"})
+    policy = await admin.put(
+        path + "/policy",
+        json={
+            "enabled": True,
+            "allowed_user_ids": [],
+            "allowed_tools": ["read_task_inbox"],
+        },
+    )
+    assert policy.is_success, policy.text
+    cid = (await member.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    parent = (
+        await member.post(
+            f"{base}/conversations/{cid}/messages",
+            json={"content": "private", "client_message_id": "new"},
+        )
+    ).json()
+    return role, cid, parent
+
+
+async def claim_external(
+    session_factory: async_sessionmaker[AsyncSession], record: dict[str, Any], *, root: bool = False
+) -> ExecutionLease:
+    async with session_factory.begin() as db:
+        row = await db.get(ExecutionAttempt, record["attempt_id"])
+        assert row
+        assert row.queue == ("interactive" if root else "external")
+        row.queue = row.id
+        repo = ExecutionAttemptRepository(db)
+        cmd = await repo.reserve(row.queue)
+        assert cmd
+        lease = await repo.claim(cmd)
+        assert lease
+    return lease

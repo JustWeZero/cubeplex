@@ -262,6 +262,8 @@ multi_agent:
 
 Use `workflow`, `chatflow` or `agent` for a Dify API base ending in `/v1`. Workflow accepts a single text input named `query` unless you configure `variable`. Set `hermes` for a separate Runs server or `a2a` for an A2A 1.0 HTTP+JSON base. The worker checks the service with a read-only GET before sending a task. The provider controls its active configuration.
 
+Each binding requires HTTPS and a credential by default. For a trusted service on the worker's own host, `allow_loopback_http: true` permits HTTP only at `127.0.0.1` or `[::1]`. A loopback A2A service can also use `allow_anonymous: true` with `credential_id` omitted. Keep the workspace, role and member allowlists in place. The worker ignores environment proxies and rejects redirects. Set `timeout_seconds` on the binding to allow longer gaps between response bytes (1–900 seconds, default 20). The worker's execution deadline still applies.
+
 Under `/api/v1/ws/{workspace_id}`, send `POST /tasks/{parent_id}/external` with `target` (e.g. `writer`), `agent_id`, `client_message_id` and `content`. Only the explicit text and necessary protocol identifiers are sent by default. Use `continue_task_id` for a completed task under the same root with a remote session on the same binding. Live additions and callbacks are disabled. A2A can also send one managed text version up to 1 MiB as `attachment` with `file_id` and `version` when `allow_attachment` is true and the card declares `text/plain`.
 
 Check `GET /tasks/{child_id}/external` separately from the local task. Local cancellation stops publication. Remote cancellation depends on the service and an available run ID. If state is `unknown`, reconcile with the provider before issuing another request. Automatic retries are blocked.
