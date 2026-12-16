@@ -117,6 +117,9 @@ async def schedule(db: AsyncSession, delivery: AgentDelivery, message: AgentMess
 
 
 async def can_read(db: AsyncSession, attempt: ExecutionAttempt, actor: str) -> bool:
+    # External operations and inbound A2A work require a fresh explicit mandate.
+    if "external_operation" in attempt.intent or attempt.intent.get("a2a"):
+        return False
     if attempt.agent_id == "supervisor":
         return True
     from cubeplex.repositories.agent_role import RoleRepository

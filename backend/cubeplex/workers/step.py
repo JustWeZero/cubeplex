@@ -118,6 +118,10 @@ async def _prompt(
     answer: dict[str, Any] | None,
     actor: str,
 ) -> HitlRequest | None:
+    if attempt.intent.get("inbox_for") and (
+        "external_operation" in attempt.intent or attempt.intent.get("a2a")
+    ):
+        raise PermissionError("Inbox deliveries cannot authorize adapter calls")
     if attempt.intent.get("a2a"):
         from cubeplex.services.agent_adapters.registry import require_inbound
 

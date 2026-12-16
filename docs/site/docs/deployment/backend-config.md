@@ -239,7 +239,7 @@ Use the same workspace allowlist on the API and workers. Read `GET /api/v1/ws/{w
 | POST `/publish`, `/request` or `/reply` | Supply `client_message_id`, `content` and optionally a timestamp with time zone in `expires_at`. Also supply `topic` for publication, `recipient_task_id` for a direct request or `request_id` for its one reply. Direct messages need no subscription. |
 | GET `/messages?after=0` | Read up to 100 authorized inbox entries. Pass the last `sequence` as `after` to continue. Multiple matching subscriptions produce one entry. Inbox messages alone do not restart failed tasks. |
 
-After an authorized recipient finishes, subscribed updates can start a linked follow-up on the same instance. Updates share a 60-second batch window. A direct request or reply makes the batch eligible immediately. The dispatcher retries deferred deliveries when capacity returns. The worker checks access and expiration again before reading. Automatic results do not trigger another automatic turn. The original task keeps its result. Specialists need `read_task_inbox` in both their published version and current policy.
+After an authorized recipient finishes, subscribed updates can start a linked follow-up on the same instance. Updates share a 60-second batch window. A direct request or reply makes the batch eligible immediately. The dispatcher retries deferred deliveries when capacity returns. The worker checks access and expiration again before reading. Automatic results do not trigger another automatic turn. The original task keeps its result. Specialists need `read_task_inbox` in both their published version and current policy. External and inbound A2A tasks require a new explicit request. Inbox deliveries never authorize another adapter call.
 
 ## Sandbox
 
