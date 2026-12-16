@@ -137,6 +137,10 @@ class TaskScope:
         )
         for child, run in children:
             await self.cancel(child, run)
+        if task.cancelled:
+            from cubeplex.services.orchestration.dependencies import invalidate_waiters
+
+            await invalidate_waiters(self.db, task)
 
     async def restart(
         self,
@@ -186,7 +190,10 @@ class TaskScope:
         intent.pop("retry_of", None)
         intent.pop("revision_of", None)
         if content is not None:
-            if old.status not in {"failed", "preparing"}:
+            from cubeplex.services.orchestration.dependencies import invalidate_waiters
+
+            await invalidate_waiters(self.db, task)
+            if old.status != "failed":
                 await self.execution.stop_run(
                     conversation_id=task.conversation_id,
                     run_id=old.run_id,

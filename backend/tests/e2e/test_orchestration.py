@@ -45,7 +45,9 @@ async def test_cancel_branch(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("invalidate", ["retry", "cancel", "revise", "expiry"])
 async def test_dependencies_and_retry(
+    invalidate: str,
     member_client: tuple[httpx.AsyncClient, str],
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
@@ -98,6 +100,28 @@ async def test_dependencies_and_retry(
 
     await finish(c, "completed")
     assert (await current(c))["status"] == "preparing"
+    if invalidate != "retry":
+        if invalidate == "expiry":
+            from datetime import UTC, datetime, timedelta
+
+            async with session_factory.begin() as db:
+                future = datetime.now(UTC) + timedelta(hours=1)
+                repo = ExecutionAttemptRepository(db, clock=lambda: future)
+                for item in (b, c):
+                    row = await db.get(ExecutionAttempt, item["attempt_id"])
+                    assert row
+                    row.queue = uuid4().hex
+                    assert await repo.reserve(row.queue) is None
+        else:
+            control = {"attempt_id": a["attempt_id"], "goal_revision": 1}
+            if invalidate == "revise":
+                control["content"] = "replacement"
+            assert (
+                await client.post(f"{path}/{a['task_id']}/{invalidate}", json=control)
+            ).status_code == 200
+        assert (await current(b))["status"] == "failed"
+        assert (await current(c))["status"] == "failed"
+        return
     await finish(a, "failed")
     assert (await current(b))["status"] == "blocked"
     url = f"{path}/{a['task_id']}/retry"

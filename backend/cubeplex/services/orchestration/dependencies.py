@@ -1,19 +1,25 @@
 """Release start and submission gates while holding the conversation lock."""
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import msgpack
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
-from cubeplex.models import AgentTask, ExecutionAttempt
+from cubeplex.models import (
+    AgentTask,
+    ConversationExecutionAdmission,
+    ExecutionAttempt,
+    ExecutionDispatch,
+)
 from cubeplex.repositories.agent_role import RoleRepository
 from cubeplex.services.orchestration.inbox import deliver, publish, visible
 from cubeplex.streams.conversation_events import append_event
 
 
-async def changed(db: AsyncSession, task: AgentTask, a: ExecutionAttempt) -> None:
+async def changed(db: AsyncSession, task: AgentTask, a: ExecutionAttempt, **extra: Any) -> None:
     await db.flush()
     await append_event(
         db,
@@ -25,8 +31,37 @@ async def changed(db: AsyncSession, task: AgentTask, a: ExecutionAttempt) -> Non
         session_id=a.session_id,
         run_id=a.run_id,
         instance_id=a.instance_id,
-        data={"status": a.status, "goal_revision": task.goal_revision},
+        data={"status": a.status, "goal_revision": task.goal_revision, **extra},
     )
+
+
+async def invalidate_waiters(db: AsyncSession, source: AgentTask) -> None:
+    """A cancelled or replaced revision can never supply its promised result."""
+    rows = await db.execute(
+        select(AgentTask, ExecutionAttempt, ConversationExecutionAdmission, ExecutionDispatch)
+        .join(ExecutionAttempt, col(AgentTask.attempt_id) == ExecutionAttempt.id)
+        .join(
+            ConversationExecutionAdmission,
+            col(ExecutionAttempt.admission_id) == ConversationExecutionAdmission.id,
+        )
+        .join(ExecutionDispatch, col(ExecutionDispatch.attempt_id) == ExecutionAttempt.id)
+        .where(
+            AgentTask.org_id == source.org_id,
+            AgentTask.workspace_id == source.workspace_id,
+            AgentTask.conversation_id == source.conversation_id,
+            AgentTask.actor_user_id == source.actor_user_id,
+            col(ExecutionAttempt.status).in_(("blocked", "preparing")),
+            col(ExecutionDispatch.status).in_(("pending", "claimed")),
+        )
+    )
+    for task, run, admission, dispatch in rows:
+        if source.id not in task.start_after and source.id not in task.submit_after:
+            continue
+        run.status = "failed"
+        dispatch.status = "expired"
+        admission.run_finished_at = admission.run_terminal_at = datetime.now(UTC)
+        admission.run_terminal_status = "failed"
+        await changed(db, task, run)
 
 
 async def ready(db: AsyncSession, task: AgentTask, gates: dict[str, int]) -> bool:

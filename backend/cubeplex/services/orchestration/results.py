@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
 from cubeplex.models import AgentResult, AgentTask, ExecutionAttempt, FileOperation
-from cubeplex.streams.conversation_events import append_event
+from cubeplex.services.orchestration.dependencies import changed
 
 INLINE_BYTES = 4096
 
@@ -53,23 +53,8 @@ async def store_result(db: AsyncSession, task: AgentTask, a: ExecutionAttempt) -
     }
     db.add(result)
     task.result_ref = result.id
-    event: dict[str, Any] = {
-        "status": "completed",
-        "goal_revision": task.goal_revision,
-        "result_ref": result.id,
-    }
+    event: dict[str, Any] = {"result_ref": result.id}
     if len(json.dumps(result.envelope, ensure_ascii=False).encode()) <= INLINE_BYTES:
         event["result"] = result.envelope
-    await append_event(
-        db,
-        task.conversation_id,
-        event_type="task_updated",
-        actor_user_id=task.actor_user_id,
-        task_id=task.id,
-        attempt_id=a.id,
-        session_id=a.session_id,
-        run_id=a.run_id,
-        instance_id=a.instance_id,
-        data=event,
-    )
+    await changed(db, task, a, **event)
     return json.dumps({"result_ref": result.id, "artifacts": result.envelope["artifacts"]})

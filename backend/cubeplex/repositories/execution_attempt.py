@@ -89,7 +89,9 @@ class ExecutionAttemptRepository:
             )
             .where(
                 col(ExecutionAttempt.queue) == queue,
-                col(ExecutionAttempt.status).in_(("running", "queued", "waiting")),
+                col(ExecutionAttempt.status).in_(
+                    ("running", "queued", "waiting", "blocked", "preparing")
+                ),
                 col(ExecutionDispatch.status).in_(("pending", "sending", "sent", "claimed")),
                 (col(ExecutionAttempt.deadline) <= now)
                 | (
@@ -108,8 +110,10 @@ class ExecutionAttemptRepository:
             await self.db.refresh(admission, with_for_update=True)
             await self.db.refresh(attempt, with_for_update=True)
             await self.db.refresh(delivery, with_for_update=True)
-            if attempt.status not in ("running", "queued", "waiting") or (
-                attempt.lease_until is not None and attempt.lease_until > now
+            if (
+                (attempt.status in ("blocked", "preparing") and attempt.deadline > now)
+                or attempt.status not in ("running", "queued", "waiting", "blocked", "preparing")
+                or (attempt.lease_until is not None and attempt.lease_until > now)
             ):
                 continue
             delivery.status = "expired"
@@ -117,6 +121,8 @@ class ExecutionAttemptRepository:
             if admission.run_stop_requested_at or admission.revoked_at:
                 await clear_pending(self.db, attempt, admission.actor_user_id)
                 attempt.status = "cancelled"
+            elif attempt.status in ("blocked", "preparing"):
+                attempt.status = "failed"
             elif admission.run_started_at and await self.db.scalar(
                 text("""
                 SELECT completed_at FROM cubepi_runs
