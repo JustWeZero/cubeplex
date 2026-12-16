@@ -53,6 +53,7 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
   // body, which would be a synchronous setState-in-effect.
   const [syncedConvId, setSyncedConvId] = useState<string | null>(null)
   const execution = useMessageStore((s) => s.executions[conversationId])
+  const [host, setHost] = useState<HTMLDivElement | null>(null)
   const queued = execution?.active_runs.filter((run) => run.status === 'queued').length ?? 0
   const modelSyncPending = syncedConvId !== conversationId
 
@@ -224,7 +225,11 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
   }
 
   return (
-    <AppShell headerTitle={currentConvo?.title} conversationId={conversationId}>
+    <AppShell
+      headerTitle={currentConvo?.title}
+      conversationId={conversationId}
+      executionHost={execution ? setHost : undefined}
+    >
       <ArtifactGallery conversationId={conversationId} />
       <MessageList conversationId={conversationId} />
       <div className="relative z-10 bg-background px-4">
@@ -243,6 +248,8 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
                 })}
               </p>
               <ExecutionTasks
+                key={conversationId}
+                host={host}
                 execution={execution}
                 workspaceId={wsId}
                 client={client}

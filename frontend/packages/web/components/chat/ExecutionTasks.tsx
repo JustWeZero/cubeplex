@@ -1,8 +1,12 @@
 import { useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { FileHistory, TaskResult } from './ExecutionResults'
 import { useTranslations } from 'next-intl'
 import { toast } from 'sonner'
 import {
   submitTaskAction,
+  usePanelStore,
+  getToolCalls,
   useMessageStore,
   type ApiClient,
   type ExecutionSnapshot,
@@ -14,6 +18,7 @@ import type { Specialist } from '@/lib/api/agents'
 import { Button } from '@/components/ui/button'
 
 interface Props {
+  host?: HTMLDivElement | null
   client: ApiClient
   conversationId: string
   workspaceId: string
@@ -24,38 +29,270 @@ interface Props {
 export function ExecutionTasks(props: Props) {
   const { execution, workspaceId, conversationId, renderApproval } = props
   const { agents } = useAgentTarget(workspaceId, conversationId)
-  const tasks = execution.tasks ?? []
+  const t = useTranslations('executionTasks')
+  const roles = useTranslations('specialists')
+  const [view, setView] = useState<'tasks' | 'agents' | 'tools' | 'files' | 'results'>('tasks')
+  const [root, setRoot] = useState('')
+  const [node, setNode] = useState('')
+  const [fileTask, setFileTask] = useState('')
+  const [role, setRole] = useState('')
+  const [kind, setKind] = useState('')
+  const [since, setSince] = useState('')
+  const all = execution.tasks ?? []
+  const scope = all.filter((task) => !root || task.root_task_id === root)
+  const tasks = scope.filter(
+    (task) => (!node || node === task.task_id) && (!role || role === task.agent_id),
+  )
+  const selected = new Set(tasks.map((task) => task.task_id))
+  const messages = useMessageStore((s) => s.messages[conversationId])
+  const runIds = new Set(
+    execution.roots.filter((r) => r.task_id && selected.has(r.task_id)).map((r) => r.run_id),
+  )
+  const calls =
+    messages?.flatMap((msg) =>
+      msg.role === 'assistant' && msg.run_id && runIds.has(msg.run_id) ? getToolCalls(msg) : [],
+    ) ?? []
+  function name(task: ExecutionTask) {
+    return task.agent_id === 'supervisor'
+      ? roles('supervisor')
+      : (agents.find((agent) => agent.id === task.agent_id)?.name ?? task.agent_id)
+  }
+  const endpoints = new Map(scope.map((task) => [task.task_id, task]))
+  const links = (execution.links ?? []).filter(
+    (link) =>
+      endpoints.has(link.source_task_id) &&
+      endpoints.has(link.recipient_task_id) &&
+      (selected.has(link.source_task_id) || selected.has(link.recipient_task_id)) &&
+      (!kind || kind === link.kind) &&
+      (!since || Date.parse(link.created_at) >= Date.parse(since)),
+  )
+  const results = tasks.filter((task) => task.result_ref)
+  const selectClass = 'max-w-full rounded border bg-background p-1 text-xs text-foreground'
+
   const byId = new Map(tasks.map((task) => [task.task_id, task]))
   const matches = (run: ExecutionSnapshot['active_runs'][number]) =>
     run.task_id && byId.get(run.task_id)?.attempt_id === run.attempt_id
-  return (
+  function focus(task: ExecutionTask) {
+    setNode(task.task_id)
+    setRole('')
+  }
+  function edge(source: string, target: string, label: string) {
+    const from = endpoints.get(source)
+    const to = endpoints.get(target)
+    if (!from || !to) return null
+    const nodeStyle = 'flex-1 rounded border px-2 py-1 break-words hover:bg-muted text-foreground'
+    return (
+      <div className="flex items-center gap-1 py-1 text-xs">
+        <button type="button" className={nodeStyle} onClick={() => focus(from)}>
+          {from.goal}
+        </button>
+        <span className="max-w-[35%] text-center break-words">{label} →</span>
+        <button type="button" className={nodeStyle} onClick={() => focus(to)}>
+          {to.goal}
+        </button>
+      </div>
+    )
+  }
+  const content = (
     <>
-      {tasks.map((task) => (
-        <TaskRow
-          key={JSON.stringify([conversationId, task.task_id, task.attempt_id, task.goal_revision])}
-          {...props}
-          task={task}
-          agents={agents}
-          parent={byId.get(task.parent_task_id ?? task.follows ?? '')}
-        />
-      ))}
-      {execution.pending_approvals
-        .filter((a) => !a.task_id || !byId.has(a.task_id))
-        .map(renderApproval)}
-      {execution.active_runs.map(
-        (run) =>
-          run.text &&
-          !matches(run) && (
-            <p
-              className="line-clamp-2"
-              key={JSON.stringify([run.session_id, run.run_id, run.attempt_id])}
+      <div className="flex flex-wrap items-center gap-1 py-1">
+        {(['tasks', 'agents', 'tools', 'files', 'results'] as const).map((key) => (
+          <Button
+            key={key}
+            variant={view === key ? 'secondary' : 'ghost'}
+            size="xs"
+            aria-pressed={view === key}
+            onClick={() => setView(key)}
+          >
+            {t(key)}
+          </Button>
+        ))}
+        {props.host !== undefined && (
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() =>
+              props.host
+                ? usePanelStore.getState().close()
+                : usePanelStore.setState({ view: { type: 'execution', conversationId } })
+            }
+          >
+            {t(props.host ? 'collapse' : 'expand')}
+          </Button>
+        )}
+      </div>
+      <div className="flex flex-wrap gap-1 pb-2">
+        <select
+          className={selectClass}
+          aria-label={t('root')}
+          value={root}
+          onChange={(e) => {
+            setRoot(e.target.value)
+            setNode('')
+          }}
+        >
+          <option value="">{t('root')}</option>
+          {all
+            .filter((task) => task.task_id === task.root_task_id)
+            .map((task) => (
+              <option key={task.task_id} value={task.task_id}>
+                {task.goal}
+              </option>
+            ))}
+        </select>
+        <select
+          className={selectClass}
+          aria-label={t('node')}
+          value={node}
+          onChange={(e) => setNode(e.target.value)}
+        >
+          <option value="">{t('node')}</option>
+          {scope.map((task) => (
+            <option key={task.task_id} value={task.task_id}>
+              {task.goal}
+            </option>
+          ))}
+        </select>
+        <select
+          className={selectClass}
+          aria-label={t('role')}
+          value={role}
+          onChange={(e) => setRole(e.target.value)}
+        >
+          <option value="">{t('role')}</option>
+          {Array.from(new Map(all.map((task) => [task.agent_id, name(task)])), ([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
+          ))}
+        </select>
+        {view === 'agents' && (
+          <>
+            <select
+              className={selectClass}
+              aria-label={t('kind')}
+              value={kind}
+              onChange={(e) => setKind(e.target.value)}
             >
-              {run.text}
-            </p>
-          ),
+              <option value="">{t('kind')}</option>
+              {(['subscribe', 'request', 'reply', 'publish'] as const).map((value) => (
+                <option key={value} value={value}>
+                  {t(value)}
+                </option>
+              ))}
+            </select>
+            <input
+              type="datetime-local"
+              className={selectClass}
+              aria-label={t('since')}
+              value={since}
+              onChange={(e) => setSince(e.target.value)}
+            />
+          </>
+        )}
+      </div>
+      {!tasks.length && <p>{t('empty')}</p>}
+      {view === 'agents' && (
+        <>
+          {tasks.map((task) => {
+            const parent = endpoints.get(task.parent_task_id ?? '')
+            return (
+              <div className="border-t py-1 break-words" key={task.task_id}>
+                <strong className="text-foreground">
+                  {parent && name(parent) + ' → '}
+                  {name(task)}
+                </strong>
+                <span className="mx-2 font-mono text-xs">{task.instance_id}</span>
+                {task.goal}
+              </div>
+            )
+          })}
+          {links.map((link) => (
+            <div key={link.id}>
+              {edge(link.source_task_id, link.recipient_task_id, t(link.kind))}
+              <p className="break-words text-xs">
+                {link.topic} · {link.created_at}
+              </p>
+            </div>
+          ))}
+        </>
       )}
+      {view === 'tools' &&
+        (calls.length
+          ? calls.map((call) => (
+              <p key={call.id}>
+                {call.name} · {call.id}
+              </p>
+            ))
+          : tasks.length > 0 && <p>{t('empty')}</p>)}
+      {view === 'results' &&
+        (results.length
+          ? results.map((task) => (
+              <TaskResult key={task.result_ref} client={props.client} task={task} />
+            ))
+          : tasks.length > 0 && <p>{t('empty')}</p>)}
+      {view === 'files' &&
+        tasks.map((task) => (
+          <details
+            key={task.task_id}
+            open={fileTask === task.task_id}
+            onToggle={(event) => {
+              if (event.currentTarget.open) setFileTask(task.task_id)
+              else setFileTask((prev) => (prev === task.task_id ? '' : prev))
+            }}
+          >
+            <summary className="cursor-pointer">{task.goal}</summary>
+            {fileTask === task.task_id && (
+              <FileHistory key={execution.cursor} client={props.client} taskId={task.task_id} />
+            )}
+          </details>
+        ))}
+      <div hidden={view !== 'tasks'}>
+        {scope.map((task) =>
+          (['start_after', 'submit_after'] as const).map((gate) =>
+            task[gate].map((id) =>
+              selected.has(id) || selected.has(task.task_id) ? (
+                <div key={task.task_id + gate + id}>
+                  {edge(id, task.task_id, t(gate === 'start_after' ? 'startAfter' : 'submitAfter'))}
+                </div>
+              ) : null,
+            ),
+          ),
+        )}
+        {tasks.map((task) => (
+          <TaskRow
+            key={JSON.stringify([
+              conversationId,
+              task.task_id,
+              task.attempt_id,
+              task.goal_revision,
+            ])}
+            {...props}
+            task={task}
+            agents={agents}
+            parent={endpoints.get(task.parent_task_id ?? task.follows ?? '')}
+          />
+        ))}
+        {execution.pending_approvals
+          .filter((a) => !a.task_id || !all.some((task) => task.task_id === a.task_id))
+          .map(renderApproval)}
+        {execution.active_runs.map(
+          (run) =>
+            run.text &&
+            (!run.task_id || selected.has(run.task_id)) &&
+            !matches(run) && (
+              <p
+                className="line-clamp-2"
+                key={JSON.stringify([run.session_id, run.run_id, run.attempt_id])}
+              >
+                {run.text}
+              </p>
+            ),
+        )}
+      </div>
     </>
   )
+  return props.host ? createPortal(content, props.host) : content
 }
 
 function TaskRow({
@@ -107,7 +344,10 @@ function TaskRow({
   const dependencies =
     mode === 'delegate'
       ? execution.tasks?.filter(
-          (other) => other.root_task_id === task.root_task_id && other.status !== 'cancelled',
+          (other) =>
+            task.root_task_id !== null &&
+            other.root_task_id === task.root_task_id &&
+            other.status !== 'cancelled',
         )
       : undefined
   return (
@@ -158,6 +398,16 @@ function TaskRow({
           </Button>
         )}
       </div>
+      <details className="text-xs text-muted-foreground">
+        <summary className="cursor-pointer">{t('attempts')}</summary>
+        {execution.roots
+          .filter((run) => run.task_id === task.task_id)
+          .map((run) => (
+            <p className="break-words" key={run.attempt_id}>
+              {run.created_at} · {run.attempt_id} · {run.status}
+            </p>
+          ))}
+      </details>
       {text && <p className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">{text}</p>}
       {execution.pending_approvals.filter(same).map(renderApproval)}
       {open && (

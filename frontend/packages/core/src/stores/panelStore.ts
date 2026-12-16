@@ -40,6 +40,7 @@ export interface AttachmentPanelInfo {
 
 export type PanelView =
   | { type: 'closed' }
+  | { type: 'execution'; conversationId: string }
   | {
       type: 'tool'
       toolName: string

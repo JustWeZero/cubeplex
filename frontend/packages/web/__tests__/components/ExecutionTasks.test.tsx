@@ -99,3 +99,82 @@ it('keeps replies, retry and follow-up bound to the selected task after reorderi
     ]),
   )
 })
+
+it('keeps root selection across agent and result views and escapes unsupported output', async () => {
+  const client = createApiClient('')
+  client.setWorkspaceId('ws')
+  const data = '<img src=x onerror="alert(1)">'
+  vi.stubGlobal('fetch', async () =>
+    Response.json({
+      result_id: 'result-B',
+      type: 'table',
+      schema_version: '99',
+      data,
+      artifacts: [],
+      producer: { instance_id: 'instance-B', attempt_id: 'attempt-B' },
+      validation: { status: 'unknown', source: 'unknown' },
+    }),
+  )
+  const b = { ...task('B'), status: 'completed' as const, result_ref: 'result-B' }
+  const { container } = render(
+    <NextIntlClientProvider locale="en" messages={en}>
+      <ExecutionTasks
+        client={client}
+        workspaceId="ws"
+        conversationId="conv"
+        execution={{
+          tasks: [task('A'), b],
+          roots: [],
+          pending_approvals: [],
+          active_runs: [],
+          cursor: '1',
+        }}
+        renderApproval={() => null}
+      />
+    </NextIntlClientProvider>,
+  )
+  fireEvent.change(screen.getByLabelText('Root task'), { target: { value: 'B' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Agents' }))
+  expect(screen.queryByText('instance-A')).toBeNull()
+  expect(screen.getByText('instance-B')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Results' }))
+  expect(await screen.findByText(data)).toBeTruthy()
+  expect(container.querySelector('img')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Tasks' }))
+  expect(screen.queryByRole('article', { name: 'A' })).toBeNull()
+})
+
+it('navigates an explicit prerequisite and retains that node when opening files', async () => {
+  const client = createApiClient('')
+  client.setWorkspaceId('ws')
+  const load = vi.fn(async () => Response.json([]))
+  vi.stubGlobal('fetch', load)
+  const report = { ...task('Report'), root_task_id: 'Source', start_after: ['Source'] }
+  render(
+    <NextIntlClientProvider locale="en" messages={en}>
+      <ExecutionTasks
+        client={client}
+        workspaceId="ws"
+        conversationId="conv"
+        execution={{
+          tasks: [task('Source'), report],
+          roots: [],
+          pending_approvals: [],
+          active_runs: [],
+          cursor: '2',
+        }}
+        renderApproval={() => null}
+      />
+    </NextIntlClientProvider>,
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Source' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Files' }))
+  fireEvent.click(screen.getByText('Source', { selector: 'summary' }))
+  await waitFor(() =>
+    expect(load).toHaveBeenCalledWith(
+      '/api/v1/ws/ws/file-operations?task_id=Source&limit=25&offset=0',
+      expect.objectContaining({ cache: 'no-store' }),
+    ),
+  )
+  expect(load).toHaveBeenCalledTimes(1)
+})

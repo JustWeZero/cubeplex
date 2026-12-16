@@ -38,7 +38,7 @@ Each task above the message box shows its goal, role, status and available resul
 
 - **Follow up** sends a separate task to the same instance. It keeps the original task running.
 - **Delegate** creates a child task for a specialist in a new instance. Under **Dependencies**, choose tasks from the same branch of work. **Wait before starting** delays execution until the selected result is ready. **Wait before submitting** allows preparation but holds the final result.
-- **Cancel task** also cancels unfinished tasks delegated from it. Separate follow-ups and other branches continue.
+- **Cancel task and children** also cancels unfinished tasks delegated from it. Separate follow-ups and other branches continue.
 - **Retry** starts a new attempt for a failed task. The task keeps its original role version and allows up to three retries.
 
 ### Choose a specialist and instance
@@ -217,6 +217,17 @@ This access is read-only: the agent cannot delete artifacts through it.
 ## Reconnecting to a conversation
 
 With multi-agent execution enabled, the conversation shows the number of active runs and pending approvals above the input. Use `?task_id=…` or `?instance_id=…` on a conversation link to narrow the counts. Removing the filter reloads all runs and approvals you can see. Reopening the page loads the current state. After a connection drops, the page resumes from the last update it applied. If that position has expired or your access changes, it reloads the state you can still see. Live text may skip fragments during a disconnect. The saved reply appears when it is available.
+
+## Explore task and agent activity
+
+Use **Open side panel** to expand the list above the message box. Choose a root task, task or role. The selection stays in place when you switch views. The same controls work with the keyboard and on narrow screens.
+
+- **Tasks** shows parent tasks and explicit dependencies. Expand **Attempts** to see earlier runs. Stopping a reply targets its run. Cancelling a task also affects its unfinished children. **Checking outcome** means the final outcome is still unknown.
+- **Agents** shows instances and delegation. Filter subscriptions and the latest 100 visible deliveries by type or start time. Arrows point from source to recipient. A message does not create a task dependency.
+- **Tools** lists calls from loaded conversation history for the selected tasks. **Files** opens the task’s managed operation log. Select **File history** to follow a file across tasks.
+- **Results** retrieves the current authorized version. Version 1 JSON arrays of objects can appear as tables. Rows with only a text `label` and a nonnegative numeric `value` appear as bars. Other formats and unknown versions appear as text. File links download the referenced version.
+
+Under `/api/v1/ws/{workspace_id}/conversations/{cid}`, request `GET /graph` for tasks, instances, attempts, and links. Add `?root_task_id=…` to restrict the graph or use `GET /runs/{run_id}/graph` for the root containing a run. Resume `GET /stream` with the decimal `cursor` as `Last-Event-ID`. Apply a fresh graph on updates. Deduplicate by `event_id` and advance only after applying the update. Discard cached data and reload on HTTP 409, `snapshot_required` or an access change.
 
 ## Task results and managed files
 
