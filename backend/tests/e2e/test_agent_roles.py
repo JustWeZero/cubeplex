@@ -277,6 +277,32 @@ async def test_worker_runs_pinned_roles_after_republish(
     assert len(history["messages"]) == 4
     assert all(root["status"] == "completed" for root in history["roots"])
 
+    import json
+    from contextlib import aclosing
+
+    from cubeplex.auth.dependencies import request_context
+    from cubeplex.models import User
+    from cubeplex.streams.conversation_view import ConversationView
+
+    async with session_factory() as db:
+        user = await db.get(User, four_layer_admin_and_member[1][2])
+        assert user
+        view = ConversationView(cid, await request_context(ws, user, db))
+    fragments = {}
+    async with aclosing(view.stream(0)) as stream:
+        async for frame in stream:
+            if frame.startswith(":"):
+                break
+            event = json.loads(frame.split("data: ")[1])
+            if event["type"] == "text_delta":
+                assert frame.startswith("data: ")
+                parts = fragments.setdefault(event["attempt_id"], [])
+                assert event["data"]["fragment_no"] == len(parts) + 1
+                parts.append(event["data"]["text"])
+    assert {key: "".join(parts) for key, parts in fragments.items()} == {
+        r["attempt_id"]: "done" for r in history["roots"]
+    }
+
 
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_revoked_branch(

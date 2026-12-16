@@ -34,6 +34,7 @@ from cubeplex.repositories.steering_message import SteeringMessageRepository
 from cubeplex.services.conversation_execution import ResolvedExecution
 from cubeplex.services.worker_approval import resume_answer
 from cubeplex.services.worker_control import listen
+from cubeplex.streams import worker_fragments
 from cubeplex.streams.conversation_events import append_event
 from cubeplex.streams.execution_adapter import execute_session, require_host_success
 from cubeplex.workers.context import InstanceCompaction, enqueue_summary, prepare_context
@@ -206,8 +207,21 @@ async def _prompt(
                 message=attempt.intent["content"],
             )
         async with asyncio.TaskGroup() as tasks:
+            client = await stack.enter_async_context(worker_fragments.cache())
+            streaming = True
 
-            def on_event(event: AgentEvent) -> None:
+            async def on_event(event: AgentEvent) -> None:
+                nonlocal streaming
+                if (
+                    streaming
+                    and isinstance(event, MessageUpdateEvent)
+                    and event.stream_event.type == "text_delta"
+                    and event.stream_event.delta
+                ):
+                    streaming = await worker_fragments.publish(
+                        client, attempt.id, event.stream_event.delta
+                    )
+
                 if (
                     isinstance(event, MessageUpdateEvent)
                     and event.stream_event.type == "text_delta"

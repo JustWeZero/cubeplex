@@ -23,6 +23,7 @@ from cubeplex.models.conversation_execution import ConversationExecutionAdmissio
 from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.repositories import ConversationRepository
 from cubeplex.services.history_window import load_history_window
+from cubeplex.streams import worker_fragments
 from cubeplex.utils.time import utc_isoformat
 
 
@@ -266,7 +267,9 @@ class ConversationView:
         return conv.event_cursor
 
     async def stream(self, cursor: int) -> AsyncGenerator[str]:
+        offsets: dict[str, int] = {}
         while True:
+            attempts: list[ExecutionAttempt] = []
             # Never keep a connection open while waiting for a slow consumer.
             async with db.async_session_maker() as session:
                 try:
@@ -292,9 +295,41 @@ class ConversationView:
                         else None
                     )
                     frame = ""
+                    # Flush cached text before the durable terminal event. While caught up,
+                    # only poll attempts still running and visible to this subscriber.
+                    if event is None:
+                        attempts = list(
+                            await session.scalars(
+                                self.attempts().where(ExecutionAttempt.status == "running")
+                            )
+                        )
+                    elif (
+                        event.attempt_id
+                        and event.event_type.startswith("run_")
+                        and event.event_type not in {"run_running", "run_queued"}
+                    ):
+                        attempt = await session.scalar(
+                            self.attempts().where(ExecutionAttempt.id == event.attempt_id)
+                        )
+                        if attempt:
+                            attempts = [attempt]
             if frame:
                 yield frame
                 return
+            for row in attempts:
+                offset = offsets.get(row.id, 0)
+                chunks = await worker_fragments.read(row.id, offset)
+                for index, chunk in enumerate(chunks, offset + 1):
+                    offsets[row.id] = index
+                    fragment = {
+                        "conversation_id": self.conversation_id,
+                        "session_id": row.session_id,
+                        "run_id": row.run_id,
+                        "attempt_id": row.id,
+                        "type": "text_delta",
+                        "data": {"fragment_no": index, "text": chunk},
+                    }
+                    yield f"data: {json.dumps(fragment, ensure_ascii=False)}\n\n"
             if event is None:
                 cursor = watermark
                 yield ": heartbeat\n\n"
