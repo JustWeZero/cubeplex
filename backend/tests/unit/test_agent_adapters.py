@@ -12,7 +12,7 @@ from cubeplex.services.agent_adapters.wire import Rejected, Run
     [
         ("workflow", "/info", {"mode": "workflow"}),
         ("chatflow", "/info", {"mode": "advanced-chat"}),
-        ("agent", "/info", {"mode": "agent-chat"}),
+        ("agent", "/info", {"mode": "agent"}),
         (
             "hermes",
             "/v1/capabilities",

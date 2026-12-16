@@ -22,12 +22,13 @@ async def test_explicit_external_admission(
     path = base + "/agents/" + role
     await admin.post(path + "/publish", json={"name": "v1"})
     cid = (await member.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
-    root = (
+    parent = (
         await member.post(
             f"{base}/conversations/{cid}/messages",
             json={"content": "private", "client_message_id": "new"},
         )
-    ).json()["task_id"]
+    ).json()
+    root = parent["task_id"]
     url = f"{base}/tasks/{root}/external"
     body: dict[str, Any] = {
         "client_message_id": "1",
@@ -69,3 +70,130 @@ async def test_explicit_external_admission(
             },
         )
     ).status_code == 409
+
+    import respx
+
+    from cubeplex.models import ExecutionAttempt
+    from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
+    from cubeplex.workers.step import execute_step
+
+    async def claim(record: dict[str, Any]) -> ExecutionLease:
+        async with session_factory.begin() as db:
+            row = await db.get(ExecutionAttempt, record["attempt_id"])
+            assert row
+            row.queue = row.id
+            repo = ExecutionAttemptRepository(db)
+            cmd = await repo.reserve(row.queue)
+            assert cmd
+            lease = await repo.claim(cmd)
+            assert lease
+        return lease
+
+    monkeypatch.setitem(config.multi_agent, "external", {})
+    with respx.mock(assert_all_called=False) as network:
+        await execute_step(await claim(task))
+        assert not network.calls
+    assert (await member.get(status)).json()["state"] == "denied"
+
+    from cubeplex.credentials.encryption import FernetBackend
+    from cubeplex.credentials.keys import parse_vault_keys
+    from cubeplex.repositories.credential import CredentialRepository
+    from cubeplex.services.credential import CredentialService
+    from cubeplex.workers.files import Publish, mutate
+
+    root_lease = await claim(parent)
+    async with session_factory.begin() as db:
+        assert await ExecutionAttemptRepository(db).start(root_lease)
+        credentials = CredentialService(
+            CredentialRepository(db, org_id=root_lease.org_id),
+            FernetBackend(parse_vault_keys(config.get("auth.vault_key"))),
+            org_id=root_lease.org_id,
+            actor_user_id=uid,
+        )
+        target["credential_id"] = await credentials.stage_create(
+            kind="agent_adapter", name="remote", plaintext="test-key"
+        )
+    target["allow_attachment"] = True
+    monkeypatch.setitem(config.multi_agent, "external", {"writer": target})
+    file = await mutate(
+        root_lease, "file", Publish(name="report", content="abc", expected_version=0)
+    )
+    assert file["outcome"] == "success"
+    body["attachment"] = {"file_id": file["file_id"], "version": 1}
+    card = {
+        "supportedInterfaces": [
+            {
+                "url": "https://service.invalid",
+                "protocolBinding": "HTTP+JSON",
+                "protocolVersion": "1.0",
+            }
+        ],
+        "defaultInputModes": ["text/plain"],
+    }
+
+    for key in ("timeout", "success", "late"):
+        child = (await member.post(url, json={**body, "client_message_id": key})).json()
+        child_url = f"{base}/tasks/{child['task_id']}"
+        with respx.mock as network:
+            network.get("https://service.invalid/.well-known/agent-card.json").respond(json=card)
+            submitted = network.post("https://service.invalid/message:send")
+            if key == "timeout":
+                submitted.mock(side_effect=httpx.ReadTimeout)
+            else:
+
+                async def reply(
+                    request: httpx.Request,
+                    key: str = key,
+                    child_url: str = child_url,
+                    child: dict[str, Any] = child,
+                ) -> httpx.Response:
+                    if key == "late":
+                        with respx.mock(assert_all_called=False) as local:
+                            local.post(url__startswith="http://test/").pass_through()
+                            await member.post(
+                                child_url + "/cancel",
+                                json={
+                                    "attempt_id": child["attempt_id"],
+                                    "goal_revision": child["goal_revision"],
+                                },
+                            )
+                    return httpx.Response(
+                        200,
+                        json={
+                            "message": {
+                                "role": "ROLE_AGENT",
+                                "parts": [{"text": "published"}],
+                                "contextId": "session",
+                            }
+                        },
+                    )
+
+                submitted.mock(side_effect=reply)
+            await execute_step(await claim(child))
+            call = submitted.calls.last.request
+            assert call.headers["authorization"] == "Bearer test-key"
+            assert b"private" not in call.content and b"YWJj" in call.content
+        evidence = (await member.get(child_url + "/external")).json()
+        result = (await member.get(child_url)).json()
+        if key == "timeout":
+            assert evidence["state"] == "unknown"
+            assert result["status"] == "failed"
+            assert (
+                await member.post(
+                    child_url + "/retry",
+                    json={
+                        "attempt_id": child["attempt_id"],
+                        "goal_revision": child["goal_revision"],
+                    },
+                )
+            ).status_code == 409
+        elif key == "late":
+            assert result["status"] == "cancelled" and result["result_ref"] is None
+            assert evidence["state"] == "success"
+        else:
+            assert result["result"] == "published"
+            log = (await member.get(f"{base}/file-operations?file_id={file['file_id']}")).json()
+            assert [row["outcome"] for row in log if row["task_id"] == child["task_id"]] == [
+                "unknown",
+                "success",
+            ]

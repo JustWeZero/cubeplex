@@ -31,7 +31,6 @@ class Run:
     remote_id: str | None = None
     attachment: bytes | None = None
     variable: str = "query"
-
     actor: str | None = None
 
 

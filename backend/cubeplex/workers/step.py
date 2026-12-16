@@ -114,6 +114,11 @@ async def _prompt(
     answer: dict[str, Any] | None,
     actor: str,
 ) -> HitlRequest | None:
+    if "external_operation" in attempt.intent:
+        from cubeplex.services.agent_adapters.execution import dispatch
+
+        await dispatch(lease, attempt, actor)
+        return None
     backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
     async with async_session_maker() as db:
         snap = await load_llm_snapshot(db, attempt.org_id, backend)
