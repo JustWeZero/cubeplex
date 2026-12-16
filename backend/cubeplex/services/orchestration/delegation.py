@@ -28,7 +28,7 @@ class Delegate(Assignment):
 
 
 async def handoff(
-    scope: TaskScope, task_id: str, body: Delegate, snapshot: LLMSnapshot
+    scope: TaskScope, task_id: str, body: Delegate, snapshot: LLMSnapshot, *, external: bool = False
 ) -> dict[str, Any]:
     session = scope.db
     ctx = scope.ctx
@@ -44,7 +44,7 @@ async def handoff(
             conversation_id=parent.conversation_id,
             actor_user_id=ctx.user.id,
             namespace="web",
-            source_id=f"delegate:{task_id}:{body.client_message_id}",
+            source_id=f"{'external' if external else 'delegate'}:{task_id}:{body.client_message_id}",
             intent=UserMessageIntent(content=body.content),
             snapshot=snapshot,
             route=MessageRoute(agent_id=body.agent_id, instance_policy="new"),
@@ -58,6 +58,8 @@ async def handoff(
         raise HTTPException(409) from exc
     attempt = admitted.attempt
     assert attempt and attempt.task_id
+    if not admitted.created and ("external_operation" in attempt.intent) != external:
+        raise HTTPException(409)
     task, _ = await scope.load(attempt.task_id)
     if admitted.created:
         task.parent_task_id = parent.id

@@ -130,6 +130,8 @@ class TaskScope:
         from cubeplex.models import ExecutionDispatch
         from cubeplex.services.orchestration.dependencies import changed
 
+        if "external_operation" in old.intent:
+            raise HTTPException(409, "External operations require a new explicit delegation")
         if expected != old.id:
             if (
                 content is None

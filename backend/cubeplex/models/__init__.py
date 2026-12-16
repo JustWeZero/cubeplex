@@ -28,6 +28,7 @@ from cubeplex.models.egress_ref import EgressRef  # noqa: F401
 from cubeplex.models.embedding_job import EmbeddingJob, EmbeddingJobState
 from cubeplex.models.execution_attempt import ExecutionAttempt, ExecutionDispatch
 from cubeplex.models.external_identity import ExternalIdentity
+from cubeplex.models.external_operation import ExternalOperation
 from cubeplex.models.im_connector import (
     IMConnectorAccount,
     IMIdentityLink,
@@ -104,6 +105,7 @@ __all__ = [
     "AgentDelivery",
     "AgentTask",
     "AgentResult",
+    "ExternalOperation",
     "FileOperation",
     "ExecutionAttempt",
     "ExecutionDispatch",

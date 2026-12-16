@@ -9,6 +9,7 @@ from cubeplex import db
 from cubeplex.auth.context import RequestContext
 from cubeplex.auth.dependencies import require_member
 from cubeplex.llm.snapshot import load_llm_snapshot
+from cubeplex.services.agent_adapters.registry import ExternalRequest, Operations, admit
 from cubeplex.services.orchestration.delegation import Delegate, handoff
 from cubeplex.services.orchestration.inbox import inbox, publish, subscribe
 from cubeplex.services.orchestration.tasks import TaskScope, describe
@@ -47,6 +48,28 @@ async def delegate(task_id: str, body: Delegate, ctx: Member, request: Request) 
     async with db.async_session_maker.begin() as session:
         scope = TaskScope(session, ctx)
         return await handoff(scope, task_id, body, snapshot)
+
+
+@router.post("/{task_id}/external")
+async def external(
+    task_id: str, body: ExternalRequest, ctx: Member, request: Request
+) -> dict[str, Any]:
+    async with db.async_session_maker() as reader:
+        snapshot = await load_llm_snapshot(reader, ctx.org_id, request.app.state.encryption_backend)
+    async with db.async_session_maker.begin() as session:
+        return await admit(TaskScope(session, ctx), task_id, body, snapshot)
+
+
+@router.get("/{task_id}/external")
+async def external_status(task_id: str, ctx: Member) -> dict[str, Any]:
+    async with db.async_session_maker() as session:
+        await TaskScope(session, ctx).load(task_id)
+        op = await Operations(session, org_id=ctx.org_id, workspace_id=ctx.workspace_id).lookup(
+            task_id
+        )
+        if not op:
+            raise HTTPException(404)
+        return {"operation_id": op.id, "target": op.target, "state": op.state}
 
 
 @router.post("/{task_id}/retry")
