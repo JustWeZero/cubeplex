@@ -112,6 +112,9 @@ class ConversationView:
                     )
                 )
             ).all()
+            from cubeplex.services.orchestration.tasks import task_views
+
+            tasks = await task_views(session, attempts)
             history = await load_history_window(
                 session,
                 self.conversation_id,
@@ -183,6 +186,7 @@ class ConversationView:
                 "execution_generation": conversation.execution_generation,
                 "cursor": str(conversation.event_cursor),
                 "roots": roots,
+                "tasks": tasks,
                 "active_runs": [
                     root
                     for root in roots

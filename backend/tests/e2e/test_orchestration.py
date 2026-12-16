@@ -1,0 +1,109 @@
+"""Task controls operate on authorized branches, independently of foreground turns."""
+
+from typing import Any, Literal
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from cubeplex.config import config
+from cubeplex.models import ExecutionAttempt
+from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
+from tests.e2e.conftest import DEFAULT_WS_ID
+
+
+def test_cancel_branch(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [DEFAULT_WS_ID])
+    base = f"/api/v1/ws/{DEFAULT_WS_ID}"
+    cid = client.post(f"{base}/conversations", params={"multi_agent": True}).json()["id"]
+    path = f"{base}/conversations/{cid}"
+    goal = {"client_message_id": cid, "content": "report"}
+    root = client.post(f"{path}/messages", json=goal).json()
+    assert root.get("task_id")
+    assert client.post(f"{path}/messages", json=goal).json() == root
+    tasks = f"{base}/tasks/{root['task_id']}"
+    body = {"client_message_id": "child", "content": "collect", "agent_id": "supervisor"}
+    child = client.post(f"{tasks}/delegate", json=body)
+    assert child.status_code == 200, child.text
+    assert child.json()["parent_task_id"] == root["task_id"]
+    assert client.post(f"{tasks}/delegate", json=body).json() == child.json()
+    other = client.post(
+        f"{path}/messages", json={**goal, "client_message_id": cid + "-other"}
+    ).json()
+    expected = {"goal_revision": 1, "attempt_id": root["attempt_id"]}
+    assert client.post(f"{tasks}/cancel", json=expected).status_code == 200
+    assert client.post(f"{tasks}/cancel", json=expected).status_code == 200
+    snapshot = client.get(f"{path}/bootstrap").json()
+    assert {t["task_id"]: t["status"] for t in snapshot["tasks"]} == {
+        root["task_id"]: "cancelled",
+        child.json()["task_id"]: "cancelled",
+        other["task_id"]: "queued",
+    }
+
+
+@pytest.mark.asyncio
+async def test_dependencies_and_retry(
+    member_client: tuple[httpx.AsyncClient, str],
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, ws = member_client
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    cid = (await client.post(f"{base}/conversations", params={"multi_agent": True})).json()["id"]
+    root = (
+        await client.post(
+            f"{base}/conversations/{cid}/messages",
+            json={"client_message_id": cid, "content": "coordinate"},
+        )
+    ).json()
+    path = f"{base}/tasks"
+
+    async def child(key: str, **deps: list[str]) -> dict[str, Any]:
+        res = await client.post(
+            f"{path}/{root['task_id']}/delegate",
+            json={
+                "agent_id": "supervisor",
+                "client_message_id": key,
+                "content": key,
+                **deps,
+            },
+        )
+        assert res.status_code == 200, res.text
+        return res.json()
+
+    a = await child("evidence")
+    b = await child("report", start_after=[a["task_id"]])
+    c = await child("prepare", submit_after=[a["task_id"]])
+    assert b["status"] == "blocked" and c["status"] == "queued"
+
+    async def finish(task: dict[str, Any], status: Literal["completed", "failed"]) -> None:
+        async with session_factory.begin() as session:
+            row = await session.get(ExecutionAttempt, task["attempt_id"])
+            assert row
+            row.queue = uuid4().hex
+            repo = ExecutionAttemptRepository(session)
+            cmd = await repo.reserve(row.queue)
+            assert cmd
+            lease = await repo.claim(cmd)
+            assert lease and await repo.start(lease)
+            assert await repo.finish(lease, status)
+            assert not await repo.finish(lease, status)
+
+    async def current(task: dict[str, Any]) -> dict[str, Any]:
+        return (await client.get(f"{path}/{task['task_id']}")).json()
+
+    await finish(c, "completed")
+    assert (await current(c))["status"] == "preparing"
+    await finish(a, "failed")
+    assert (await current(b))["status"] == "blocked"
+    url = f"{path}/{a['task_id']}/retry"
+    body = {"attempt_id": a["attempt_id"], "goal_revision": 1}
+    retry = (await client.post(url, json=body)).json()
+    assert retry["attempt_id"] != a["attempt_id"]
+    assert (await client.post(url, json=body)).json() == retry
+    await finish(retry, "completed")
+    assert (await current(c))["status"] == "completed"
+    assert (await current(b))["status"] == "queued"

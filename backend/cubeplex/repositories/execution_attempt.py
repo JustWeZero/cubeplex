@@ -61,6 +61,10 @@ class ExecutionAttemptRepository:
         await self.db.flush()
 
     async def _event(self, attempt: ExecutionAttempt, actor: str) -> None:
+        if attempt.status == "completed":
+            from cubeplex.services.orchestration.dependencies import complete
+
+            await complete(self.db, attempt)
         await append_event(
             self.db,
             attempt.conversation_id,

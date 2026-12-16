@@ -2,8 +2,7 @@
 
 from dataclasses import dataclass
 
-from sqlalchemy import select
-from sqlmodel import col
+from sqlmodel import col, select
 
 from cubeplex.llm.snapshot import ModelPreset
 from cubeplex.models import AgentConfig
@@ -36,7 +35,24 @@ async def bind_instance(
     instances: InstanceRepository, conversation_id: str, user_id: str, route: MessageRoute
 ) -> Binding:
     if route.task_id is not None or route.goal_revision is not None:
-        raise LookupError("unknown task")
+        from cubeplex.models.agent_task import AgentTask
+        from cubeplex.models.execution_attempt import ExecutionAttempt
+
+        match = await instances.session.scalar(
+            select(AgentTask)
+            .join(ExecutionAttempt, col(ExecutionAttempt.id) == AgentTask.attempt_id)
+            .where(
+                AgentTask.id == route.task_id,
+                AgentTask.actor_user_id == user_id,
+                AgentTask.workspace_id == instances.workspace_id,
+                AgentTask.org_id == instances.org_id,
+                AgentTask.conversation_id == conversation_id,
+                AgentTask.goal_revision == route.goal_revision,
+                ExecutionAttempt.instance_id == route.recipient_instance_id,
+            )
+        )
+        if not match or match.cancelled:
+            raise LookupError("unknown task")
     target = route.recipient_instance_id
     if (target and route.instance_policy not in (None, "reuse")) or (
         not target and route.instance_policy == "reuse"
