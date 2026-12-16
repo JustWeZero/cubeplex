@@ -73,6 +73,39 @@ it('stops the upstream call when the preview client disconnects', async () => {
   expect(response.writableFinished).toBe(false)
 })
 
+it('stops reading an unfinished upload when the preview deadline expires', async () => {
+  vi.stubEnv('CUBEPLEX_AGENT_PREVIEW_TIMEOUT_SECONDS', '1')
+  let cancelled = false
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"message":"'))
+    },
+    cancel() {
+      cancelled = true
+    },
+  })
+  const init = { method: 'POST', body: stream, duplex: 'half' }
+  const request = new Request(`http://frontend.invalid${path}`, init)
+  const params = Promise.resolve({ wsId: 'ws-1', id: 'adef-2' })
+  const result = await POST(request, { params })
+  expect(result.status).toBe(504)
+  expect(cancelled).toBe(true)
+})
+
+it('passes 32,000 escaped characters and preserves the backend retry delay', async () => {
+  const payload = '{"message":"' + '\\ud83d\\ude00'.repeat(32_000) + '"}'
+  const request = new Request(`http://frontend.invalid${path}`, { method: 'POST', body: payload })
+  const result = POST(request, { params: Promise.resolve({ wsId: 'ws-1', id: 'adef-2' }) })
+  const [received, response] = await incoming()
+  expect(await text(received)).toBe(payload)
+  response.writeHead(503, { 'retry-after': '15' })
+  response.end('{"detail":"Busy"}')
+  const error = await result
+  expect(error.status).toBe(503)
+  expect(error.headers.get('retry-after')).toBe('15')
+  await expect(error.json()).resolves.toEqual({ detail: 'Busy' })
+})
+
 it.each(['headers', 'body'])('times out stalled %s and accepts the next preview', async (phase) => {
   vi.stubEnv('CUBEPLEX_AGENT_PREVIEW_TIMEOUT_SECONDS', '1')
   const stalled = preview({})
