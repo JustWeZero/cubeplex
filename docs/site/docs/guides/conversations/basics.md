@@ -239,7 +239,7 @@ Use `GET /managed-files/{file_id}/versions/{version}` to download an authorized 
 
 ## Delegate to an external service
 
-Outbound calls and inbound A2A requests are independently disabled by default. Administrators can add the following settings to the active backend environment on the API and workers. Replace the example IDs and endpoint, use an organization vault entry of kind `agent_adapter` for the bearer token, and enable only the required direction. The published role and its current access policy still apply.
+Outbound calls and inbound A2A requests are independently disabled by default. Administrators can add the following settings to the active backend environment on the API and workers. Replace the example IDs and endpoint and enable only the required direction. Use the [adapter credential command](../../deployment/backend-config.md#adapter-credentials) to store the token as an `agent_adapter` entry in the vault of the organization that owns the workspace. Put the returned reference in `credential_id`. The published role and its current access policy still apply.
 
 ```yaml
 multi_agent:

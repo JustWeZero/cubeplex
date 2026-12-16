@@ -243,6 +243,26 @@ Compose 和 Helm 分别用独立的池消费 `interactive` 和 `agent,external,b
 
 发生故障时，API 不会代跑排队任务。`multi_agent.max_queued_per_workspace` 默认为 32 条排队或等待启动的交互及智能体请求。队列满后，新请求返回 429，查询和取消仍可用。派发器恢复后会核对每次尝试已保存的截止时间。回退时清空工作空间列表并重启 API，排空或取消剩余任务后再停止派发器和 Worker。保留历史和待派发记录。
 
+### 适配器凭据
+
+在目标部署的后端容器中运行运维命令。API 和 Worker 必须使用同一数据库和 `auth.vault_key`。将 `cubeplex` 替换为预期数据库名，将 `acme` 替换为工作空间所属组织的 slug。命令会核对配置和实际连接的数据库名，无法用此参数切换数据库。
+
+在不回显的提示符下输入令牌原文。每个 Dify 应用、Hermes 服务或需要认证的 A2A 服务使用独立名称。
+
+```bash
+docker compose exec backend python -m cubeplex.cli admin adapter-credential \
+  --database cubeplex --org-slug acme --name writer
+```
+
+命令只输出新建的 `cred-…` 引用。将它填入 `multi_agent.external.writer.credential_id`。重复创建同名条目会失败。若要保留引用并轮换令牌，将下面的 `cred-example` 换成现有引用。非交互运行时关闭容器 TTY，使用 `--token-stdin` 从受保护的文件或密钥管理器读取单个令牌。
+
+```bash
+docker compose exec -T backend python -m cubeplex.cli admin adapter-credential \
+  --database cubeplex --org-slug acme --rotate cred-example --token-stdin < /run/secrets/writer
+```
+
+在 Kubernetes 中运行同一条 `python -m cubeplex.cli` 命令，交互输入时在前面加上 `kubectl exec -it POD -c backend --`，从标准输入读取时使用 `kubectl exec -i POD -c backend --`。省略 `Bearer ` 前缀。请勿将令牌写进命令行参数、YAML 或日志。轮换只接受指定组织内的 `agent_adapter` 条目，会影响使用该引用的所有绑定。
+
 ### 内网慢模型
 
 为 API、派发器和两个 Worker 池设置相同的配置并重启。以下示例允许本地模型连续静默 660 秒，每次尝试总计可用 20 分钟。

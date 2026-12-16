@@ -3,6 +3,7 @@
 Subcommands:
 
 - ``cubeplex admin grant-admin / revoke-admin`` — operator user-role mgmt
+- ``cubeplex admin adapter-credential`` — create or rotate an external agent token
 - ``cubeplex export-api-docs`` — portable API reference and OpenAPI schema
 - ``cubeplex seed-mcp-templates`` — idempotently upsert the v1 MCP
   connector templates into the database; reads

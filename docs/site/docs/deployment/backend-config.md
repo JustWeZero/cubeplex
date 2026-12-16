@@ -260,6 +260,26 @@ Retry with the same ID, content and routing fields. Changing the target on a ret
 
 During outages the API never runs queued work. The default `multi_agent.max_queued_per_workspace` is 32 queued or blocked interactive and agent requests. A full queue rejects new requests with 429. Reads and cancellation remain available. The dispatcher checks each saved deadline when it resumes. To roll back, clear the workspace list and restart the API. Drain or cancel remaining work before stopping the dispatcher and workers. Retain the history and pending deliveries.
 
+### Adapter credentials
+
+Run the operator command in a backend container connected to the intended deployment. The API and workers must share the database and `auth.vault_key`. Replace `cubeplex` with the expected database name and `acme` with the slug of the organization that owns the workspace. The command checks the configured and connected database names. It cannot select a different database.
+
+Enter the raw token at the hidden prompt. Use a distinct name for each Dify app, Hermes server or authenticated A2A service.
+
+```bash
+docker compose exec backend python -m cubeplex.cli admin adapter-credential \
+  --database cubeplex --org-slug acme --name writer
+```
+
+The command prints only the new `cred-…` reference. Copy it to `multi_agent.external.writer.credential_id`. Creating the same name again fails. To rotate the token in place, replace `cred-example` below with the existing reference. For non-interactive use, redirect one token from a protected file or a secret manager with `--token-stdin` and disable the container TTY.
+
+```bash
+docker compose exec -T backend python -m cubeplex.cli admin adapter-credential \
+  --database cubeplex --org-slug acme --rotate cred-example --token-stdin < /run/secrets/writer
+```
+
+On Kubernetes, run the same `python -m cubeplex.cli` command with `kubectl exec -it POD -c backend --` for the prompt or `kubectl exec -i POD -c backend --` for stdin. Omit the `Bearer ` prefix. Keep tokens out of arguments, YAML and logs. Rotation accepts only an `agent_adapter` entry in the named organization and affects every binding using that reference.
+
 ### Slow models on a private network
 
 Set the same values on the API, dispatcher and both worker pools, then restart them. In this example a local model can be silent for up to 660 seconds and each attempt has a 20-minute budget.
