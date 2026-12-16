@@ -123,12 +123,7 @@ class TaskScope:
         revision: int,
         content: str | None = None,
     ) -> ExecutionAttempt:
-        from datetime import timedelta
-        from uuid import uuid4
-
         from cubeplex.config import multi_agent_enabled
-        from cubeplex.models import ExecutionDispatch
-        from cubeplex.services.orchestration.dependencies import changed
 
         if expected != old.id:
             if (
@@ -189,53 +184,82 @@ class TaskScope:
             await self.execution.check_worker_capacity()
         except WorkerQueueFullError as exc:
             raise HTTPException(429) from exc
-        run_id = str(uuid4())
-        admission = ConversationExecutionAdmission(
-            org_id=task.org_id,
-            workspace_id=task.workspace_id,
-            conversation_id=task.conversation_id,
-            actor_user_id=task.actor_user_id,
-            source_kind="task_revision" if content is not None else "task_retry",
-            source_id=old.id,
-            run_id=run_id,
-            execution_generation=previous.execution_generation,
-            resolved_execution=previous.resolved_execution,
-        )
-        self.db.add(admission)
-        await self.db.flush()
-        now = datetime.now(UTC)
-        attempt = ExecutionAttempt(
-            org_id=task.org_id,
-            workspace_id=task.workspace_id,
-            conversation_id=task.conversation_id,
-            admission_id=admission.id,
-            run_id=run_id,
-            agent_id=old.agent_id,
-            agent_version=old.agent_version,
-            task_id=task.id,
-            session_id=old.session_id,
-            instance_id=old.instance_id,
-            queue=old.queue,
-            intent=intent,
-            deadline=now + timedelta(minutes=15),
-        )
-        from cubeplex.services.orchestration.dependencies import ready
 
-        if not await ready(self.db, task, task.start_after):
-            attempt.status = "blocked"
-        self.db.add(attempt)
-        task.attempt_id = attempt.id
-        task.result_ref = None
-        task.result = None
-        await self.db.flush()
-        self.db.add(
-            ExecutionDispatch(
-                org_id=task.org_id,
-                workspace_id=task.workspace_id,
-                attempt_id=attempt.id,
-                expected_generation=admission.execution_generation,
-                available_at=now,
-            )
+        return await enqueue_attempt(
+            self.db,
+            task,
+            old,
+            previous,
+            intent,
+            "task_revision" if content is not None else "task_retry",
+            old.id,
         )
-        await changed(self.db, task, attempt)
-        return attempt
+
+
+async def enqueue_attempt(
+    db: AsyncSession,
+    task: AgentTask,
+    old: ExecutionAttempt,
+    previous: ConversationExecutionAdmission,
+    intent: dict[str, Any],
+    kind: str,
+    source_id: str,
+    delay: int = 0,
+) -> ExecutionAttempt:
+    from datetime import timedelta
+    from uuid import uuid4
+
+    from cubeplex.models import ExecutionDispatch
+    from cubeplex.services.orchestration.dependencies import changed
+
+    run_id = str(uuid4())
+    admission = ConversationExecutionAdmission(
+        org_id=task.org_id,
+        workspace_id=task.workspace_id,
+        conversation_id=task.conversation_id,
+        actor_user_id=task.actor_user_id,
+        source_kind=kind,
+        source_id=source_id,
+        run_id=run_id,
+        execution_generation=previous.execution_generation,
+        resolved_execution=previous.resolved_execution,
+    )
+    db.add(admission)
+    await db.flush()
+    now = datetime.now(UTC)
+    attempt = ExecutionAttempt(
+        org_id=task.org_id,
+        workspace_id=task.workspace_id,
+        conversation_id=task.conversation_id,
+        admission_id=admission.id,
+        run_id=run_id,
+        agent_id=old.agent_id,
+        agent_version=old.agent_version,
+        task_id=task.id,
+        session_id=old.session_id,
+        instance_id=old.instance_id,
+        queue="agent" if kind == "inbox" else old.queue,
+        intent=intent,
+        deadline=now + timedelta(minutes=15),
+    )
+    from cubeplex.services.orchestration.dependencies import ready
+
+    if not await ready(db, task, task.start_after):
+        attempt.status = "blocked"
+    db.add(attempt)
+    task.attempt_id = attempt.id
+    db.add(task)
+    task.result_ref = None
+    task.result = None
+    await db.flush()
+    db.add(
+        ExecutionDispatch(
+            org_id=task.org_id,
+            workspace_id=task.workspace_id,
+            attempt_id=attempt.id,
+            expected_generation=admission.execution_generation,
+            available_at=now + timedelta(seconds=delay),
+        )
+    )
+    await changed(db, task, attempt)
+    return attempt

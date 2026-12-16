@@ -116,6 +116,11 @@ async def _prompt(
 ) -> HitlRequest | None:
     backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
     async with async_session_maker() as db:
+        if attempt.intent.get("inbox_for"):
+            from cubeplex.services.orchestration.wake import pending as pending_messages
+
+            if not await pending_messages(db, attempt):
+                raise PermissionError("Inbox delivery expired or revoked")
         snap = await load_llm_snapshot(db, attempt.org_id, backend)
     model = build_chain_model(
         snap,

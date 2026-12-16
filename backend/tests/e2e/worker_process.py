@@ -13,6 +13,20 @@ from cubeplex.workers.celery_app import app
 def provider(*args: Any, **kwargs: Any) -> FauxProvider:
     model = FauxProvider(provider_id="worker")
     model.set_responses([faux_assistant_message([faux_text("worker reply")], stop_reason="stop")])
+    if os.getenv("MODE") == "read_inbox":
+
+        def reviewed(messages: Any, *args: Any) -> Any:
+            assert "inspect receipt" in str(messages)
+            return faux_assistant_message("receipt reviewed")
+
+        model.set_responses(
+            [
+                faux_assistant_message(
+                    faux_tool_call("read_task_inbox", {}), stop_reason="tool_use"
+                ),
+                reviewed,
+            ]
+        )
     if os.getenv("MODE") == "files":
         model.set_responses(
             [
