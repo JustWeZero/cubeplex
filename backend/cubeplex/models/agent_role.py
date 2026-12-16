@@ -61,6 +61,7 @@ class AgentInstance(CubeplexBase, OrgScopedMixin, table=True):
     )
 
     conversation_id: str = Field(foreign_key="conversations.id", ondelete="CASCADE")
+    pending_summary: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     actor_user_id: str = Field(max_length=20)
     agent_id: str = Field(max_length=20)
     revision_id: str | None = Field(default=None, foreign_key="agent_revisions.id")

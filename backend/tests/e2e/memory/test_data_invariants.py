@@ -275,3 +275,37 @@ async def test_personal_soft_cap_evicts_oldest(
     assert "pref-new" in contents
     # At least one of the early items should have been archived.
     assert len(contents & {"pref-0", "pref-1", "pref-2"}) == 2
+
+
+async def test_role_memory_private_across_users_and_roles(
+    db_session: AsyncSession,
+    seed_user: User,
+    seed_workspace: Workspace,
+    seed_other_workspace_user: User,
+) -> None:
+    def repo(user: User, agent_id: str | None) -> MemoryRepository:
+        return MemoryRepository(
+            db_session,
+            user_id=user.id,
+            org_id=seed_workspace.org_id,
+            workspace_id=seed_workspace.id,
+            agent_id=agent_id,
+        )
+
+    own = repo(seed_user, "writer")
+    service = MemoryService(
+        own, user_id=seed_user.id, org_id=seed_workspace.org_id, workspace_id=seed_workspace.id
+    )
+    item = await service.create(
+        CreateMemoryInput(
+            scope=MemoryScope.PERSONAL, type=MemoryType.PREFERENCE, content="Draft privately"
+        )
+    )
+    assert await repo(seed_user, "writer").get(item.id)
+    for other in (
+        repo(seed_other_workspace_user, "writer"),
+        repo(seed_user, "reader"),
+        repo(seed_user, None),
+    ):
+        assert await other.get(item.id) is None
+        assert await other.list() == []

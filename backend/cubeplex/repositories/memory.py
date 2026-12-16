@@ -43,9 +43,11 @@ class MemoryRepository:
         user_id: str,
         org_id: str | None,
         workspace_id: str | None,
+        agent_id: str | None = None,
         auto_commit: bool = True,
     ) -> None:
         self.session = session
+        self.agent_id = agent_id
         self.user_id = user_id
         self.org_id = org_id
         self.workspace_id = workspace_id
@@ -64,6 +66,7 @@ class MemoryRepository:
             # Orphans (workspace_id NULL) are not injectable/readable in-app.
             return (
                 item.owner_user_id == self.user_id
+                and item.agent_id == self.agent_id
                 and self.workspace_id is not None
                 and item.workspace_id == self.workspace_id
             )
@@ -79,6 +82,7 @@ class MemoryRepository:
             clauses.append(
                 (MemoryItem.scope == MemoryScope.PERSONAL)
                 & (MemoryItem.owner_user_id == self.user_id)
+                & (MemoryItem.agent_id == self.agent_id)
                 & (MemoryItem.workspace_id == self.workspace_id)
             )
         if (scope is None or scope == MemoryScope.WORKSPACE) and self.workspace_id:

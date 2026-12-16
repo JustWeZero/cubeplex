@@ -162,7 +162,7 @@ def create_memory_tools(
                     confidence=args.confidence,
                     status=args.status,
                 )
-            except LookupError as exc:
+            except (MemoryPermissionError, LookupError) as exc:
                 result = {"status": "error", "error": str(exc)}
             except MemoryScreenError as exc:
                 result = {"status": "rejected", "error": str(exc)}

@@ -67,6 +67,8 @@ class MemoryService:
             )
             if not membership or membership.role != Role.ADMIN:
                 raise MemoryPermissionError("workspace memory requires workspace admin")
+        if scope == MemoryScope.ORG and self.repo.agent_id:
+            raise MemoryPermissionError("role cannot modify organization memory")
         if scope == MemoryScope.ORG and not self.org_id:
             raise MemoryPermissionError("org memory requires org context")
 
@@ -101,6 +103,7 @@ class MemoryService:
             org_id=org_id,
             workspace_id=workspace_id,
             owner_user_id=owner_user_id,
+            agent_id=self.repo.agent_id if owner_user_id else None,
             type=inp.type,
             content=inp.content,
             confidence=inp.confidence,
