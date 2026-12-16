@@ -39,7 +39,14 @@ def tool_identities(specs: list[MCPRuntimeConnectorSpec]) -> dict[str, str]:
 async def pin_capabilities(
     db: AsyncSession, org_id: str, workspace_id: str, user_id: str, draft: dict[str, Any]
 ) -> dict[str, Any]:
-    tools = set(draft["tools"]) - {"ask_user", *(t.name for t in list_builtin_tools())}
+    tools = set(draft["tools"]) - {
+        "ask_user",
+        "memory_search",
+        "memory_save",
+        "memory_update",
+        "read_instance_history",
+        *(t.name for t in list_builtin_tools()),
+    }
     identities = {}
     if tools:
         specs = await effective_connector_service(db, org_id).list_runtime_specs(

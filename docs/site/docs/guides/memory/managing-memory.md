@@ -49,6 +49,8 @@ There is no permanent-delete button in the Memory Center — archiving is the wa
 
 ### Cleaning up after a project pivot
 
+Only workspace administrators can create, edit, or archive workspace memories. After losing admin access, members can still read them.
+
 If your team changes tech stacks or renames a project, some workspace memories will be outdated. Open the **Workspace** tab, scan for project facts that no longer apply, and archive them. To replace one with corrected content, ask the agent to update it in conversation.
 
 ### Reviewing agent corrections
@@ -61,12 +63,12 @@ New members automatically benefit from workspace and organization memory. They d
 
 ## Who can manage which memories
 
-Access depends on the memory scope. Within a scope, anyone who can see an item can also archive or update it — there is no separate "creator only" or "admin only" restriction on memory:
+Access depends on the memory scope and your current role.
 
 | Memory scope | Who can view | Who can archive/update |
 |---|---|---|
 | Personal | Only you | Only you |
-| Workspace | All members of that workspace | All members of that workspace |
+| Workspace | All members of that workspace | Workspace administrators |
 | Organization | All members of that organization | All members of that organization |
 
 ## Tips

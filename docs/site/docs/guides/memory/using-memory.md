@@ -7,6 +7,14 @@ title: Using Memory
 
 Memory is **enabled by default** for every workspace. The agent automatically recalls relevant memories and stores new ones as you chat. You can turn memory on or off for a workspace under **Settings → Memory → Enable memory**. When disabled, conversations skip memory recall, saving, post-turn reflection, and background consolidation (existing memories remain viewable and archivable in Settings). This page covers how to actively shape what the agent remembers when memory is enabled.
 
+Only workspace administrators can save, edit, or archive workspace memories. Members can read them.
+
+## Multi-agent conversations
+
+Published roles need explicit permission to use `memory_save`, `memory_search`, `memory_update`, or `read_instance_history`. Personal memories belong to one user and role in this workspace. Instances of the same role can reuse them for that user. Each instance can page through its own original conversation history only. Losing workspace or role access blocks further reads.
+
+The worker schedules a summary at about 40% of the available input budget, raises priority at 60%, and can summarize synchronously at 70%. A new turn applies a background summary only if the earlier messages and previous summary still match. New messages remain available in full. A failed background summary leaves the previous summary and original messages intact.
+
 ## Teaching the agent
 
 The most direct way to create a memory is to tell the agent to remember something:

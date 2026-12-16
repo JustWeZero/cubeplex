@@ -36,6 +36,8 @@ def _item(
 
 
 class _FakeRepo:
+    agent_id: str | None = None
+
     def __init__(self) -> None:
         self.items: list[Any] = []
         self.archived: list[str] = []

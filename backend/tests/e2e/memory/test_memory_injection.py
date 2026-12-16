@@ -105,11 +105,11 @@ async def test_personal_preference_isolated_to_workspace(
 
 @pytest.mark.asyncio
 async def test_workspace_procedure_applies_for_second_member(
-    member_client: tuple[httpx.AsyncClient, str],
+    authenticated_client: tuple[httpx.AsyncClient, str],
     second_member_client: tuple[httpx.AsyncClient, str],
 ) -> None:
     """User A saves a workspace procedure; user B (same ws) sees it applied."""
-    client_a, ws_id = member_client
+    client_a, ws_id = authenticated_client
     client_b, ws_id_b = second_member_client
     assert ws_id == ws_id_b
 
