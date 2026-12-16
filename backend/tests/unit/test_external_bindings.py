@@ -22,6 +22,11 @@ def test_authenticated_service_keeps_its_grant_on_the_configured_endpoint(
     monkeypatch.setitem(config.multi_agent, "external", {"writer": target})
     service = resolve("writer", "ws", "member", "writer")
     assert service.timeout_seconds == 20
+    # A queued call or continuation from before the loopback options were introduced.
+    previous = "af84263c9174a94aa1cf910fc791e00346c0b8b6ac508ffbb2e912cd21d59778"
+    assert service.digest() == previous
+    assert service.model_copy(update={"timeout_seconds": 30}).digest() != previous
+    assert service.model_copy(update={"allow_loopback_http": True}).digest() != previous
     assert service.permits(httpx.URL("https://service.example/v1/runs"))
     assert not service.permits(httpx.URL("https://other.example/v1/runs"))
     assert not service.permits(httpx.URL("https://service.example/v11/runs"))

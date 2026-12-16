@@ -25,9 +25,10 @@ class Binding(BaseModel):
     endpoint: str
     credential_id: str | None = Field(default=None, min_length=1)
     enabled: bool = False
-    allow_loopback_http: bool = False
-    allow_anonymous: bool = False
-    timeout_seconds: int = Field(default=20, ge=1, le=900)
+    # Default transport options must preserve the binding hash of queued calls.
+    allow_loopback_http: bool = Field(False, exclude_if=lambda value: not value)
+    allow_anonymous: bool = Field(False, exclude_if=lambda value: not value)
+    timeout_seconds: int = Field(20, ge=1, le=900, exclude_if=lambda value: value == 20)
     allow_attachment: bool = False
     variable: str = Field("query", pattern=r"^[A-Za-z_][A-Za-z_0-9]{0,63}$")
 
