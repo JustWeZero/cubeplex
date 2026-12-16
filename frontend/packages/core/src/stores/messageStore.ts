@@ -2253,7 +2253,7 @@ function executionSnapshot(
     }
     return run
   })
-  return { cursor, roots, active_runs: runs, pending_approvals }
+  return { cursor, roots, tasks: bootstrap.tasks, active_runs: runs, pending_approvals }
 }
 
 function withoutKey<T>(map: Record<string, T>, id: string) {

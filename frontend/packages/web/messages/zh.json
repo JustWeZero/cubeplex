@@ -2046,6 +2046,29 @@
   "workspacesPage": {
     "title": "工作区"
   },
+  "executionTasks": {
+    "following": "追问「{goal}」",
+    "dependencies": "依赖任务",
+    "independent": "无依赖",
+    "startAfter": "收到结果后开始",
+    "submitAfter": "收到结果后提交",
+    "follow": "追问",
+    "delegate": "委派",
+    "cancel": "取消任务",
+    "retry": "重试",
+    "submit": "发送",
+    "parent": "来自「{goal}」",
+    "failedAction": "无法更新此任务，请确认状态后重试。",
+    "queued": "排队中",
+    "running": "运行中",
+    "waiting": "等待回复",
+    "completed": "已完成",
+    "failed": "失败",
+    "cancelled": "已取消",
+    "reconciling": "正在核对结果",
+    "blocked": "等待依赖",
+    "preparing": "准备中"
+  },
   "conversationPage": {
     "notFoundTitle": "找不到该对话",
     "notFoundBody": "它可能已被删除，或归属于其他工作区。",

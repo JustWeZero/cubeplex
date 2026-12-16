@@ -18,6 +18,8 @@ export type AgentTarget = { agent_id: string } & (
 )
 
 export interface SendMessageRequest {
+  task_id?: string
+  goal_revision?: number
   agent_id?: string
   instance_policy?: AgentTarget['instance_policy']
   recipient_instance_id?: string

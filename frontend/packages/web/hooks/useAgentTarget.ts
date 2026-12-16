@@ -12,7 +12,7 @@ export function useAgentTarget(
   const scope = JSON.stringify([wsId, user, cid])
   const [choice, setChoice] = useState<{ scope: string; value?: AgentTarget }>()
   const { data, error, mutate } = useSWR(
-    wsId ? ['agentTargets', scope, last?.instance_id] : null,
+    wsId && user ? ['agentTargets', scope, last?.instance_id] : null,
     async () => {
       const api = agentApi(wsId!)
       const [agents, instances] = await Promise.all([api.list(), cid ? api.instances(cid) : []])

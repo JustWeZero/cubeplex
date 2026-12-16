@@ -52,7 +52,78 @@ export interface ExecutionRun {
   status: string
 }
 
+export interface ExecutionTask {
+  task_id: string
+  parent_task_id: string | null
+  root_task_id: string
+  follows: string | null
+  start_after: string[]
+  submit_after: string[]
+  goal_revision: number
+  goal: string
+  result: string | null
+  agent_id: string
+  instance_id: string
+  session_id: string
+  run_id: string
+  attempt_id: string
+  status:
+    | 'queued'
+    | 'running'
+    | 'waiting'
+    | 'completed'
+    | 'failed'
+    | 'cancelled'
+    | 'reconciling'
+    | 'blocked'
+    | 'preparing'
+}
+
+export type TaskAction =
+  | { kind: 'retry' | 'cancel' }
+  | { kind: 'follow'; content: string; client_message_id: string }
+  | {
+      kind: 'delegate'
+      content: string
+      client_message_id: string
+      agent_id: string
+      start_after: string[]
+      submit_after: string[]
+    }
+
+export async function submitTaskAction(
+  client: ApiClient,
+  conversationId: string,
+  task: ExecutionTask,
+  action: TaskAction,
+): Promise<void> {
+  if (action.kind === 'follow') {
+    await startMessageRun(client, conversationId, action.content, undefined, {
+      client_message_id: action.client_message_id,
+      recipient_instance_id: task.instance_id,
+      instance_policy: 'reuse',
+      task_id: task.task_id,
+      goal_revision: task.goal_revision,
+    })
+    return
+  }
+  const path = `/api/v1/tasks/${encodeURIComponent(task.task_id)}`
+  const body =
+    action.kind === 'delegate'
+      ? {
+          agent_id: action.agent_id,
+          start_after: action.start_after,
+          submit_after: action.submit_after,
+          content: action.content,
+          client_message_id: action.client_message_id,
+        }
+      : { goal_revision: task.goal_revision, attempt_id: task.attempt_id }
+  const response = await client.post(`${path}/${action.kind}`, body)
+  if (!response.ok) throw await toApiError(response)
+}
+
 export interface ExecutionSnapshot {
+  tasks?: ExecutionTask[]
   cursor: string
   roots: ExecutionRun[]
   active_runs: ExecutionRun[]
