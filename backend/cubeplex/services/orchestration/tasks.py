@@ -110,8 +110,13 @@ class TaskScope:
         for child in children:
             await self.cancel(*await self.load(child))
 
-    async def retry(
-        self, task: AgentTask, old: ExecutionAttempt, expected: str
+    async def restart(
+        self,
+        task: AgentTask,
+        old: ExecutionAttempt,
+        expected: str,
+        revision: int,
+        content: str | None = None,
     ) -> ExecutionAttempt:
         from datetime import timedelta
         from uuid import uuid4
@@ -121,24 +126,71 @@ class TaskScope:
         from cubeplex.services.orchestration.dependencies import changed
 
         if expected != old.id:
-            if old.intent.get("retry_of") == expected:
+            if (
+                content is None
+                and old.intent.get("retry_of") == expected
+                and revision == task.goal_revision
+            ) or (
+                content is not None
+                and old.intent.get("revision_of") == expected
+                and revision + 1 == task.goal_revision
+                and old.intent["content"] == content
+            ):
                 return old
             raise HTTPException(409)
-        if not multi_agent_enabled(task.workspace_id) or old.status != "failed" or task.cancelled:
+        if (
+            not multi_agent_enabled(task.workspace_id)
+            or task.cancelled
+            or revision != task.goal_revision
+        ):
+            raise HTTPException(409)
+        if content is None and old.status != "failed":
+            raise HTTPException(409)
+        if content is not None and (
+            not content.strip()
+            or old.status not in {"queued", "waiting", "running", "preparing", "blocked", "failed"}
+        ):
             raise HTTPException(409)
         retries = int(old.intent.get("retries", 0))
-        if retries >= 3:
+        if retries >= 3 and content is None:
             raise HTTPException(409)
         previous = await self.db.get(ConversationExecutionAdmission, old.admission_id)
         if not previous or previous.run_stop_requested_at:
             raise HTTPException(409)
+        intent = old.intent.copy()
+        intent.pop("retry_of", None)
+        intent.pop("revision_of", None)
+        if content is not None:
+            if old.status not in {"failed", "preparing"}:
+                await self.execution.stop_run(
+                    conversation_id=task.conversation_id,
+                    run_id=old.run_id,
+                    actor_user_id=task.actor_user_id,
+                    now=datetime.now(UTC),
+                )
+            task.goal_revision += 1
+            intent.update(content=content, revision_of=old.id, retries=0)
+            for name in ("start_after", "submit_after"):
+                refreshed = {}
+                for key in getattr(task, name):
+                    source, _ = await self.load(key)
+                    refreshed[key] = source.goal_revision
+                setattr(task, name, refreshed)
+        else:
+            intent.update(retry_of=old.id, retries=retries + 1)
+        from cubeplex.services.conversation_execution import WorkerQueueFullError
+
+        try:
+            await self.execution.check_worker_capacity()
+        except WorkerQueueFullError as exc:
+            raise HTTPException(429) from exc
         run_id = str(uuid4())
         admission = ConversationExecutionAdmission(
             org_id=task.org_id,
             workspace_id=task.workspace_id,
             conversation_id=task.conversation_id,
             actor_user_id=task.actor_user_id,
-            source_kind="task_retry",
+            source_kind="task_revision" if content is not None else "task_retry",
             source_id=old.id,
             run_id=run_id,
             execution_generation=previous.execution_generation,
@@ -159,9 +211,13 @@ class TaskScope:
             session_id=old.session_id,
             instance_id=old.instance_id,
             queue=old.queue,
-            intent={**old.intent, "retry_of": old.id, "retries": retries + 1},
+            intent=intent,
             deadline=now + timedelta(minutes=15),
         )
+        from cubeplex.services.orchestration.dependencies import ready
+
+        if not await ready(self.db, task, task.start_after):
+            attempt.status = "blocked"
         self.db.add(attempt)
         task.attempt_id = attempt.id
         task.result = None

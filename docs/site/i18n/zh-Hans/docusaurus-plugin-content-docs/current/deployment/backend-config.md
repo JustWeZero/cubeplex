@@ -218,6 +218,7 @@ API 和 Worker 使用相同的工作空间启用列表。通过 `GET /api/v1/ws/
 | --- | --- |
 | POST `/delegate` | 提供 `client_message_id`、`content` 和 `agent_id`。子任务使用独立实例，最多委派三级。可选的 `start_after` 和 `submit_after` 数组填写同一任务树中已有的任务 ID，分别限制启动和提交成果。 |
 | POST `/cancel` 或 `/retry` | 提供 `attempt_id` 和 `goal_revision`。取消覆盖子树，单独停止生成会保留已委派的任务。失败任务可使用原角色版本重试，最多三次。 |
+| POST `/revise` | 提交未完成任务的 `attempt_id`、`goal_revision` 和新 `content`，增加目标修订并替换当前尝试。对已完成任务请发起追问。 |
 | POST `/subscribe` | 提供 `source_task_id`，可选填 `topic` 和 `after`。默认游标为零。使用 `result` 主题订阅已完成的成果。 |
 | POST `/publish`、`/request` 或 `/reply` | 提供 `client_message_id` 和 `content`，可用 `expires_at` 指定带时区的过期时间。发布另填 `topic`，定向请求另填 `recipient_task_id`，唯一回复另填 `request_id`。定向消息无需订阅。 |
 | GET `/messages?after=0` | 每次最多读取 100 条有权查看的收件箱消息。将最后一条的 `sequence` 作为 `after` 继续读取。多个订阅命中同一消息只入箱一次，普通消息不会重启失败任务。 |

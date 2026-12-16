@@ -152,3 +152,28 @@ def test_authorized_inbox(client: TestClient, monkeypatch: pytest.MonkeyPatch) -
     assert client.post(url, json=response).status_code == 200
     assert client.post(url, json={**response, "client_message_id": "twice"}).status_code == 409
     assert [m["content"] for m in client.get(target + "/messages").json()] == ["finding", "because"]
+
+
+def test_goal_revision_fences_old_controls(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [DEFAULT_WS_ID])
+    base = f"/api/v1/ws/{DEFAULT_WS_ID}"
+    cid = client.post(f"{base}/conversations", params={"multi_agent": True}).json()["id"]
+    path = f"{base}/conversations/{cid}"
+    original = client.post(
+        f"{path}/messages", json={"client_message_id": cid, "content": "old"}
+    ).json()
+    endpoint = f"{base}/tasks/{original['task_id']}"
+    old_control = {"attempt_id": original["attempt_id"], "goal_revision": 1}
+    update = {**old_control, "content": "revised"}
+    new = client.post(endpoint + "/revise", json=update)
+    assert new.status_code == 200, new.text
+    assert new.json()["goal_revision"] == 2 and new.json()["goal"] == "revised"
+    assert new.json()["task_id"] == original["task_id"]
+    assert new.json()["attempt_id"] != original["attempt_id"]
+    assert client.post(endpoint + "/revise", json=update).json() == new.json()
+    assert client.post(endpoint + "/cancel", json=old_control).status_code == 409
+    assert client.post(endpoint + "/retry", json=old_control).status_code == 409
+    assert client.post(endpoint + "/revise", json={**update, "content": "other"}).status_code == 409
+    assert client.get(path + "/bootstrap").json()["tasks"] == [new.json()]

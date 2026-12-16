@@ -56,7 +56,9 @@ async def retry_task(task_id: str, body: Control, ctx: Member) -> dict[str, Any]
         task, attempt = await scope.load(task_id)
         if task.goal_revision != body.goal_revision:
             raise HTTPException(409)
-        return describe(task, await scope.retry(task, attempt, body.attempt_id))
+        return describe(
+            task, await scope.restart(task, attempt, body.attempt_id, body.goal_revision)
+        )
 
 
 class Subscription(BaseModel):
@@ -136,3 +138,18 @@ async def read_messages(task_id: str, ctx: Member, after: int = 0) -> list[dict[
     async with db.async_session_maker() as session:
         task, _ = await TaskScope(session, ctx).load(task_id)
         return await inbox(session, task, after)
+
+
+class Revision(Control):
+    content: str = Field(min_length=1, max_length=32000)
+
+
+@router.post("/{task_id}/revise")
+async def revise_task(task_id: str, body: Revision, ctx: Member) -> dict[str, Any]:
+    async with db.async_session_maker.begin() as session:
+        scope = TaskScope(session, ctx)
+        task, attempt = await scope.load(task_id)
+        current = await scope.restart(
+            task, attempt, body.attempt_id, body.goal_revision, body.content
+        )
+        return describe(task, current)
