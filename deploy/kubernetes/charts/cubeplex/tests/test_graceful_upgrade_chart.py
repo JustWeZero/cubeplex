@@ -255,3 +255,13 @@ def test_worker_pools_share_the_api_image_and_isolate_interactive(tmp_path: Path
             assert container["args"][container["args"].index("-Q") + 1] == queue
         else:
             assert "cubeplex.services.execution_dispatch" in container["args"]
+
+
+@pytest.mark.parametrize("seconds", [None, 1800])
+def test_frontend_preview_timeout(tmp_path: Path, seconds: int | None) -> None:
+    override = {"frontend": {"agentPreviewTimeoutSeconds": seconds}} if seconds else {}
+    docs = _helm_template(tmp_path, override)
+    frontend = _deployment(docs, "frontend")
+    container = frontend["spec"]["template"]["spec"]["containers"][0]
+    env = {item["name"]: item["value"] for item in container["env"]}
+    assert env["CUBEPLEX_AGENT_PREVIEW_TIMEOUT_SECONDS"] == str(seconds or 1260)

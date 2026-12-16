@@ -105,6 +105,7 @@ backend:
 
 frontend:
   replicaCount: 1
+  agentPreviewTimeoutSeconds: 1260
   strategy:
     type: RollingUpdate
     rollingUpdate:

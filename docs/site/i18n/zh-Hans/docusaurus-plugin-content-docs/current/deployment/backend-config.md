@@ -344,6 +344,14 @@ WORKER_MODEL_PROBE_SECONDS=604 uv run pytest -s tests/e2e/test_worker_model_prot
 SUPERVISOR_MODEL_PROBE_SECONDS=0.5 uv run pytest -s tests/e2e/test_supervisor_model_protocol.py --no-cov
 ```
 
+#### 通过 Web 前端测试角色草稿
+
+`POST /api/v1/ws/{ws}/agents/{id}/test` 在生成结束后一次性返回 JSON 答案。Next.js 代理默认最多等待 1,260 秒，涵盖从等待首个 token 到接收完整响应的全过程。该总时限仅适用于草稿测试。上面的模型读取超时则限制相邻两次读取之间的间隔。
+
+可在前端环境或 Compose 的 `.env` 中设置 `CUBEPLEX_AGENT_PREVIEW_TIMEOUT_SECONDS`，也可在 Helm 中设置 `frontend.agentPreviewTimeoutSeconds`。取值为 1 到 3,600 的整数，单位为秒。无效值会回退到 1,260 秒。重新创建前端容器使配置生效。请为客户端、Ingress 和沿途其他反向代理设置更长的超时时间。空闲超时过短会导致连接在收到 JSON 前关闭。
+
+客户端断开或达到时限时，前端会取消上游请求。前端代理超时返回 HTTP 504，不会自动重试 POST 请求，也不会跟随重定向。
+
 ### 监控和排空 Worker
 
 在派发器容器内运行 `python -m cubeplex.workers.monitor`。每次输出一份 JSON 快照，列出响应的 Worker、监听队列和数据库中各队列的统计值。没有响应、排队任务没有消费者、领取超时、租约过期、运行等待核对、执行结束后外部操作结果不明（`external_unknown`）或探测失败时，命令以非零状态退出。繁忙的开发 Worker 可能错过 3 秒响应窗口。连续失败时，请结合派发器就绪状态和数据库核实。

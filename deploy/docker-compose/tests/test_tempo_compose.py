@@ -156,3 +156,15 @@ def test_workers_are_opt_in_and_isolate_interactive(monkeypatch: pytest.MonkeyPa
         assert service["healthcheck"]["test"] != services["backend"]["healthcheck"]["test"]
     assert "interactive" in services["interactive"]["command"]
     assert "agent,external,background,maintenance" in services["worker"]["command"]
+
+
+@pytest.mark.parametrize("seconds", [None, "1800"])
+def test_frontend_preview_timeout(seconds: str | None, monkeypatch: pytest.MonkeyPatch) -> None:
+    key = "CUBEPLEX_AGENT_PREVIEW_TIMEOUT_SECONDS"
+    if seconds is None:
+        monkeypatch.delenv(key, raising=False)
+    else:
+        monkeypatch.setenv(key, seconds)
+    services = _compose_config("compose.yaml")["services"]
+    assert _service_env(services["frontend"])[key] == (seconds or "1260")
+    assert key not in _service_env(services["backend"])

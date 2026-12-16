@@ -362,6 +362,14 @@ To exercise discovery, delegation, result reading and a separate summary through
 SUPERVISOR_MODEL_PROBE_SECONDS=0.5 uv run pytest -s tests/e2e/test_supervisor_model_protocol.py --no-cov
 ```
 
+#### Draft tests through the web frontend
+
+`POST /api/v1/ws/{ws}/agents/{id}/test` returns a single JSON answer after generation. The Next.js proxy waits up to 1,260 seconds for the complete response, including time before the first token. This limit applies only to draft tests. The model read timeout above applies to each gap between reads.
+
+Set `CUBEPLEX_AGENT_PREVIEW_TIMEOUT_SECONDS` in the frontend environment or Compose `.env`, or set `frontend.agentPreviewTimeoutSeconds` in Helm. Use a whole number from 1 to 3,600. Invalid values fall back to 1,260. Recreate the frontend to apply changes. Allow more time on the client, ingress and any other reverse proxy along this path. A shorter idle timeout can close the connection before any JSON arrives.
+
+The frontend cancels the upstream request when the client disconnects or the limit expires. It returns HTTP 504 on timeout and never retries the POST or follows redirects.
+
 ### Monitor and drain workers
 
 Run `python -m cubeplex.workers.monitor` inside the dispatcher. Each JSON snapshot lists responding workers and their queues, plus database counts per queue. A nonzero exit signals no reply, queued work without a consumer, overdue pickup, an expired lease, a run awaiting reconciliation, an unresolved external effect after execution (`external_unknown`), or a probe failure. A busy development worker can miss the three-second reply window. Confirm repeated failures against dispatcher readiness and the database.
