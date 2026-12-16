@@ -5,6 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cubeplex.models import User
+from cubeplex.models.membership import Membership
 from cubeplex.models.memory import (
     MemoryItem,
     MemoryScope,
@@ -168,6 +169,8 @@ async def test_workspace_visible_to_member_not_outsider(
     seed_user: User,
     seed_other_workspace_user: User,
 ) -> None:
+    db_session.add(Membership(user_id=seed_user.id, workspace_id=seed_workspace.id, role="admin"))
+    await db_session.flush()
     repo_owner = MemoryRepository(
         db_session,
         user_id=seed_user.id,

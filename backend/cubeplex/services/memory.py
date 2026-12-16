@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from cubeplex.models.membership import Membership, Role
 from cubeplex.models.memory import (
     MemoryItem,
     MemoryScope,
@@ -49,19 +50,28 @@ class MemoryService:
         self.org_id = org_id
         self.workspace_id = workspace_id
 
-    def _check_write_scope(self, scope: MemoryScope) -> None:
+    async def _check_write_scope(self, scope: MemoryScope) -> None:
         if scope == MemoryScope.PERSONAL:
             # Personal is private-to-user within the current workspace only.
             if not self.workspace_id:
                 raise MemoryPermissionError("personal memory requires workspace context")
             return
-        if scope == MemoryScope.WORKSPACE and not self.workspace_id:
-            raise MemoryPermissionError("workspace memory requires workspace context")
+        if scope == MemoryScope.WORKSPACE:
+            if not self.workspace_id:
+                raise MemoryPermissionError("workspace memory requires workspace context")
+            membership = await self.repo.session.get(
+                Membership,
+                (self.user_id, self.workspace_id),
+                populate_existing=True,
+                with_for_update=True,
+            )
+            if not membership or membership.role != Role.ADMIN:
+                raise MemoryPermissionError("workspace memory requires workspace admin")
         if scope == MemoryScope.ORG and not self.org_id:
             raise MemoryPermissionError("org memory requires org context")
 
     async def create(self, inp: CreateMemoryInput) -> MemoryItem:
-        self._check_write_scope(inp.scope)
+        await self._check_write_scope(inp.scope)
         if inp.scope in (MemoryScope.WORKSPACE, MemoryScope.ORG):
             screen_shared_content(inp.content)  # raises MemoryScreenError
 
@@ -126,6 +136,7 @@ class MemoryService:
         item = await self.repo.get(memory_id)
         if item is None:
             raise LookupError("memory item not found or not accessible")
+        await self._check_write_scope(item.scope)
         if content is not None:
             if item.scope in (MemoryScope.WORKSPACE, MemoryScope.ORG):
                 screen_shared_content(content)
