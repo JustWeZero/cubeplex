@@ -14,6 +14,7 @@ from cubeplex.models import (
     Conversation,
     ExecutionAttempt,
     ExecutionDispatch,
+    User,
 )
 from cubeplex.services.conversation_execution import (
     ConversationExecutionService,
@@ -25,7 +26,7 @@ from cubeplex.services.orchestration.tasks import enqueue_attempt
 
 
 async def schedule(db: AsyncSession, delivery: AgentDelivery, message: AgentMessage) -> None:
-    """The caller holds the conversation lock, shared with cancellation and claim."""
+    """The caller serializes the actor with cancellation and claim."""
     owner = await db.get(AgentTask, delivery.recipient_task_id)
     if not owner or delivery.checkpoint_attempt_id or not multi_agent_enabled(owner.workspace_id):
         return
@@ -161,6 +162,7 @@ async def recover_inbox(db: AsyncSession) -> None:
         .join(AgentTask, col(AgentTask.id) == AgentDelivery.recipient_task_id)
         .join(ExecutionAttempt, col(ExecutionAttempt.id) == AgentTask.attempt_id)
         .join(Conversation, col(Conversation.id) == AgentTask.conversation_id)
+        .join(User, col(User.id) == AgentTask.actor_user_id)
         .where(
             col(AgentDelivery.workspace_id).in_(enabled),
             col(AgentDelivery.checkpoint_attempt_id).is_(None),
@@ -170,7 +172,9 @@ async def recover_inbox(db: AsyncSession) -> None:
         )
         .order_by(col(AgentDelivery.updated_at), col(AgentDelivery.id))
         .limit(32)
-        .with_for_update(skip_locked=True, of=Conversation)
+        # Renewal and task controls lock the actor before the conversation.
+        # Skip busy actors and let lock_live_admission lock the remaining rows in order.
+        .with_for_update(key_share=True, skip_locked=True, of=User)
     )
     for delivery, message in rows:
         delivery.updated_at = datetime.now(UTC)

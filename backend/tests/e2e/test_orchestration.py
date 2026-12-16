@@ -302,6 +302,20 @@ async def test_wake_completed_inbox_once(
     assert (await client.post(producer + "/publish", json=update)).status_code == 200
     assert not await wakes()
     monkeypatch.setitem(config.multi_agent, "max_queued_per_workspace", 32)
+    from sqlalchemy import text
+
+    from cubeplex.models import AgentTask, User
+    from cubeplex.services.orchestration.wake import recover_inbox
+
+    # A renewing worker holds the actor before it takes the conversation lock.
+    async with session_factory.begin() as holder:
+        owner = await holder.get(AgentTask, target["task_id"])
+        assert owner
+        await holder.get(User, owner.actor_user_id, with_for_update={"key_share": True})
+        async with session_factory.begin() as db:
+            await db.execute(text("SET LOCAL lock_timeout = '2s'"))
+            await recover_inbox(db)
+    assert not await wakes()
     async with session_factory.begin() as db:
         await ExecutionAttemptRepository(db).reserve("agent")
     assert len(await wakes()) == 1
