@@ -40,7 +40,18 @@ export interface HistoryWindowPage {
   has_more: boolean
 }
 
+export interface ExecutionLink {
+  id: string
+  source_task_id: string
+  recipient_task_id: string
+  kind: 'subscribe' | 'request' | 'reply' | 'publish'
+  created_at: string
+  topic: string
+  message_id?: string
+}
+
 export interface ExecutionRun {
+  created_at?: string
   agent_id?: string
   text?: string
   fragment_no?: number
@@ -55,13 +66,14 @@ export interface ExecutionRun {
 export interface ExecutionTask {
   task_id: string
   parent_task_id: string | null
-  root_task_id: string
+  root_task_id: string | null
   follows: string | null
   start_after: string[]
   submit_after: string[]
   goal_revision: number
   goal: string
   result: string | null
+  result_ref?: string | null
   agent_id: string
   instance_id: string
   session_id: string
@@ -123,6 +135,7 @@ export async function submitTaskAction(
 }
 
 export interface ExecutionSnapshot {
+  links?: ExecutionLink[]
   tasks?: ExecutionTask[]
   cursor: string
   roots: ExecutionRun[]

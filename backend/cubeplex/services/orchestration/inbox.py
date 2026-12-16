@@ -80,7 +80,7 @@ async def deliver(
 async def subscribe(
     scope: TaskScope, target_id: str, source_id: str, topic: str, after: int
 ) -> str:
-    target, _ = await scope.load(target_id)
+    target, attempt = await scope.load(target_id)
     db = scope.db
     if target.cancelled or source_id == target_id or not await visible(db, target, source_id):
         raise HTTPException(404)
@@ -102,6 +102,18 @@ async def subscribe(
             topic=topic,
         )
         db.add(row)
+        await append_event(
+            db,
+            source.conversation_id,
+            event_type="subscription_created",
+            data={},
+            actor_user_id=target.actor_user_id,
+            task_id=target_id,
+            attempt_id=attempt.id,
+            session_id=attempt.session_id,
+            run_id=attempt.run_id,
+            instance_id=attempt.instance_id,
+        )
     query = select(AgentMessage).where(
         AgentMessage.source_task_id == source_id,
         AgentMessage.kind == "publish",
@@ -241,3 +253,62 @@ async def inbox(
             if len(result) >= limit:
                 break
     return result
+
+
+async def links(db: AsyncSession, tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Project delivery metadata only when both endpoints are visible."""
+    from sqlalchemy import or_
+
+    from cubeplex.utils.time import utc_isoformat
+
+    active = [t["task_id"] for t in tasks if t["status"] != "cancelled"]
+    if not active:
+        return []
+    subscriptions = await db.scalars(
+        select(AgentSubscription)
+        .where(
+            col(AgentSubscription.source_task_id).in_(active),
+            col(AgentSubscription.recipient_task_id).in_(active),
+        )
+        .order_by(col(AgentSubscription.id))
+    )
+    edges = [
+        {
+            "source_task_id": row.source_task_id,
+            "recipient_task_id": row.recipient_task_id,
+            "kind": "subscribe",
+            "topic": row.topic,
+            "created_at": utc_isoformat(row.created_at),
+            "id": row.id,
+        }
+        for row in subscriptions
+    ]
+    messages = await db.execute(
+        select(AgentMessage, AgentDelivery)
+        .join(AgentDelivery, col(AgentDelivery.message_id) == col(AgentMessage.id))
+        .join(AgentTask, col(AgentMessage.source_task_id) == col(AgentTask.id))
+        .where(
+            col(AgentMessage.source_task_id).in_(active),
+            col(AgentDelivery.recipient_task_id).in_(active),
+            AgentMessage.source_revision == AgentTask.goal_revision,
+            or_(
+                col(AgentMessage.expires_at).is_(None),
+                col(AgentMessage.expires_at) > datetime.now(UTC),
+            ),
+        )
+        .order_by(col(AgentMessage.sequence).desc(), col(AgentDelivery.id))
+        .limit(100)
+    )
+    for msg, delivery in messages:
+        edges.append(
+            {
+                "source_task_id": msg.source_task_id,
+                "recipient_task_id": delivery.recipient_task_id,
+                "kind": msg.kind,
+                "topic": msg.topic,
+                "created_at": utc_isoformat(msg.created_at),
+                "id": delivery.id,
+                "message_id": msg.id,
+            }
+        )
+    return edges

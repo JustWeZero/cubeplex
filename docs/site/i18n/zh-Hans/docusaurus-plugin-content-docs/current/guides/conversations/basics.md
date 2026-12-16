@@ -27,7 +27,7 @@ Worker 提问时，刷新后仍可看到问题表单。点击**提交**将答复
 
 - **追问**向同一实例发送独立任务，原任务继续运行。
 - **委派**为专业角色新建实例并创建子任务。在**依赖任务**中选择同一根任务下的任务。选择**收到结果后开始**，子任务会等到所选结果就绪后再执行。选择**收到结果后提交**，子任务可以提前准备，待结果就绪后再提交。
-- **取消任务**会一并取消从该任务委派出去且尚未完成的任务。独立的追问和其他分支继续执行。
+- **取消任务和子任务**会一并取消从该任务委派出去且尚未完成的任务。独立的追问和其他分支继续执行。
 - **重试**会为失败的任务发起新的尝试，沿用原来的角色版本。每项任务最多可重试三次。
 
 ### 选择专业角色和实例
@@ -160,6 +160,17 @@ Worker 提问时，刷新后仍可看到问题表单。点击**提交**将答复
 
 启用多智能体执行后，输入框上方会显示运行中和待审批的数量。在对话链接中使用 `?task_id=…` 或 `?instance_id=…` 可缩小统计范围。移除筛选条件后，页面会重新加载你有权查看的全部运行和审批。重新打开页面时会加载当前状态。断线后，页面从上次成功应用的更新处继续接收事件。如果该位置已过期或你的权限发生变化，页面会重新加载你仍有权查看的状态。断线期间可能会漏掉部分实时文本，回复保存后即可查看。
 
+## 查看任务和智能体活动
+
+选择**在侧栏打开**，展开输入框上方的列表。可以按根任务、任务节点或角色筛选，切换视图后保留选择。窄屏和键盘用户也可以使用同一组控件。
+
+- **任务**显示父任务和显式依赖。展开**执行尝试**查看之前的运行。停止回复只针对该次运行，取消任务还会取消尚未完成的子任务。核实结果期间，最终状态仍未确定。
+- **智能体**显示实例和委派关系。可以按类型和起始时间筛选订阅以及最近 100 条可见投递记录。箭头从来源指向接收方，消息不会自动建立任务依赖。
+- **工具**列出已加载的对话历史中所选任务的工具调用。**文件**显示任务的受管操作记录。选择**文件历史**可跨任务查看同一文件的记录。
+- **成果**读取当前有权查看的版本。版本 1 的 JSON 对象数组可显示为表格。每行只有文本 `label` 和非负数值 `value` 时显示为条形图。其他格式和未知版本显示为文本。文件链接下载引用的版本。
+
+在 `/api/v1/ws/{workspace_id}/conversations/{cid}` 下调用 `GET /graph` 获取任务、实例、执行尝试和关系。添加 `?root_task_id=…` 限定根任务，或通过 `GET /runs/{run_id}/graph` 查看该次运行所在的根任务。使用十进制字符串 `cursor` 作为 `Last-Event-ID` 续传 `GET /stream`。收到更新时重新读取图，按 `event_id` 去重，成功应用后才推进游标。收到 HTTP 409、`snapshot_required` 或权限变化通知后，清空缓存并重新加载。
+
 ## 任务成果与受管文件
 
 在多智能体对话中，已完成的任务带有 `result_ref`。以下接口均以 `/api/v1/ws/{workspace_id}` 为前缀。通过 `GET /results/{result_ref}` 可读取文本或 JSON、产出方、校验状态和文件引用。任务更新可内联不超过 4 KiB 的相同成果，收件箱只收引用。校验状态为 `unknown` 表示产出方未提供可确认的校验依据。
@@ -167,6 +178,37 @@ Worker 提问时，刷新后仍可看到问题表单。点击**提交**将答复
 为专业角色发布并授权所需工具。`publish_file` 接收名称、UTF-8 文本（最多 1,000,000 个字符）和预期版本。新建时用 0。同一根任务下的任务可以共享版本。遇到冲突时，用返回的文件 ID 和 `previous_version` 调用 `read_file`，读取后再重试。`delete_file` 会记录删除操作并保留历史版本。
 
 通过 `GET /managed-files/{file_id}/versions/{version}` 下载指定版本，每次请求都会重新检查权限。使用 `GET /file-operations?task_id=…` 或 `GET /file-operations?file_id=…` 查询变更、冲突、失败和受管适配器记录的外发操作。日志默认返回 100 条，支持 `offset` 和 `limit`（1–200）。普通读取和外部 MCP 工具直接执行的变更不在此日志内。
+
+## 委派给外部服务
+
+出站调用和入站 A2A 请求各自默认关闭。管理员可在 API 与 Worker 的后端环境配置中加入以下设置。替换示例 ID 和地址，将 Bearer 令牌存入组织凭据库中类型为 `agent_adapter` 的条目，只启用所需方向。已发布角色的当前访问策略仍然生效。
+
+```yaml
+multi_agent:
+  workspace_ids: [ws-example]
+  external:
+    writer:
+      enabled: false
+      workspace_id: ws-example
+      agent_id: adef-example
+      user_ids: [user-example]
+      kind: chatflow
+      endpoint: https://dify.example/v1
+      credential_id: cred-example
+  a2a_inbound:
+    - enabled: false
+      workspace_id: ws-example
+      agent_id: adef-example
+      user_ids: [user-example]
+```
+
+Dify 的 API 地址以 `/v1` 结尾，类型可选 `workflow`、`chatflow` 或 `agent`。Workflow 接收一个文本输入，默认名为 `query`，可通过 `variable` 修改。独立的 Runs 服务使用 `hermes`，A2A 1.0 HTTP+JSON 服务使用 `a2a`。Worker 先通过只读 GET 检查服务能力，再发送任务。服务方管理当前生效的配置。
+
+在 `/api/v1/ws/{workspace_id}` 下调用 `POST /tasks/{parent_id}/external`，传入 `target`（例如 `writer`）、`agent_id`、`client_message_id` 和 `content`。默认仅发送明确指定的文本和必要的协议标识。若同一根任务下已完成的任务使用相同绑定且有远端会话，可通过 `continue_task_id` 续聊。实时追加与回调均关闭。A2A 还可通过含 `file_id` 和 `version` 的 `attachment` 发送一个不超过 1 MiB 的受管文本版本，前提是 `allow_attachment` 为 true 且能力卡声明支持 `text/plain`。
+
+通过 `GET /tasks/{child_id}/external` 单独查询远端状态。本地取消会阻止发布成果。远端能否取消取决于服务能力及是否已取得运行 ID。状态为 `unknown` 时，请先与服务方核实再发起新请求。系统禁止自动重试。
+
+如需允许已认证的入站请求，请设置 `public_base_url`，使用同一工作空间 API 下的 `/tasks/{parent_id}/a2a/{agent_id}`。父任务所有者可通过 `GET /.well-known/agent-card.json` 读取能力卡，通过 `POST /message:send` 发送一个 `ROLE_USER` 文本片段，通过 `GET /tasks/{id}` 轮询，通过 `POST /tasks/{id}:cancel` 取消。此接口不接受文件或推送通知。开放生产流量前，请在目标部署上验证这些行为。
 
 ## 提示
 

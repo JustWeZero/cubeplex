@@ -76,6 +76,7 @@ const SANDBOX_HEADER_ACTIONS: {
 ]
 
 interface AppShellProps {
+  executionHost?: (node: HTMLDivElement | null) => void
   children: ReactNode
   headerTitle?: string
   conversationId?: string
@@ -87,6 +88,7 @@ interface AppShellProps {
 }
 
 export function AppShell({
+  executionHost,
   children,
   headerTitle,
   conversationId,
@@ -109,7 +111,10 @@ export function AppShell({
   // Only offer the browser panel where the backend actually mounts /browser/*
   // (sandbox support enabled); otherwise the button opens a panel that 404s.
   const { sandboxEnabled } = useDeploymentMode()
-  const panelOpen = view.type !== 'closed'
+  const panelOpen =
+    view.type === 'execution'
+      ? executionHost !== undefined && view.conversationId === conversationId
+      : view.type !== 'closed'
   const isSandboxPanel = view.type === 'sandbox'
   // Desktop-first SSR fallback: most users are on desktop, so the mobile
   // overlay branch should not be the first paint on a 1440px session.
@@ -160,7 +165,12 @@ export function AppShell({
     }
   }, [panelOpen])
 
-  const panelContent = !panelOpen ? null : view.type === 'artifact' ? (
+  const panelContent = !panelOpen ? null : view.type === 'execution' ? (
+    <div
+      className="h-full overflow-auto p-4 pt-12 text-sm text-muted-foreground"
+      ref={executionHost}
+    />
+  ) : view.type === 'artifact' ? (
     <ArtifactPanel />
   ) : view.type === 'attachment' ? (
     <AttachmentPreviewView info={view.info} />

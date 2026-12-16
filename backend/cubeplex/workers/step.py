@@ -81,6 +81,10 @@ class WorkerInputs:
         async with async_session_maker.begin() as db:
             if not await ExecutionAttemptRepository(db).renew(self.lease):
                 return False
+            if attempt.intent.get("a2a"):
+                from cubeplex.services.agent_adapters.registry import require_inbound
+
+                require_inbound(attempt.workspace_id, actor, attempt.agent_id)
             if attempt.agent_id != "supervisor":
                 await live_tools(db, attempt, actor)
             if self.session is None:
@@ -115,6 +119,15 @@ async def _prompt(
     answer: dict[str, Any] | None,
     actor: str,
 ) -> HitlRequest | None:
+    if attempt.intent.get("a2a"):
+        from cubeplex.services.agent_adapters.registry import require_inbound
+
+        require_inbound(attempt.workspace_id, actor, attempt.agent_id)
+    if "external_operation" in attempt.intent:
+        from cubeplex.services.agent_adapters.execution import dispatch
+
+        await dispatch(lease, attempt, actor)
+        return None
     backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
     async with async_session_maker() as db:
         snap = await load_llm_snapshot(db, attempt.org_id, backend)

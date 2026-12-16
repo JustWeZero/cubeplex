@@ -1,7 +1,7 @@
 """Commit a child admission before the parent loses its right to hand off."""
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -28,13 +28,20 @@ class Delegate(Assignment):
 
 
 async def handoff(
-    scope: TaskScope, task_id: str, body: Delegate, snapshot: LLMSnapshot
+    scope: TaskScope,
+    task_id: str,
+    body: Delegate,
+    snapshot: LLMSnapshot,
+    *,
+    channel: Literal["delegate", "external", "a2a"] = "delegate",
 ) -> dict[str, Any]:
     session = scope.db
     ctx = scope.ctx
     parent, source = await scope.load(task_id)
     if (
-        parent.depth >= 3
+        "external_operation" in source.intent
+        or source.intent.get("a2a")
+        or parent.depth >= 3
         or parent.cancelled
         or source.status not in {"queued", "running", "waiting"}
     ):
@@ -44,7 +51,7 @@ async def handoff(
             conversation_id=parent.conversation_id,
             actor_user_id=ctx.user.id,
             namespace="web",
-            source_id=f"delegate:{task_id}:{body.client_message_id}",
+            source_id=f"{channel}:{task_id}:{body.client_message_id}",
             intent=UserMessageIntent(content=body.content),
             snapshot=snapshot,
             route=MessageRoute(agent_id=body.agent_id, instance_policy="new"),
@@ -58,11 +65,18 @@ async def handoff(
         raise HTTPException(409) from exc
     attempt = admitted.attempt
     assert attempt and attempt.task_id
+    if not admitted.created and (
+        ("external_operation" in attempt.intent) != (channel == "external")
+        or bool(attempt.intent.get("a2a")) != (channel == "a2a")
+    ):
+        raise HTTPException(409)
     task, _ = await scope.load(attempt.task_id)
     if admitted.created:
         task.parent_task_id = parent.id
         task.root_task_id = parent.root_task_id
         task.depth = parent.depth + 1
+        if channel == "a2a":
+            attempt.intent = {**attempt.intent, "a2a": True}
         attempt.queue = "agent"
         from cubeplex.services.orchestration.dependencies import changed, ready
 
