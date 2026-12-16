@@ -375,7 +375,7 @@ API 和 Worker 使用相同的工作空间启用列表。通过 `GET /api/v1/ws/
 | POST `/revise` | 提交未完成任务的 `attempt_id`、`goal_revision` 和新 `content`，增加目标修订并替换当前尝试。对已完成任务请发起追问。 |
 | POST `/subscribe` | 提供 `source_task_id`，可选填 `topic` 和 `after`。默认游标为零。使用 `result` 主题订阅已完成的成果。 |
 | POST `/publish`、`/request` 或 `/reply` | 提供 `client_message_id` 和 `content`，可用 `expires_at` 指定带时区的过期时间。发布另填 `topic`，定向请求另填 `recipient_task_id`，唯一回复另填 `request_id`。定向消息无需订阅。 |
-| GET `/messages?after=0` | 每次最多读取 100 条有权查看的收件箱消息。将最后一条的 `sequence` 作为 `after` 继续读取。多个订阅命中同一消息只入箱一次，普通消息不会重启失败任务。 |
+| GET `/messages?after=0` | 每次最多读取 100 条有权查看的收件箱消息。将最后一条的 `sequence` 作为 `after` 继续读取。订阅后请从该订阅的 `after`（默认 0）重新读取，按 `message_id` 去重。补投消息保留发布时的序号，可能排在已读位置之前。多个订阅命中同一消息只入箱一次，普通消息不会重启失败任务。 |
 
 Worker 读取任务消息或成果后，后续模型调用、工具操作、检查点和输出都要重新验证来源。撤销访问权限、修改来源目标或消息过期会阻止受影响的工作继续执行。已交付的答复不会被撤回，未读取该材料的工作可继续执行。
 

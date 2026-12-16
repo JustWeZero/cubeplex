@@ -66,9 +66,12 @@
   <p>{{ t("用 result_ref 填充路径中的 result_id。返回对象与内联对象格式相同。",
           "Use result_ref as result_id. The response matches the inline result format.") }}</p>
   <p>{{ t("任务收件箱每次最多返回 100 条。用最后一条的 sequence 作为下一次的 after。"
+          "订阅后，补投的旧消息可能排在已读位置之前。请从订阅时的 after（默认 0）重新读取，按 message_id 去重。"
           "只用系统通知顶层的 result_ref 回查结果。普通消息也能把 topic 设为 result，"
           "或在 content 中粘贴引用，这些都不能证明任务已完成。",
           "The task inbox returns up to 100 messages per page. Pass the last sequence as after. "
+          "An older publication can arrive behind that cursor. After subscribing, reread from "
+          "the subscription’s after value (default 0) and deduplicate by message_id. "
           "Look up results using the system notification’s top-level result_ref. "
           "An ordinary message can use the result topic or copy a reference into content. "
           "Neither proves that a task has completed.") }}</p>

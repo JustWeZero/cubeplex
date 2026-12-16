@@ -202,6 +202,15 @@ async def test_authorized_inbox(
     source = f"{base}/tasks/{sender}"
     target = f"{base}/tasks/{receiver}"
     publication = {"client_message_id": "one", "topic": "facts", "content": "finding"}
+    earlier = await create("earlier")
+    earlier_path = f"{base}/tasks/{earlier}"
+    cutoff = (await client.post(earlier_path + "/publish", json=publication)).json()
+    missed = (
+        await client.post(
+            earlier_path + "/publish",
+            json={**publication, "client_message_id": "two", "content": "backfilled"},
+        )
+    ).json()
     first = await client.post(source + "/publish", json=publication)
     assert first.status_code == 200, first.text
     for topic in ("facts", None):
@@ -250,6 +259,18 @@ async def test_authorized_inbox(
     assert [task["task_id"] for task in filtered["tasks"]] == [receiver]
     assert filtered["links"] == []
     assert [run["task_id"] for run in filtered["attempts"]] == [receiver]
+
+    # A subscription can deliver an older publication behind the page cursor.
+    current = (await client.get(target + "/messages")).json()
+    cursor = current[-1]["sequence"]
+    subscription = {"source_task_id": earlier, "after": int(cutoff["sequence"])}
+    assert (await client.post(target + "/subscribe", json=subscription)).is_success
+    assert not (await client.get(target + "/messages", params={"after": cursor})).json()
+    page = (await client.get(target + "/messages", params={"after": subscription["after"]})).json()
+    seen = {item["message_id"] for item in current}
+    assert [item["message_id"] for item in page if item["message_id"] not in seen] == [
+        missed["message_id"]
+    ]
 
     old = await client.post(
         target + "/request",

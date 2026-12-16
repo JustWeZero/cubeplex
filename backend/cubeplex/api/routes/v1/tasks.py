@@ -144,6 +144,11 @@ class Reply(Message):
 
 @router.post("/{task_id}/subscribe", response_model=SubscriptionReceipt, responses=READ_ERRORS)
 async def subscribe_task(task_id: str, body: Subscription, ctx: Member) -> dict[str, str]:
+    """Subscribe and backfill authorized publications after the supplied sequence.
+
+    After subscribing, reread the inbox from this subscription's after value (default zero).
+    Backfilled publications may precede the previous page cursor. Deduplicate by message_id.
+    """
     async with db.async_session_maker.begin() as session:
         key = await subscribe(
             TaskScope(session, ctx), task_id, body.source_task_id, body.topic or "", body.after
@@ -194,7 +199,12 @@ async def reply(task_id: str, body: Reply, ctx: Member) -> dict[str, str]:
     responses=READ_ERRORS,
 )
 async def read_messages(task_id: str, ctx: Member, after: int = 0) -> list[dict[str, Any]]:
-    """Read up to 100 visible messages strictly after the previous message sequence."""
+    """Read up to 100 visible messages strictly after a publication sequence.
+
+    Use the last sequence as after for the next page. After subscribing, restart from the
+    subscription's after value (default zero) and deduplicate by message_id. An older publication
+    can arrive behind a saved cursor.
+    """
     async with db.async_session_maker() as session:
         task, _ = await TaskScope(session, ctx).load(task_id)
         return await inbox(session, task, after)

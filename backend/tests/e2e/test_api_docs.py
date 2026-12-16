@@ -57,6 +57,11 @@ async def test_portable_docs_match_the_started_api(
     live = (await client.get("/openapi.json")).json()
     assert "/api/v1/auth/me" in live["paths"]
     assert "/api/v1/ws/{workspace_id}/results/{result_id}" in live["paths"]
+    task = "/api/v1/ws/{workspace_id}/tasks/{task_id}"
+    for suffix, method in (("/messages", "get"), ("/subscribe", "post")):
+        operation = live["paths"][task + suffix][method]
+        assert "after" in operation.get("description", "")
+        assert "message_id" in operation["description"]
     operations = [op["operationId"] for path in live["paths"].values() for op in path.values()]
     assert len(set(operations)) == len(operations), "Generated clients need unique operation IDs"
     panel = live["paths"]["/sandbox-panel/{token}/{full_path}"]

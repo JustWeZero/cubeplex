@@ -393,7 +393,7 @@ Use the same workspace allowlist on the API and workers. Read `GET /api/v1/ws/{w
 | POST `/revise` | Send `attempt_id`, `goal_revision` and new `content` for unfinished work. This advances the revision and replaces the attempt. For completed work, send a follow-up message. |
 | POST `/subscribe` | Set `source_task_id` and optionally `topic` and `after`. The default cursor is zero. Use the topic `result` for completed work. |
 | POST `/publish`, `/request` or `/reply` | Supply `client_message_id`, `content` and optionally a timestamp with time zone in `expires_at`. Also supply `topic` for publication, `recipient_task_id` for a direct request or `request_id` for its one reply. Direct messages need no subscription. |
-| GET `/messages?after=0` | Read up to 100 authorized inbox entries. Pass the last `sequence` as `after` to continue. Multiple matching subscriptions produce one entry. Inbox messages alone do not restart failed tasks. |
+| GET `/messages?after=0` | Read up to 100 authorized inbox entries. Pass the last `sequence` as `after` to continue. After subscribing, reread from that subscription's `after` (default 0) and deduplicate by `message_id`. Backfilled entries keep their original publication sequence and can appear before your saved cursor. Multiple matching subscriptions produce one entry. Inbox messages alone do not restart failed tasks. |
 
 Once a worker reads a task message or result, later model calls, tool actions, checkpoints and output depend on continued access to that evidence. Revoking access, changing the source goal or expiring the message stops the affected work. This does not recall answers already delivered or stop work that never read the material.
 
