@@ -5,7 +5,7 @@ from typing import Any
 import httpx
 import pytest
 
-from cubeplex.services.agent_adapters import dify
+from cubeplex.services.agent_adapters import cancel, dify, probe
 from cubeplex.services.agent_adapters.wire import Rejected, Run
 
 
@@ -121,3 +121,79 @@ async def test_explicit_error_is_a_terminal_rejection_even_without_a_task_id(kin
     async with stream({"event": "error", "task_id": None}) as client:
         with pytest.raises(Rejected):
             await dify.execute(client, kind, Run("query", "op"))
+
+
+@pytest.mark.parametrize(
+    ("kind", "variable", "text", "supported"),
+    [
+        ("workflow", "url", "合规", True),
+        ("workflow", "query", "ok", False),
+        ("workflow", "url", "long", False),
+        ("chatflow", "query", "ok", False),
+        ("agent", "query", "ok", False),
+    ],
+)
+async def test_required_text_field_is_checked_before_sending(
+    kind: str, variable: str, text: str, supported: bool
+) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET" and not request.content
+        if request.url.path == "/v1/info":
+            return httpx.Response(
+                200, json={"mode": "advanced-chat" if kind == "chatflow" else kind}
+            )
+        assert request.url.path == "/v1/parameters"
+        field = {"text-input": {"variable": "url", "required": True, "max_length": 2}}
+        return httpx.Response(200, json={"user_input_form": [field]})
+
+    async with httpx.AsyncClient(
+        base_url="https://service/v1", transport=httpx.MockTransport(respond)
+    ) as client:
+        run = Run(text, "op", variable=variable)
+        assert await probe(client, kind, run) is supported
+        assert run.stoppable is supported
+
+
+@pytest.mark.parametrize(
+    ("kind", "path"),
+    [
+        ("workflow", "/v1/workflows/tasks/task/stop"),
+        ("chatflow", "/v1/chat-messages/task/stop"),
+        ("agent", "/v1/chat-messages/task/stop"),
+    ],
+)
+async def test_stop_receipt_cannot_confirm_the_remote_outcome(kind: str, path: str) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST" and request.url.path == path
+        assert json.loads(request.content) == {"user": "original"}
+        return httpx.Response(200, json={"result": "success"})
+
+    async with httpx.AsyncClient(
+        base_url="https://service/v1", transport=httpx.MockTransport(respond)
+    ) as client:
+        run = Run("query", "op", actor="original", remote_id="task")
+        assert not await cancel(client, kind, run)
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        [],
+        [{"number": {"variable": "url", "required": True}}],
+        [
+            {"paragraph": {"variable": "url", "required": True}},
+            {"file": {"variable": "input_file", "required": True}},
+        ],
+    ],
+)
+async def test_workflow_requires_a_supported_input_form(form: list[dict[str, Any]]) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        if request.url.path == "/v1/info":
+            return httpx.Response(200, json={"mode": "workflow"})
+        return httpx.Response(200, json={"user_input_form": form})
+
+    async with httpx.AsyncClient(
+        base_url="https://service/v1", transport=httpx.MockTransport(respond)
+    ) as client:
+        assert not await probe(client, "workflow", Run("query", "op", variable="url"))

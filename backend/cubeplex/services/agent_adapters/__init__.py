@@ -14,9 +14,13 @@ async def probe(
     if kind == "a2a":
         info = await document(client, "/.well-known/agent-card.json")
         return a2a.supports(info, str(client.base_url), run, attachment=attachment)
+    if attachment or not dify.supports(await document(client, "info"), kind):
+        return False
     if run:
+        if not dify.accepts_input(await document(client, "parameters"), kind, run):
+            return False
         run.stoppable = True
-    return dify.supports(await document(client, "info"), kind)
+    return True
 
 
 async def cancel(client: httpx.AsyncClient, kind: str, run: Run) -> bool:

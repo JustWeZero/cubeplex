@@ -11,6 +11,31 @@ def supports(info: dict[str, Any], kind: str) -> bool:
     return kind in modes and info.get("mode") == modes[kind]
 
 
+def accepts_input(parameters: dict[str, Any], kind: str, run: Run) -> bool:
+    """Chat sends only query. Workflow binds one declared text field."""
+    fields = parameters.get("user_input_form")
+    if not isinstance(fields, list):
+        return False
+    matched = False
+    for field in fields:
+        if not isinstance(field, dict) or len(field) != 1:
+            return False
+        widget, spec = next(iter(field.items()))
+        if not isinstance(spec, dict):
+            return False
+        if kind != "workflow" or spec.get("variable") != run.variable:
+            if spec.get("required") is not False:
+                return False
+            continue
+        if matched or widget not in ("text-input", "paragraph"):
+            return False
+        limit = spec.get("max_length")
+        if limit is not None and (type(limit) is not int or len(run.text) > limit):
+            return False
+        matched = True
+    return kind != "workflow" or matched
+
+
 async def execute(client: httpx.AsyncClient, kind: str, run: Run) -> str:
     body: dict[str, Any] = {"response_mode": "streaming", "user": run.actor or run.operation}
     if kind == "workflow":
