@@ -23,7 +23,45 @@ name: cubeplex
 x-restart-policy: &restart-policy
   restart: unless-stopped
 
+x-worker: &worker
+  <<: *restart-policy
+  profiles: [workers]
+  image: ${IMAGE_REGISTRY:-ghcr.io}/${IMAGE_REPO:-cubeplexai}/cubeplex-backend:${BACKEND_TAG}
+  depends_on:
+    backend-migrate:
+      condition: service_completed_successfully
+  environment:
+    ENV_FOR_DYNACONF: production
+  volumes:
+    - ./config/config.production.local.yaml:/app/config.production.local.yaml:ro
+    - ./config/config.production.secrets.yaml:/app/config.production.secrets.yaml:ro
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  stop_grace_period: 16m
+  healthcheck: &worker-health
+    test: ["CMD", "python", "-m", "cubeplex.workers.readiness", "worker"]
+    interval: 30s
+    timeout: 10s
+    start_period: 30s
+
 services:
+  dispatcher:
+    <<: *worker
+    command: ["python", "-m", "cubeplex.services.execution_dispatch"]
+    healthcheck:
+      <<: *worker-health
+      test: ["CMD", "python", "-m", "cubeplex.workers.readiness", "dispatcher"]
+
+  interactive:
+    <<: *worker
+    command: [celery, -A, cubeplex.workers.celery_app:app, worker, -P, prefork,
+              -Q, interactive, -c, "2", -l, INFO]
+
+  worker:
+    <<: *worker
+    command: [celery, -A, cubeplex.workers.celery_app:app, worker, -P, prefork,
+              -Q, "agent,external,background,maintenance", -c, "2", -l, INFO]
+
   postgres:
     # Custom image: postgres:18 + PGroonga (CJK full-text) + pgvector (HNSW
     # vector search). Required by the conversation-search feature; falling

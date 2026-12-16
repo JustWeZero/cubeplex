@@ -1,0 +1,103 @@
+{{- if .Values.workers.enabled }}
+{{- $broker := required "workers.brokerSecret is required" .Values.workers.brokerSecret }}
+{{- $queues := dict "interactive" "interactive" "worker" "agent,external,background,maintenance" }}
+{{- range $role := list "dispatcher" "interactive" "worker" }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "cubeplex.backend.fullname" $ }}-{{ $role }}
+  labels:
+    {{- include "cubeplex.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $role }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: &selector
+      app.kubernetes.io/name: {{ include "cubeplex.name" $ }}
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      app.kubernetes.io/component: {{ $role }}
+  template:
+    metadata:
+      labels: *selector
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/backend-configmap.yaml") $ | sha256sum }}
+        checksum/secret: {{ include (print $.Template.BasePath "/backend-secret.yaml") $ | sha256sum }}
+    spec:
+      terminationGracePeriodSeconds: 960
+      {{- with $.Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        - name: migrate
+          image: {{ include "cubeplex.backend.image" $ }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          args: ["python", "-m", "cubeplex.scripts.lifecycle_upgrade"]
+          env:
+            {{- range $k, $v := $.Values.backend.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          volumeMounts: &mounts
+            - name: config
+              mountPath: /app/config.production.local.yaml
+              subPath: config.production.local.yaml
+              readOnly: true
+            - name: secrets
+              mountPath: /app/config.production.secrets.yaml
+              subPath: config.production.secrets.yaml
+              readOnly: true
+      containers:
+        - name: {{ $role }}
+          image: {{ include "cubeplex.backend.image" $ }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          {{- if eq $role "dispatcher" }}
+          args: ["python", "-m", "cubeplex.services.execution_dispatch"]
+          {{- else }}
+          args:
+            - celery
+            - -A
+            - cubeplex.workers.celery_app:app
+            - worker
+            - -P
+            - prefork
+            - -Q
+            - {{ index $queues $role | quote }}
+            - -c
+            - {{ index $.Values.workers (printf "%sConcurrency" $role) | quote }}
+            - -l
+            - INFO
+          {{- end }}
+          env:
+            {{- range $k, $v := $.Values.backend.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+            - name: CUBEPLEX_MULTI_AGENT__BROKER_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $broker | quote }}
+                  key: broker_url
+          volumeMounts: *mounts
+          readinessProbe:
+            exec:
+              command:
+                - python
+                - -m
+                - cubeplex.workers.readiness
+                - {{ ternary "dispatcher" "worker" (eq $role "dispatcher") }}
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 2
+          resources:
+            {{- toYaml $.Values.backend.resources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "cubeplex.backend.fullname" $ }}-config
+        - name: secrets
+          secret:
+            secretName: {{ include "cubeplex.backend.fullname" $ }}-secrets
+{{- end }}
+{{- end }}

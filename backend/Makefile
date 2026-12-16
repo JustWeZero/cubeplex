@@ -13,6 +13,8 @@ help:
 	@echo "  make test-e2e          - Run backend E2E tests"
 	@echo "  make test-e2e-ci       - Run backend E2E tests, writing coverage-e2e.xml for Codecov"
 	@echo "  make migrate           - Run Alembic migrations"
+	@echo "  make dispatcher        - Dispatch and recover multi-agent work"
+	@echo "  make worker            - Consume all queues or set QUEUES and CONCURRENCY"
 	@echo "  make start             - Start backend server"
 	@echo "  make cleanup-sandboxes - Cleanup leftover test sandboxes"
 	@echo "  make check             - Run all checks (format, lint, type-check)"
@@ -77,6 +79,16 @@ test-e2e-ci:
 
 migrate:
 	uv run alembic upgrade head
+
+.PHONY: dispatcher worker
+dispatcher:
+	uv run python -m cubeplex.services.execution_dispatch
+
+QUEUES ?= interactive,agent,external,background,maintenance
+CONCURRENCY ?= 2
+worker:
+	uv run celery -A cubeplex.workers.celery_app:app worker -P prefork \
+		-Q $(QUEUES) -c $(CONCURRENCY) -l INFO
 
 start:
 	uv run python main.py

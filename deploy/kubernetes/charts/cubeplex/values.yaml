@@ -327,3 +327,10 @@ opensandbox:
   opensandbox-controller:
     controller:
       replicaCount: 1
+
+# Opt-in workers. The separate Redis Secret must contain a broker_url key.
+workers:
+  enabled: false
+  brokerSecret: ""
+  interactiveConcurrency: 2
+  workerConcurrency: 2

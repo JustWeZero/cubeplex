@@ -204,6 +204,20 @@ unless you renamed the services or use external backends. Postgres must be the
 `pgroonga + pgvector` image (conversation search runs `CREATE EXTENSION`); the
 bundled charts already use it.
 
+## Independent conversation workers
+
+Multi-agent admission is off by default. Migrate the database and deploy the API, dispatcher and both Celery pools from the same backend image before allowing a test workspace. Use a dedicated Redis broker with its own credentials and memory budget. Keep `redis.url` for live events. Give each installation its own `redis.key_prefix`.
+
+- **Compose** — Put `production.multi_agent.broker_url` in `config/config.production.secrets.yaml` (for example `redis://:PASSWORD@broker:6379/0`, pointing to your own broker). Start with `docker compose --profile workers up -d`. Set `production.multi_agent.workspace_ids: ["ws-example"]` in `config/config.production.local.yaml` and restart the API.
+- **Helm** — Create a Secret in the release namespace with key `broker_url`. Set `workers.enabled: true` and `workers.brokerSecret` to its name. Once ready, set `backend.configOverrides.multi_agent.workspace_ids` to the list of workspace IDs and upgrade. Restart the worker pods after rotating the broker Secret.
+- **Linux development** — Set `CUBEPLEX_MULTI_AGENT__BROKER_URL` and `CUBEPLEX_MULTI_AGENT__WORKSPACE_IDS='["ws-example"]'`. In separate terminals under `backend/`, run `make dispatcher`, `make worker` and `make start`. The development pool consumes all five queues. A busy pool has no reserved interactive slots.
+
+Compose and Helm dedicate one pool to `interactive` and another to `agent,external,background,maintenance`. Reserve model concurrency separately. Check API readiness at `/health/ready`, dispatcher progress and broker connectivity in `dispatcher`, and Celery responses in `interactive` and `worker` with `docker compose --profile workers ps` or `kubectl get pods`. A healthy worker still needs a database lease to execute.
+
+Create a conversation with `POST /api/v1/ws/{ws}/conversations?multi_agent=true`, then post `{"client_message_id":"request-1","content":"Hello","agent_id":"supervisor"}` to `/api/v1/ws/{ws}/conversations/{id}/messages`. This initial version supports the supervisor only. A queued receipt includes a `run_id`. Retry with the same ID, content and routing fields. Changing the target on a retry returns 409. Existing single-agent conversations keep their original behavior.
+
+During outages the API never runs queued work. The default `multi_agent.max_queued_per_workspace` is 32 interactive requests. A full queue rejects new requests with 429. Reads and cancellation remain available. The dispatcher checks the 15-minute deadline when it resumes. To roll back, clear the workspace list and restart the API. Drain or cancel remaining work before stopping the dispatcher and workers. Retain the history and pending deliveries.
+
 ## Sandbox
 
 Controls agent tool execution. See the [sandbox guide](../guides/conversations/sandboxes.md)

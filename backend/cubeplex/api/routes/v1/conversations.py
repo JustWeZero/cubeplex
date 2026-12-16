@@ -66,6 +66,7 @@ from cubeplex.services.conversation_execution import (
     ExecutionRevokedError,
     MessageRoute,
     UserMessageIntent,
+    WorkerQueueFullError,
 )
 from cubeplex.services.conversation_execution_status import (
     ConversationExecutionStatusService,
@@ -1741,6 +1742,8 @@ async def send_message(
                     attempt_id=attempt.id,
                     agent_id=attempt.agent_id,
                 )
+    except WorkerQueueFullError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="Conversation not found") from exc
     except ExecutionConflictError as exc:

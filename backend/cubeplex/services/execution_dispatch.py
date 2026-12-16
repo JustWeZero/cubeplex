@@ -8,6 +8,7 @@ from loguru import logger
 from cubeplex.db.engine import async_session_maker, engine
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
 from cubeplex.workers.celery_app import app
+from cubeplex.workers.readiness import HEARTBEAT
 
 QUEUES = ("interactive", "agent", "external", "background", "maintenance")
 
@@ -34,14 +35,19 @@ async def main() -> None:
     try:
         while True:
             published = False
+            healthy = True
             for queue in QUEUES:
                 try:
                     published |= await dispatch_one(queue)
                 except Exception:
+                    healthy = False
                     logger.exception("Failed to dispatch queue {}", queue)
+            if healthy:
+                HEARTBEAT.touch()
             if not published:
                 await asyncio.sleep(1)
     finally:
+        HEARTBEAT.unlink(missing_ok=True)
         await engine.dispose()
 
 
