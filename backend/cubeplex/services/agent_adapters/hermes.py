@@ -1,10 +1,9 @@
 import asyncio
-import json
 from typing import Any
 
 import httpx
 
-from .wire import Rejected, Run, document, identifier
+from .wire import Rejected, Run, document, event_documents, identifier
 
 
 def supports(info: dict[str, Any], run: Run | None = None) -> bool:
@@ -65,32 +64,20 @@ async def _watch(client: httpx.AsyncClient, remote: str) -> None:
         ) as response:
             if response.status_code in (404, 410):
                 return
-            response.raise_for_status()
-            if response.headers.get("content-type", "").split(";")[0] != "text/event-stream":
-                raise ValueError("Expected run events")
-            pending = b""
-            size = 0
-            async for chunk in response.aiter_bytes():
-                size += len(chunk)
-                if size > 4194304:
+            async for event in event_documents(response):
+                if event.get("run_id") != remote:
+                    raise ValueError("Unexpected run event")
+                if event.get("pending_steer"):
+                    raise ValueError("Undelivered steer input")
+                if event.get("event") in (
+                    "run.completed",
+                    "run.cancelled",
+                    "run.failed",
+                    "run.interrupted",
+                    "approval.request",
+                    "clarify.request",
+                ):
                     return
-                lines = (pending + chunk).split(b"\n")
-                pending = lines.pop()
-                for line in lines:
-                    if not line.startswith(b"data:"):
-                        continue
-                    event = json.loads(line[5:])
-                    if not isinstance(event, dict) or event.get("run_id") != remote:
-                        raise ValueError("Unexpected run event")
-                    if event.get("event") in (
-                        "run.completed",
-                        "run.cancelled",
-                        "run.failed",
-                        "run.interrupted",
-                        "approval.request",
-                        "clarify.request",
-                    ):
-                        return
     except httpx.TransportError:
         # A broken stream does not invalidate an already accepted run.
         return
@@ -109,11 +96,13 @@ async def execute(client: httpx.AsyncClient, run: Run) -> str:
         status = await document(client, f"v1/runs/{remote}")
         if not _matches(status, run):
             raise ValueError("Unexpected run or session")
+        if status.get("pending_steer") or status.get("pending_controls"):
+            raise ValueError("Unresolved remote input")
         if status["status"] == "completed":
-            run.session = session
             output = status["output"]
             if not isinstance(output, str):
                 raise ValueError("Invalid output")
+            run.session = session
             return output
         if status["status"] in ("cancelled", "failed", "interrupted"):
             raise Rejected

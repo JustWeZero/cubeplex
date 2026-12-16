@@ -154,3 +154,33 @@ async def test_stream_reconciles_by_run_id_without_publishing_deltas(lost_stream
         assert await probe(client, "hermes", run)
         assert await hermes.execute(client, run) == "done"
     assert run.session == "op_1" and run.remote_id == "run_1"
+
+
+@pytest.mark.parametrize("surface", ["stream", "status"])
+async def test_unconsumed_steer_cannot_be_reported_as_delivered(surface: str) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/capabilities":
+            return httpx.Response(200, json=capabilities())
+        if request.method == "POST":
+            return httpx.Response(202, json={"run_id": "run_1"})
+        terminal = {"run_id": "run_1", "output": "old answer"}
+        if request.url.path.endswith("/events"):
+            terminal["event"] = "run.completed"
+            if surface == "stream":
+                terminal["pending_steer"] = "revise"
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                text=f"data: {json.dumps(terminal)}\n\n",
+            )
+        if surface == "status":
+            terminal["pending_steer"] = "revise"
+        return httpx.Response(200, json={**terminal, "status": "completed", "session_id": "op_1"})
+
+    run = Run("go", "op_1")
+    async with httpx.AsyncClient(
+        base_url="https://service", transport=httpx.MockTransport(respond)
+    ) as client:
+        assert await probe(client, "hermes", run)
+        with pytest.raises(ValueError):
+            await hermes.execute(client, run)
