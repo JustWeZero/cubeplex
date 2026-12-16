@@ -1954,6 +1954,40 @@ async def get_admitted_run(
     return AdmittedRunResponse(run_id=admission.run_id)
 
 
+@router.get("/{conversation_id}/instances")
+async def get_agent_instances(
+    conversation_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    ctx: Annotated[RequestContext, Depends(require_member)],
+) -> list[dict[str, Any]]:
+    from cubeplex.repositories.agent_role import InstanceRepository, RoleRepository
+
+    conv = await ConversationRepository(
+        session, org_id=ctx.org_id, workspace_id=ctx.workspace_id, user_id=ctx.user.id
+    ).get_by_id(conversation_id)
+    if not conv or not conv.multi_agent:
+        raise HTTPException(404, "Conversation not found")
+    instances = InstanceRepository(session, org_id=ctx.org_id, workspace_id=ctx.workspace_id)
+    roles = RoleRepository(session, org_id=ctx.org_id, workspace_id=ctx.workspace_id)
+    result = []
+    for instance in await instances.for_actor(conversation_id, ctx.user.id):
+        reusable = True
+        if instance.agent_id != "supervisor":
+            role = await roles.get(instance.agent_id)
+            if not role or not (await roles.policy(role.id)).permits(ctx.user.id):
+                continue
+            reusable = instance.revision_id == role.active_revision_id
+        result.append(
+            {
+                "id": instance.id,
+                "agent_id": instance.agent_id,
+                "revision_id": instance.revision_id,
+                "reusable": reusable,
+            }
+        )
+    return result
+
+
 @router.get("/{conversation_id}/bootstrap")
 async def get_conversation_bootstrap(
     conversation_id: str,

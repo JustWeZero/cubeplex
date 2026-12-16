@@ -23,6 +23,18 @@ class RoleRepository(ScopedRepository[AgentDefinition]):
             )
         ).scalar_one()
 
+    async def revision(self, agent_id: str, revision_id: str) -> AgentRevision:
+        return (
+            await self.session.execute(
+                select(AgentRevision).where(
+                    col(AgentRevision.org_id) == self.org_id,
+                    col(AgentRevision.workspace_id) == self.workspace_id,
+                    col(AgentRevision.agent_id) == agent_id,
+                    col(AgentRevision.id) == revision_id,
+                )
+            )
+        ).scalar_one()
+
     async def revisions(self, agent_id: str) -> list[AgentRevision]:
         return list(
             await self.session.scalars(

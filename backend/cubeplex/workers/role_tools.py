@@ -1,0 +1,142 @@
+"""Apply the same live capability check to eager and deferred tools."""
+
+from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack
+from dataclasses import replace
+from typing import Any
+
+import httpx
+from cubeloop.agent.types import AgentTool, AgentToolResult
+from cubeloop.deferred import DeferredToolGroup
+from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from cubeplex.config import config
+from cubeplex.credentials.encryption import EncryptionBackend
+from cubeplex.db.engine import async_session_maker
+from cubeplex.mcp.dependencies import build_user_token_signer, effective_connector_service
+from cubeplex.mcp.disclosure import (
+    build_deferred_groups,
+    disclosure_active,
+    load_disclosure_settings,
+)
+from cubeplex.mcp.oauth.metadata import OAuthMetadataDiscovery
+from cubeplex.models import ConversationExecutionAdmission
+from cubeplex.models.execution_attempt import ExecutionAttempt
+from cubeplex.repositories.agent_role import RoleRepository
+from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
+from cubeplex.services.agent_capabilities import skill_catalog, tool_identities
+from cubeplex.tools.registry import list_builtin_tools
+from cubeplex.utils.tokens import approx_tokens_of
+
+
+async def live_tools(db: AsyncSession, attempt: ExecutionAttempt, user_id: str) -> set[str]:
+    repo = RoleRepository(db, org_id=attempt.org_id, workspace_id=attempt.workspace_id)
+    policy = await repo.policy(attempt.agent_id)
+    if not policy.permits(user_id):
+        raise PermissionError("Role access revoked")
+    return set(policy.allowed_tools)
+
+
+def guarded(tool: AgentTool[Any], check: Callable[[str], Awaitable[None]]) -> AgentTool[Any]:
+    async def execute(*args: Any, **kwargs: Any) -> AgentToolResult:
+        await check(tool.name)
+        return await tool.execute(*args, **kwargs)
+
+    return replace(tool, execute=execute)
+
+
+def restrict_group(
+    group: DeferredToolGroup, allowed: set[str], check: Callable[[str], Awaitable[None]]
+) -> DeferredToolGroup:
+    names = [n for n in group.tool_names if n in allowed]
+
+    async def load() -> list[AgentTool[Any]]:
+        for name in names:
+            await check(name)
+        return [guarded(t, check) for t in await group.loader() if t.name in names]
+
+    return replace(group, tool_names=names, loader=load)
+
+
+async def role_inputs(
+    stack: AsyncExitStack,
+    lease: ExecutionLease,
+    attempt: ExecutionAttempt,
+    backend: EncryptionBackend,
+    ask: AgentTool[Any],
+    context_window: int,
+) -> tuple[str, list[AgentTool[Any]], list[DeferredToolGroup]]:
+    if attempt.agent_id == "supervisor":
+        return attempt.intent.get("system_prompt", ""), [ask], []
+    org, ws = attempt.org_id, attempt.workspace_id
+    async with async_session_maker() as db:
+        admission = await db.get(ConversationExecutionAdmission, attempt.admission_id)
+        assert admission
+        user_id = admission.actor_user_id
+        repo = RoleRepository(db, org_id=org, workspace_id=ws)
+        revision = await repo.revision(attempt.agent_id, attempt.intent["revision_id"])
+        snapshot = revision.snapshot
+        allowed = set(snapshot["tools"]) & await live_tools(db, attempt, user_id)
+        prompt = snapshot["system_prompt"]
+        catalog = skill_catalog(db)
+        for name, version in snapshot["skill_versions"].items():
+            skill = await catalog.find_enabled_by_name(ws, org_id=org, name=name)
+            if skill and skill.skill_version_id == version:
+                prompt += "\n\n" + await catalog.fetch_skill_md(version)
+        identities = snapshot["mcp_identities"]
+        specs = (
+            await effective_connector_service(db, org).list_runtime_specs(ws, user_id)
+            if identities
+            else []
+        )
+
+    async def check(name: str) -> None:
+        if name not in allowed:
+            raise PermissionError("Unpublished tool")
+        async with async_session_maker() as session:
+            if not await ExecutionAttemptRepository(session).lock_owned(lease):
+                raise PermissionError("Worker lease lost")
+            if name not in await live_tools(session, attempt, user_id):
+                raise PermissionError("Tool access revoked")
+            if name in identities:
+                current = await effective_connector_service(session, org).list_runtime_specs(
+                    ws, user_id
+                )
+                if tool_identities(current).get(name) != identities[name]:
+                    raise PermissionError("Connector or tool changed")
+
+    tools = [guarded(t, check) for t in [ask, *list_builtin_tools()] if t.name in allowed]
+    current = tool_identities(specs)
+    permitted = {n for n in allowed if n in identities and current.get(n) == identities[n]}
+    if not permitted:
+        return prompt, tools, []
+    http = await stack.enter_async_context(httpx.AsyncClient(timeout=30))
+    redis = await stack.enter_async_context(Redis.from_url(config.redis.url, decode_responses=True))
+    groups, _ = build_deferred_groups(
+        specs=specs,
+        all_specs=specs,
+        loader_kwargs={
+            "workspace_id": ws,
+            "org_id": org,
+            "user_id": user_id,
+            "encryption_backend": backend,
+            "http_client": http,
+            "metadata_discovery": OAuthMetadataDiscovery(http),
+            "redis": redis,
+            "signer": build_user_token_signer(),
+        },
+    )
+    restricted = [
+        restrict_group(g, permitted, check) for g in groups if permitted.intersection(g.tool_names)
+    ]
+    if disclosure_active(
+        load_disclosure_settings(),
+        server_count=len(restricted),
+        total_tool_tokens=sum(approx_tokens_of(s.tools_cache) for s in specs),
+        context_window=context_window,
+    ):
+        return prompt, tools, restricted
+    for group in restricted:
+        tools.extend(await group.loader())
+    return prompt, tools, []

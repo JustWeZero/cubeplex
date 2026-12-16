@@ -1,6 +1,7 @@
 """One supervised CubeLoop session per durable delivery."""
 
 import asyncio
+from contextlib import AsyncExitStack
 from functools import wraps
 from typing import Any, Literal
 
@@ -28,6 +29,7 @@ from cubeplex.services.conversation_execution import ResolvedExecution
 from cubeplex.services.worker_approval import resume_answer
 from cubeplex.streams.conversation_events import append_event
 from cubeplex.streams.execution_adapter import execute_session, require_host_success
+from cubeplex.workers.role_tools import live_tools, role_inputs
 
 
 class LeasedCheckpointer:
@@ -69,7 +71,7 @@ async def _prompt(
         ),
         reasoning=execution.reasoning,
     )
-    async with shared_checkpointer() as shared:
+    async with shared_checkpointer() as shared, AsyncExitStack() as stack:
         cp = LeasedCheckpointer(shared, lease)
         channel = CheckpointedChannel(
             checkpointer=cp,
@@ -77,11 +79,15 @@ async def _prompt(
             run_id=attempt.run_id,
             default_timeout=None,
         )
+        prompt, tools, groups = await role_inputs(
+            stack, lease, attempt, backend, ask_user_tool(channel), model.spec.context_window
+        )
         agent = create_cubeplex_agent(
             channel=channel,
-            tools=[ask_user_tool(channel)],
+            tools=tools,
+            deferred_tool_groups=groups or None,
             bound_model=model,
-            system_prompt=BASE_SYSTEM_PROMPT,
+            system_prompt=BASE_SYSTEM_PROMPT + ("\n\n" + prompt if prompt else ""),
             checkpointer=cp,
             thread_id=attempt.session_id,
             reasoning=execution.reasoning,
@@ -144,6 +150,8 @@ async def execute_step(lease: ExecutionLease) -> None:
                 if (await asyncio.wait({task}, timeout=1))[0]:
                     break
                 async with async_session_maker.begin() as db:
+                    if attempt.agent_id != "supervisor":
+                        await live_tools(db, attempt, admission.actor_user_id)
                     if not await ExecutionAttemptRepository(db).renew(lease):
                         task.cancel()
                         break

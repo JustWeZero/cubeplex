@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import func
+from sqlalchemy import cast, func, or_
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 from sqlmodel.sql.expression import SelectOfScalar
@@ -16,6 +17,7 @@ from cubeplex import db
 from cubeplex.auth.context import RequestContext
 from cubeplex.auth.dependencies import request_context, require_member
 from cubeplex.models import Conversation, User
+from cubeplex.models.agent_role import AgentPolicy
 from cubeplex.models.conversation_event import ConversationEvent
 from cubeplex.models.conversation_execution import ConversationExecutionAdmission
 from cubeplex.models.execution_attempt import ExecutionAttempt
@@ -56,6 +58,33 @@ class ConversationView:
             conditions.append(col(model.task_id) == self.task_id)
         if self.instance_id is not None:
             conditions.append(col(model.instance_id) == self.instance_id)
+        policy = (
+            select(AgentPolicy.id)
+            .where(
+                AgentPolicy.org_id == self.ctx.org_id,
+                AgentPolicy.workspace_id == self.ctx.workspace_id,
+                AgentPolicy.agent_id == ExecutionAttempt.agent_id,
+                AgentPolicy.enabled,
+                or_(
+                    func.json_array_length(col(AgentPolicy.allowed_user_ids)) == 0,
+                    cast(col(AgentPolicy.allowed_user_ids), JSONB).contains([self.ctx.user.id]),
+                ),
+            )
+            .exists()
+        )
+        permitted = or_(col(ExecutionAttempt.agent_id) == "supervisor", policy)
+        if model is ExecutionAttempt:
+            conditions.append(permitted)
+        else:
+            conditions.append(
+                or_(
+                    # Conversation-level events have no role-bound instance.
+                    col(ConversationEvent.instance_id).is_(None),
+                    select(ExecutionAttempt.id)
+                    .where(ExecutionAttempt.id == ConversationEvent.attempt_id, permitted)
+                    .exists(),
+                )
+            )
         return conditions
 
     def attempts(self) -> SelectOfScalar[ExecutionAttempt]:

@@ -2,13 +2,16 @@
 
 from collections.abc import Sequence
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
+from cubeplex.models.agent_role import AgentDefinition, AgentInstance, AgentPolicy, AgentRevision
 from cubeplex.models.background_task import BackgroundTask, BackgroundTaskEvent
 from cubeplex.models.conversation import Conversation
+from cubeplex.models.conversation_event import ConversationEvent
 from cubeplex.models.conversation_execution import ConversationExecutionAdmission
+from cubeplex.models.execution_attempt import ExecutionAttempt, ExecutionDispatch
 from cubeplex.models.im_connector import IMRunQueueItem
 from cubeplex.models.sandbox_command import SandboxCommand, SandboxCommandWake
 from cubeplex.models.steering_message import SteeringMessage
@@ -22,7 +25,21 @@ async def purge_workspace_execution_state(
     workspace_id: str,
 ) -> None:
     """Delete one workspace's lifecycle rows only after cleanup is terminal."""
+    await session.execute(
+        text("""
+        DELETE FROM cubepi_threads WHERE thread_id IN (
+            SELECT id FROM agent_instances WHERE workspace_id=:ws
+        )"""),
+        {"ws": workspace_id},
+    )
     for model in (
+        ExecutionDispatch,
+        ExecutionAttempt,
+        ConversationEvent,
+        AgentInstance,
+        AgentRevision,
+        AgentPolicy,
+        AgentDefinition,
         SandboxCommandWake,
         TriggerEvent,
         IMRunQueueItem,
@@ -42,6 +59,8 @@ async def purge_user_execution_state(
     extra_workspace_ids: Sequence[str] = (),
 ) -> None:
     """Delete actor-owned work and all work in conversations or sandboxes the account owns."""
+    for workspace_id in extra_workspace_ids:
+        await purge_workspace_execution_state(session, workspace_id=workspace_id)
     owned_conversation_ids = select(col(Conversation.id)).where(
         col(Conversation.creator_user_id) == user_id
     )
@@ -57,6 +76,37 @@ async def purge_user_execution_state(
         or_(
             col(ConversationExecutionAdmission.actor_user_id) == user_id,
             col(ConversationExecutionAdmission.conversation_id).in_(owned_conversation_ids),
+        )
+    )
+    instance_ids = select(col(AgentInstance.id)).where(
+        or_(
+            col(AgentInstance.actor_user_id) == user_id,
+            col(AgentInstance.conversation_id).in_(owned_conversation_ids),
+        )
+    )
+    attempt_ids = select(col(ExecutionAttempt.id)).where(
+        col(ExecutionAttempt.admission_id).in_(admission_ids)
+    )
+    await session.execute(
+        text("""
+        DELETE FROM cubepi_threads WHERE thread_id IN (
+            SELECT id FROM agent_instances WHERE actor_user_id=:uid OR conversation_id IN (
+                SELECT id FROM conversations WHERE creator_user_id=:uid
+            )
+        )"""),
+        {"uid": user_id},
+    )
+    await session.execute(
+        delete(ExecutionDispatch).where(col(ExecutionDispatch.attempt_id).in_(attempt_ids))
+    )
+    await session.execute(delete(ExecutionAttempt).where(col(ExecutionAttempt.id).in_(attempt_ids)))
+    await session.execute(delete(AgentInstance).where(col(AgentInstance.id).in_(instance_ids)))
+    await session.execute(
+        delete(ConversationEvent).where(
+            or_(
+                col(ConversationEvent.actor_user_id) == user_id,
+                col(ConversationEvent.conversation_id).in_(owned_conversation_ids),
+            )
         )
     )
     task_ids = select(col(BackgroundTask.id)).where(

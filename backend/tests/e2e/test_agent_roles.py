@@ -1,5 +1,8 @@
+from typing import Any
+
 import httpx
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 Clients = tuple[tuple[httpx.AsyncClient, str, str], tuple[httpx.AsyncClient, str, str]]
 
@@ -28,3 +31,136 @@ async def test_publish_restore_and_revoke(four_layer_admin_and_member: Clients) 
     )
     assert (await member.get(path)).status_code == 404
     assert (await member.get(base)).json() == []
+
+
+@pytest.mark.asyncio
+async def test_instance_pins_revision_and_respects_policy(
+    four_layer_admin_and_member: Clients, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cubeplex.config import config
+
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    draft = {"name": "writer", "model_id": "pro", "system_prompt": "first"}
+    role = (await admin.post(base + "/agents", json=draft)).json()
+    path = base + "/agents/" + role["id"]
+    await admin.post(path + "/publish", json={"name": "v1"})
+    cid = (await member.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    conv = base + "/conversations/" + cid
+    body = {
+        "agent_id": role["id"],
+        "instance_policy": "new",
+        "content": "hello",
+        "client_message_id": "one",
+    }
+    first = await member.post(conv + "/messages", json=body)
+    assert first.status_code == 200, first.text
+    assert (await member.post(conv + "/messages", json=body)).json() == first.json()
+    iid = first.json()["instance_id"]
+    assert len((await member.get(conv + "/instances")).json()) == 1
+    follow = {"content": "again", "client_message_id": "two", "recipient_instance_id": iid}
+    assert (await member.post(conv + "/messages", json=follow)).json()["instance_id"] == iid
+    await admin.put(path + "/draft", json={**draft, "system_prompt": "second", "model_id": "lite"})
+    await admin.post(path + "/publish", json={"name": "v2"})
+    assert (
+        await member.post(conv + "/messages", json={**follow, "client_message_id": "three"})
+    ).status_code == 409
+    auto = {**body, "instance_policy": "auto", "client_message_id": "four"}
+    assert (await member.post(conv + "/messages", json=auto)).json()["instance_id"] != iid
+    assert (
+        await member.post(
+            conv + "/messages", json={**body, "agent_id": "unknown", "client_message_id": "five"}
+        )
+    ).status_code == 404
+    await admin.put(
+        path + "/policy", json={"enabled": False, "allowed_tools": [], "allowed_user_ids": []}
+    )
+    assert (await member.get(conv + "/bootstrap")).json()["roots"] == []
+    assert (await member.post(conv + "/messages", json=body)).status_code == 404
+    assert (await member.get(conv + "/instances")).json() == []
+    assert (
+        await member.post(conv + "/messages", json={**auto, "client_message_id": "six"})
+    ).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_worker_runs_pinned_roles_after_republish(
+    four_layer_admin_and_member: Clients,
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from cubeloop.providers.faux import FauxProvider, faux_assistant_message, faux_text
+
+    from cubeplex.config import config
+    from cubeplex.models.execution_attempt import ExecutionAttempt
+    from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
+    from cubeplex.workers.step import execute_step
+
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    cid = (await member.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    conv = base + "/conversations/" + cid
+    seen = []
+
+    def reply(messages: Any, model: Any, prompt: str, tools: Any) -> Any:
+        seen.append((prompt.splitlines()[-1], [tool.name for tool in tools or []]))
+        return faux_assistant_message([faux_text("done")], stop_reason="stop")
+
+    def provider(*args: Any, **kwargs: Any) -> FauxProvider:
+        result = FauxProvider(provider_id="roles")
+        result.set_responses([reply])
+        return result
+
+    monkeypatch.setattr("cubeplex.llm.builder.build_provider", provider)
+    for key in ("lite", "pro"):
+        draft = {
+            "name": key,
+            "model_id": key,
+            "system_prompt": "pinned " + key,
+            "tools": ["calculator"],
+        }
+        role = (await admin.post(base + "/agents", json=draft)).json()
+        path = base + "/agents/" + role["id"]
+        await admin.put(
+            path + "/policy",
+            json={"enabled": True, "allowed_user_ids": [], "allowed_tools": ["calculator"]},
+        )
+        assert (await admin.post(path + "/test", json={"message": "preview"})).json() == {
+            "answer": "done"
+        }
+        assert not (await member.get(conv + "/bootstrap")).json()["active_runs"]
+        await admin.post(path + "/publish", json={"name": "first"})
+        result = (
+            await member.post(
+                conv + "/messages",
+                json={"agent_id": role["id"], "client_message_id": key, "content": "hello"},
+            )
+        ).json()
+        await admin.put(path + "/draft", json={**draft, "system_prompt": "later"})
+        await admin.post(path + "/publish", json={"name": "second"})
+        if key == "pro":
+            await admin.put(
+                path + "/policy",
+                json={"enabled": True, "allowed_user_ids": [], "allowed_tools": []},
+            )
+        async with session_factory.begin() as db:
+            attempt = await db.get(ExecutionAttempt, result["attempt_id"])
+            assert attempt and attempt.agent_version == 1
+            attempt.queue = attempt.id
+            repo = ExecutionAttemptRepository(db)
+            command = await repo.reserve(attempt.id)
+            assert command
+            lease = await repo.claim(command)
+            assert lease
+        await execute_step(lease)
+    assert seen == [
+        ("pinned lite", []),
+        ("pinned lite", ["calculator"]),
+        ("pinned pro", []),
+        ("pinned pro", []),
+    ]
+    history = (await member.get(conv + "/bootstrap")).json()
+    assert len(history["messages"]) == 4
+    assert all(root["status"] == "completed" for root in history["roots"])

@@ -181,13 +181,17 @@ async def get_ws_effective_service(
     here (UI surface), so we leave it as ``None``; the runtime path that
     needs OAuth refresh builds its own service in ``streams.run_manager``.
     """
+    return effective_connector_service(session, ctx.org_id)
+
+
+def effective_connector_service(session: AsyncSession, org_id: str) -> MCPEffectiveConnectorService:
     return MCPEffectiveConnectorService(
         template_repo=MCPConnectorTemplateRepository(session),
-        settings_repo=MCPTemplateSettingsRepository(session, org_id=ctx.org_id),
-        connector_repo=MCPConnectorRepository(session, org_id=ctx.org_id),
-        state_repo=MCPWorkspaceConnectorStateRepository(session, org_id=ctx.org_id),
-        grant_repo=MCPCredentialGrantRepository(session, org_id=ctx.org_id),
-        org_id=ctx.org_id,
+        settings_repo=MCPTemplateSettingsRepository(session, org_id=org_id),
+        connector_repo=MCPConnectorRepository(session, org_id=org_id),
+        state_repo=MCPWorkspaceConnectorStateRepository(session, org_id=org_id),
+        grant_repo=MCPCredentialGrantRepository(session, org_id=org_id),
+        org_id=org_id,
     )
 
 

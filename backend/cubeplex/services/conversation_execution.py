@@ -1092,24 +1092,35 @@ class ConversationExecutionService:
                         )
                     )
                 ).scalar_one()
+                if attempt.agent_id != "supervisor":
+                    from cubeplex.repositories.agent_role import RoleRepository
+
+                    roles = RoleRepository(
+                        self.session, org_id=self.org_id, workspace_id=self.workspace_id
+                    )
+                    if not (await roles.policy(attempt.agent_id)).permits(actor_user_id):
+                        raise LookupError("unknown role")
                 return AdmittedExecution(previous, execution, False, attempt)
             if self._needs_run_start(previous):
                 self._validate_models(execution, snapshot)
             return AdmittedExecution(previous, execution, False)
 
-        # The supervisor is the only provisioned role until specialist registration.
-        if route is not None and (
-            route.agent_id not in (None, "supervisor")
-            or route.instance_policy == "new"
-            or route.recipient_instance_id not in (None, conversation_id)
-            or route.task_id is not None
-            or route.goal_revision is not None
-        ):
-            raise LookupError("unknown worker target")
+        from cubeplex.repositories.agent_role import InstanceRepository
+        from cubeplex.services.agent_binding import bind_instance
+
+        binding = None
         if route is not None:
             await self._check_worker_capacity()
-
-        preset = resolve_model_preset(snapshot, intent.model_key)
+            binding = await bind_instance(
+                InstanceRepository(
+                    self.session, org_id=self.org_id, workspace_id=self.workspace_id
+                ),
+                conversation_id,
+                actor_user_id,
+                route,
+            )
+        pinned = binding.preset() if binding else None
+        preset = pinned or resolve_model_preset(snapshot, intent.model_key)
         from cubeplex.llm.controls import validate_reasoning_for_chain
 
         validate_reasoning_for_chain(snapshot, preset, intent.reasoning)
@@ -1122,6 +1133,8 @@ class ConversationExecutionService:
             else None,
             trigger="im" if namespace == "im" else "interactive",
         )
+        if pinned:
+            self._validate_models(execution, snapshot)
         await self._attach_files(
             conversation_id,
             actor_user_id,
@@ -1161,17 +1174,23 @@ class ConversationExecutionService:
 
         from cubeplex.streams.conversation_events import append_event
 
-        assert admission.run_id is not None
+        assert admission.run_id is not None and binding is not None
         attempt = ExecutionAttempt(
             org_id=self.org_id,
             workspace_id=self.workspace_id,
             admission_id=admission.id,
             conversation_id=conversation_id,
             run_id=admission.run_id,
-            session_id=conversation_id,
-            instance_id=conversation_id,
-            agent_id="supervisor",
-            intent={**intent.model_dump(mode="json"), "route": route.model_dump(mode="json")},
+            session_id=binding.instance.id,
+            instance_id=binding.instance.id,
+            agent_id=binding.instance.agent_id,
+            agent_version=binding.revision.version if binding.revision else 1,
+            intent={
+                **intent.model_dump(mode="json"),
+                "route": route.model_dump(mode="json"),
+                "revision_id": binding.instance.revision_id,
+                "system_prompt": binding.prompt,
+            },
             deadline=now + timedelta(minutes=15),
             created_at=now,
             updated_at=now,

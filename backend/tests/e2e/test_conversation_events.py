@@ -147,7 +147,7 @@ async def test_bootstrap_and_history_expose_only_actor_runs(
     run_id = response.json()["run_id"]
     async with shared_checkpointer() as cp:
         await cp.append(
-            cid,
+            response.json()["session_id"],
             [
                 AssistantMessage(
                     content=[TextContent(text="visible")], run_id=run_id, timestamp=1.0

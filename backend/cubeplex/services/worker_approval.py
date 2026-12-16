@@ -49,6 +49,12 @@ async def answer_worker(
         ExecutionAttempt, attempt_id, with_for_update=True, populate_existing=True
     )
     assert attempt
+    if attempt.agent_id != "supervisor":
+        from cubeplex.repositories.agent_role import RoleRepository
+
+        roles = RoleRepository(db, org_id=org_id, workspace_id=workspace_id)
+        if not (await roles.policy(attempt.agent_id)).permits(actor):
+            raise LookupError
     payload = {
         "approval_id": question_id,
         "version": version,

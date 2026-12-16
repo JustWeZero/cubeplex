@@ -159,6 +159,14 @@ async def publish(
 ) -> dict[str, Any]:
     snap = await load_llm_snapshot(roles.session, ctx.org_id, request.app.state.encryption_backend)
     preset = resolve_model_preset(snap, role.draft["model_id"])
+    from cubeplex.services.agent_capabilities import pin_capabilities
+
+    try:
+        pinned = await pin_capabilities(
+            roles.session, ctx.org_id, ctx.workspace_id, ctx.user.id, role.draft
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     previous = await roles.revisions(role.id)
     revision = AgentRevision(
         org_id=ctx.org_id,
@@ -167,7 +175,7 @@ async def publish(
         name=body.name,
         notes=body.notes,
         version=previous[0].version + 1 if previous else 1,
-        snapshot={**role.draft, "chain": list(preset.chain)},
+        snapshot={**role.draft, **pinned, "chain": list(preset.chain)},
     )
     roles.session.add(revision)
     role.active_revision_id = revision.id

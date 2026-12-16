@@ -79,7 +79,17 @@ async def load_history_window(
     params: dict[str, Any] = {"tid": thread_id, "limit": limit + 1}
     sql = "SELECT seq, role, metadata, payload FROM cubepi_messages WHERE thread_id = :tid"
     if visible_run_ids is not None:
-        sql += " AND run_id = ANY(CAST(:runs AS text[]))"
+        # Each instance has its own checkpoint sequence. Merge only the actor's
+        # admitted runs, keeping a conversation-wide cursor for backscroll.
+        sql = """
+            SELECT seq,role,metadata,payload FROM (
+                SELECT row_number() OVER (ORDER BY m.created_at,m.thread_id,m.seq) AS seq,
+                       m.role,m.metadata,m.payload
+                FROM execution_attempts a
+                JOIN cubepi_messages m ON m.thread_id=a.session_id AND m.run_id=a.run_id
+                WHERE a.conversation_id=:tid AND a.run_id=ANY(CAST(:runs AS text[]))
+            ) visible WHERE TRUE
+        """
         params["runs"] = visible_run_ids
     if before_seq is not None:
         sql += " AND seq < :before"
