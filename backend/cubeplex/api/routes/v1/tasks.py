@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from cubeplex import db
 from cubeplex.auth.context import RequestContext
@@ -16,6 +16,7 @@ from cubeplex.services.conversation_execution import (
     UserMessageIntent,
     WorkerQueueFullError,
 )
+from cubeplex.services.orchestration.inbox import inbox, publish, subscribe
 from cubeplex.services.orchestration.tasks import TaskScope, describe
 
 router = APIRouter(prefix="/ws/{workspace_id}/tasks", tags=["tasks"])
@@ -127,3 +128,82 @@ async def retry_task(task_id: str, body: Control, ctx: Member) -> dict[str, Any]
         if task.goal_revision != body.goal_revision:
             raise HTTPException(409)
         return describe(task, await scope.retry(task, attempt, body.attempt_id))
+
+
+class Subscription(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source_task_id: str
+    topic: str | None = Field(None, min_length=1, max_length=96)
+    after: int = Field(default=0, ge=0)
+
+
+class Message(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_message_id: str = Field(min_length=1, max_length=128)
+    content: str = Field(min_length=1, max_length=32000)
+    expires_at: AwareDatetime | None = None
+
+
+class Publication(Message):
+    topic: str = Field(min_length=1, max_length=96)
+
+
+class DirectRequest(Message):
+    recipient_task_id: str = Field(min_length=1, max_length=20)
+
+
+class Reply(Message):
+    request_id: str = Field(min_length=1, max_length=20)
+
+
+@router.post("/{task_id}/subscribe")
+async def subscribe_task(task_id: str, body: Subscription, ctx: Member) -> dict[str, str]:
+    async with db.async_session_maker.begin() as session:
+        key = await subscribe(
+            TaskScope(session, ctx), task_id, body.source_task_id, body.topic or "", body.after
+        )
+        return {"subscription_id": key}
+
+
+async def send(task_id: str, body: Message, ctx: RequestContext, kind: str) -> dict[str, str]:
+    from cubeplex.config import multi_agent_enabled
+
+    if not multi_agent_enabled(ctx.workspace_id):
+        raise HTTPException(409)
+    async with db.async_session_maker.begin() as session:
+        source, attempt = await TaskScope(session, ctx).load(task_id)
+        msg = await publish(
+            session,
+            source,
+            attempt,
+            kind=kind,
+            key=body.client_message_id,
+            content=body.content,
+            expires_at=body.expires_at,
+            topic=body.topic if isinstance(body, Publication) else "",
+            recipient=body.recipient_task_id if isinstance(body, DirectRequest) else None,
+            request_id=body.request_id if isinstance(body, Reply) else None,
+        )
+        return {"message_id": msg.id, "sequence": str(msg.sequence)}
+
+
+@router.post("/{task_id}/publish")
+async def publish_message(task_id: str, body: Publication, ctx: Member) -> dict[str, str]:
+    return await send(task_id, body, ctx, "publish")
+
+
+@router.post("/{task_id}/request")
+async def request_reply(task_id: str, body: DirectRequest, ctx: Member) -> dict[str, str]:
+    return await send(task_id, body, ctx, "request")
+
+
+@router.post("/{task_id}/reply")
+async def reply(task_id: str, body: Reply, ctx: Member) -> dict[str, str]:
+    return await send(task_id, body, ctx, "reply")
+
+
+@router.get("/{task_id}/messages")
+async def read_messages(task_id: str, ctx: Member, after: int = 0) -> list[dict[str, Any]]:
+    async with db.async_session_maker() as session:
+        task, _ = await TaskScope(session, ctx).load(task_id)
+        return await inbox(session, task, after)

@@ -1,0 +1,243 @@
+"""Conversation-serialized publication, authorized fan-out and replay."""
+
+from datetime import UTC, datetime
+from typing import Any
+
+from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import col, select
+
+from cubeplex.models import (
+    AgentDelivery,
+    AgentMessage,
+    AgentSubscription,
+    AgentTask,
+    ExecutionAttempt,
+)
+from cubeplex.repositories.agent_role import RoleRepository
+from cubeplex.services.orchestration.tasks import TaskScope
+from cubeplex.streams.conversation_events import append_event
+
+
+async def visible(db: AsyncSession, owner: AgentTask, other_id: str) -> ExecutionAttempt | None:
+    other = await db.get(AgentTask, other_id)
+    if (
+        not other
+        or other.conversation_id != owner.conversation_id
+        or other.actor_user_id != owner.actor_user_id
+        or other.cancelled
+    ):
+        return None
+    attempt = await db.get(ExecutionAttempt, other.attempt_id)
+    if not attempt or attempt.status == "cancelled":
+        return None
+    if attempt.agent_id != "supervisor":
+        roles = RoleRepository(db, org_id=owner.org_id, workspace_id=owner.workspace_id)
+        if not (await roles.policy(attempt.agent_id)).permits(owner.actor_user_id):
+            return None
+    return attempt
+
+
+async def deliver(
+    db: AsyncSession, source: AgentTask, message: AgentMessage, recipient: str
+) -> None:
+    if message.source_revision != source.goal_revision or (
+        message.expires_at and message.expires_at <= datetime.now(UTC)
+    ):
+        return
+    target = await visible(db, source, recipient)
+    if not target:
+        return
+    existing = await db.scalar(
+        select(AgentDelivery.id).where(
+            AgentDelivery.recipient_task_id == recipient, AgentDelivery.message_id == message.id
+        )
+    )
+    if existing:
+        return
+    db.add(
+        AgentDelivery(
+            org_id=source.org_id,
+            workspace_id=source.workspace_id,
+            recipient_task_id=recipient,
+            message_id=message.id,
+        )
+    )
+    await append_event(
+        db,
+        source.conversation_id,
+        event_type="inbox_updated",
+        data={},
+        actor_user_id=source.actor_user_id,
+        attempt_id=target.id,
+        task_id=recipient,
+        session_id=target.session_id,
+        instance_id=target.instance_id,
+        run_id=target.run_id,
+    )
+
+
+async def subscribe(
+    scope: TaskScope, target_id: str, source_id: str, topic: str, after: int
+) -> str:
+    target, _ = await scope.load(target_id)
+    db = scope.db
+    if target.cancelled or source_id == target_id or not await visible(db, target, source_id):
+        raise HTTPException(404)
+    source = await db.get(AgentTask, source_id)
+    assert source
+    row = await db.scalar(
+        select(AgentSubscription).where(
+            AgentSubscription.source_task_id == source_id,
+            AgentSubscription.recipient_task_id == target_id,
+            AgentSubscription.topic == topic,
+        )
+    )
+    if not row:
+        row = AgentSubscription(
+            org_id=source.org_id,
+            workspace_id=source.workspace_id,
+            source_task_id=source_id,
+            recipient_task_id=target_id,
+            topic=topic,
+        )
+        db.add(row)
+    query = select(AgentMessage).where(
+        AgentMessage.source_task_id == source_id,
+        AgentMessage.kind == "publish",
+        AgentMessage.sequence > after,
+    )
+    if topic:
+        query = query.where(AgentMessage.topic == topic)
+    for message in await db.scalars(query.order_by(col(AgentMessage.sequence))):
+        await deliver(db, source, message, target_id)
+    return row.id
+
+
+async def publish(
+    db: AsyncSession,
+    source: AgentTask,
+    attempt: ExecutionAttempt,
+    *,
+    kind: str,
+    key: str,
+    content: str,
+    topic: str = "",
+    recipient: str | None = None,
+    request_id: str | None = None,
+    expires_at: datetime | None = None,
+) -> AgentMessage:
+    if source.cancelled or attempt.status in {"failed", "cancelled"}:
+        raise HTTPException(409)
+    if request_id:
+        request = await db.get(AgentMessage, request_id)
+        if (
+            not request
+            or request.kind != "request"
+            or request.recipient_task_id != source.id
+            or (request.expires_at and request.expires_at <= datetime.now(UTC))
+        ):
+            raise HTTPException(404)
+        recipient = request.source_task_id
+    if recipient and (recipient == source.id or not await visible(db, source, recipient)):
+        raise HTTPException(404)
+    previous = await db.scalar(
+        select(AgentMessage).where(
+            AgentMessage.source_task_id == source.id, AgentMessage.client_message_id == key
+        )
+    )
+    if previous:
+        if (kind, topic, content, request_id, recipient, expires_at) != (
+            previous.kind,
+            previous.topic,
+            previous.content,
+            previous.request_id,
+            previous.recipient_task_id,
+            previous.expires_at,
+        ):
+            raise HTTPException(409)
+        return previous
+    if request_id and await db.scalar(
+        select(AgentMessage.id).where(AgentMessage.request_id == request_id)
+    ):
+        raise HTTPException(409)
+    seq = await append_event(
+        db,
+        source.conversation_id,
+        event_type="message_published",
+        data={"kind": kind},
+        actor_user_id=source.actor_user_id,
+        attempt_id=attempt.id,
+        task_id=source.id,
+        session_id=attempt.session_id,
+        instance_id=attempt.instance_id,
+        run_id=attempt.run_id,
+    )
+    message = AgentMessage(
+        org_id=source.org_id,
+        workspace_id=source.workspace_id,
+        source_task_id=source.id,
+        source_revision=source.goal_revision,
+        kind=kind,
+        topic=topic,
+        content=content,
+        sequence=seq,
+        client_message_id=key,
+        recipient_task_id=recipient,
+        request_id=request_id,
+        expires_at=expires_at,
+    )
+    db.add(message)
+    await db.flush()
+    if recipient:
+        recipients = {recipient}
+    else:
+        recipients = set(
+            await db.scalars(
+                select(AgentSubscription.recipient_task_id).where(
+                    AgentSubscription.source_task_id == source.id,
+                    col(AgentSubscription.topic).in_(("", topic)),
+                )
+            )
+        )
+    for target in recipients:
+        await deliver(db, source, message, target)
+    return message
+
+
+async def inbox(
+    db: AsyncSession, task: AgentTask, after: int = 0, limit: int = 100
+) -> list[dict[str, Any]]:
+    if task.cancelled:
+        return []
+    rows = await db.scalars(
+        select(AgentMessage)
+        .join(AgentDelivery)
+        .where(
+            AgentDelivery.recipient_task_id == task.id,
+            AgentMessage.sequence > after,
+        )
+        .order_by(col(AgentMessage.sequence))
+    )
+    result = []
+    for msg in rows:
+        if msg.expires_at and msg.expires_at <= datetime.now(UTC):
+            continue
+        if not await visible(db, task, msg.source_task_id):
+            continue
+        source = await db.get(AgentTask, msg.source_task_id)
+        if source and source.goal_revision == msg.source_revision:
+            result.append(
+                {
+                    "message_id": msg.id,
+                    "kind": msg.kind,
+                    "content": msg.content,
+                    "source_task_id": source.id,
+                    "sequence": str(msg.sequence),
+                    "topic": msg.topic,
+                    "request_id": msg.request_id,
+                }
+            )
+            if len(result) >= limit:
+                break
+    return result
