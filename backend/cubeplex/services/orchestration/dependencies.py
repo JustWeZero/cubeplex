@@ -9,6 +9,7 @@ from sqlmodel import col, select
 
 from cubeplex.models import AgentTask, ExecutionAttempt
 from cubeplex.repositories.agent_role import RoleRepository
+from cubeplex.services.orchestration.inbox import deliver, publish, visible
 from cubeplex.streams.conversation_events import append_event
 
 
@@ -54,6 +55,31 @@ async def ready(db: AsyncSession, task: AgentTask, gates: dict[str, int]) -> boo
     return found == len(gates)
 
 
+async def publish_result(db: AsyncSession, task: AgentTask, attempt: ExecutionAttempt) -> None:
+    if not task.result or not await visible(db, task, task.id):
+        return
+    message = await publish(
+        db,
+        task,
+        attempt,
+        kind="publish",
+        topic="result",
+        key=f"result:{attempt.id}",
+        content=task.result,
+    )
+    if task.parent_task_id:
+        await deliver(db, task, message, task.parent_task_id)
+    downstream = await db.scalars(
+        select(AgentTask).where(
+            AgentTask.conversation_id == task.conversation_id,
+            AgentTask.root_task_id == task.root_task_id,
+        )
+    )
+    for consumer in downstream:
+        if task.id in consumer.start_after or task.id in consumer.submit_after:
+            await deliver(db, task, message, consumer.id)
+
+
 async def complete(db: AsyncSession, attempt: ExecutionAttempt) -> None:
     if not attempt.task_id:
         return
@@ -79,6 +105,7 @@ async def complete(db: AsyncSession, attempt: ExecutionAttempt) -> None:
         attempt.status = "preparing"
         return
     await db.flush()
+    await publish_result(db, task, attempt)
     pending = list(
         (
             await db.execute(
@@ -106,6 +133,7 @@ async def complete(db: AsyncSession, attempt: ExecutionAttempt) -> None:
                 if start:
                     run.deadline = datetime.now(UTC) + timedelta(minutes=15)
                 else:
+                    await publish_result(db, child, run)
                     following.add(child.id)
                 await changed(db, child, run)
         released = following

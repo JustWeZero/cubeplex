@@ -30,7 +30,9 @@ class AgentMessage(CubeplexBase, OrgScopedMixin, table=True):
     content: str
     recipient_task_id: str | None = Field(default=None, max_length=20)
     request_id: str | None = Field(default=None, unique=True, max_length=20)
-    expires_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True),nullable=True))
+    expires_at: datetime | None = Field(
+        default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
+    )
 
 
 class AgentSubscription(CubeplexBase, OrgScopedMixin, table=True):
