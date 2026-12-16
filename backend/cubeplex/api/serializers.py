@@ -23,6 +23,7 @@ def serialize_conversation(c: Conversation) -> dict[str, Any]:
     return {
         "id": c.id,
         "title": c.title,
+        "multi_agent": c.multi_agent,
         "topic_id": c.topic_id,
         "is_pinned": c.is_pinned,
         "is_group_chat": c.is_group_chat,

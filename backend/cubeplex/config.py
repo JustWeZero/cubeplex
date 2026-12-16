@@ -60,3 +60,8 @@ def get_command_default_timeout_seconds() -> int:
             f"not exceeding {MAX_COMMAND_TIMEOUT_SECONDS}"
         )
     return value
+
+
+def multi_agent_enabled(workspace_id: str) -> bool:
+    allowed = config.get("multi_agent.workspace_ids", [])
+    return isinstance(allowed, list) and workspace_id in allowed

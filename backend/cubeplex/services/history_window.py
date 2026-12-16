@@ -59,6 +59,7 @@ async def load_history_window(
     before_seq: int | None = None,
     limit: int,
     include_background_notices: bool = False,
+    visible_run_ids: list[str] | None = None,
 ) -> HistoryWindow:
     """Load up to ``limit`` messages ending at ``before_seq`` (exclusive).
 
@@ -77,6 +78,9 @@ async def load_history_window(
     # +1 probe row tells us whether older messages exist without a COUNT(*)
     params: dict[str, Any] = {"tid": thread_id, "limit": limit + 1}
     sql = "SELECT seq, role, metadata, payload FROM cubepi_messages WHERE thread_id = :tid"
+    if visible_run_ids is not None:
+        sql += " AND run_id = ANY(CAST(:runs AS text[]))"
+        params["runs"] = visible_run_ids
     if before_seq is not None:
         sql += " AND seq < :before"
         params["before"] = before_seq

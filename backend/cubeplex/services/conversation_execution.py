@@ -2,18 +2,19 @@
 
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import Literal
 from uuid import uuid4
 
 from cubeloop.providers.base import ReasoningControl
 from loguru import logger
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
+from cubeplex.config import multi_agent_enabled
 from cubeplex.llm.errors import UnknownPresetError
 from cubeplex.llm.resolver import parse_model_ref, resolve_model_preset
 from cubeplex.llm.snapshot import LLMSnapshot, ModelPreset
@@ -27,6 +28,7 @@ from cubeplex.models.background_task import (
 from cubeplex.models.conversation import Conversation
 from cubeplex.models.conversation_execution import ConversationExecutionAdmission
 from cubeplex.models.conversation_participant import ConversationParticipant
+from cubeplex.models.execution_attempt import ExecutionAttempt, ExecutionDispatch
 from cubeplex.models.membership import Membership
 from cubeplex.models.sandbox_command import SandboxCommand
 from cubeplex.models.steering_message import SteeringMessage, SteeringMessageState
@@ -54,6 +56,14 @@ RunTerminalStatus = Literal["completed", "cancelled", "errored", "failed"]
 RUN_TERMINAL_STATUSES = frozenset[RunTerminalStatus](
     ("completed", "cancelled", "errored", "failed")
 )
+
+
+class MessageRoute(BaseModel):
+    agent_id: str | None = Field(default=None, min_length=1, max_length=20)
+    instance_policy: Literal["auto", "reuse", "new"] | None = None
+    recipient_instance_id: str | None = Field(default=None, min_length=1, max_length=20)
+    task_id: str | None = Field(default=None, min_length=1, max_length=20)
+    goal_revision: int | None = Field(default=None, ge=0)
 
 
 class UserMessageIntent(BaseModel):
@@ -107,6 +117,7 @@ class AdmittedExecution:
     admission: ConversationExecutionAdmission
     execution: ResolvedExecution
     created: bool
+    attempt: ExecutionAttempt | None = None
 
 
 @dataclass(frozen=True)
@@ -212,7 +223,7 @@ class ConversationExecutionService:
             raise ExecutionConflictError("resume does not match the admitted conversation")
         if admission.actor_user_id != responding_user_id:
             raise ExecutionActorMismatchError("only the original execution actor may answer")
-        admission = await self._lock_live_admission(admission.id)
+        admission = await self.lock_live_admission(admission.id)
         if (
             admission.run_start_token is None
             or admission.run_started_at is None
@@ -238,7 +249,7 @@ class ConversationExecutionService:
             return None
         if admission.conversation_id != conversation_id or admission.actor_user_id != actor_user_id:
             raise ExecutionConflictError("only the original execution actor may add input")
-        return await self._lock_live_admission(admission.id)
+        return await self.lock_live_admission(admission.id)
 
     async def require_background_notice_authority(
         self,
@@ -574,11 +585,12 @@ class ConversationExecutionService:
         )
 
     @staticmethod
-    def _fingerprint(intent: UserMessageIntent) -> str:
+    def _fingerprint(intent: UserMessageIntent, route: MessageRoute | None = None) -> str:
+        payload = intent.model_dump(mode="json")
+        if route is not None:
+            payload.update(version=2, route=route.model_dump(mode="json"))
         return sha256(
-            json.dumps(
-                intent.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
-            ).encode()
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
 
     async def close_generation(
@@ -786,7 +798,7 @@ class ConversationExecutionService:
         require_aware(now)
         if not 0 < len(attempt_id) <= 64:
             raise ValueError("run start requires an attempt identity")
-        admission = await self._lock_live_admission(admission_id)
+        admission = await self.lock_live_admission(admission_id)
         if admission.run_id is None or admission.resolved_execution is None:
             raise ExecutionConflictError("admission has no proven run binding")
         if admission.run_start_token is not None or admission.run_finished_at is not None:
@@ -802,7 +814,7 @@ class ConversationExecutionService:
     ) -> bool:
         """Authorize the claimed worker once, immediately before its first work."""
         require_aware(now)
-        admission = await self._lock_live_admission(admission_id)
+        admission = await self.lock_live_admission(admission_id)
         if (
             not attempt_id
             or admission.run_start_token != attempt_id
@@ -911,7 +923,7 @@ class ConversationExecutionService:
         return True
 
     async def require_run_authority(self, *, admission_id: str, attempt_id: str) -> None:
-        admission = await self._lock_live_admission(admission_id)
+        admission = await self.lock_live_admission(admission_id)
         if (
             not attempt_id
             or admission.run_start_token != attempt_id
@@ -922,7 +934,7 @@ class ConversationExecutionService:
 
     async def require_reflection_authority(self, *, admission_id: str, attempt_id: str) -> None:
         """Allow post-run memory work only for a finished, still-authorized source."""
-        admission = await self._lock_live_admission(admission_id)
+        admission = await self.lock_live_admission(admission_id)
         if (
             not attempt_id
             or admission.run_start_token != attempt_id
@@ -931,7 +943,7 @@ class ConversationExecutionService:
         ):
             raise ExecutionRevokedError("reflection has no finished execution receipt")
 
-    async def _lock_live_admission(self, admission_id: str) -> ConversationExecutionAdmission:
+    async def lock_live_admission(self, admission_id: str) -> ConversationExecutionAdmission:
         repository = ConversationExecutionAdmissionRepository(
             self.session, org_id=self.org_id, workspace_id=self.workspace_id
         )
@@ -962,6 +974,7 @@ class ConversationExecutionService:
         intent: UserMessageIntent,
         snapshot: LLMSnapshot,
         now: datetime,
+        route: MessageRoute | None = None,
     ) -> AdmittedExecution:
         require_aware(now)
         if namespace not in ("web", "steer", "im") or not 0 < len(source_id) <= 200:
@@ -969,7 +982,13 @@ class ConversationExecutionService:
         if not intent.content.strip() and not intent.attachment_ids:
             raise ValueError("a user input requires content or attachments")
         conversation = await self._lock_authorized_conversation(conversation_id, actor_user_id)
-        fingerprint = self._fingerprint(intent)
+        if conversation.multi_agent:
+            if namespace != "web" or not multi_agent_enabled(self.workspace_id):
+                raise ExecutionConflictError("worker admission disabled")
+            route = route or MessageRoute()
+        elif route is not None:
+            raise ExecutionConflictError("routing requires a multi-agent conversation")
+        fingerprint = self._fingerprint(intent, route)
         repository = ConversationExecutionAdmissionRepository(
             self.session, org_id=self.org_id, workspace_id=self.workspace_id
         )
@@ -989,9 +1008,36 @@ class ConversationExecutionService:
                     "source is already bound to different or unproven work"
                 )
             execution = ResolvedExecution.model_validate(previous.resolved_execution)
+            if route is not None:
+                if (
+                    previous.execution_generation != conversation.execution_generation
+                    or conversation.execution_closed_at is not None
+                    or previous.revoked_at is not None
+                ):
+                    raise ExecutionRevokedError("worker admission revoked")
+                attempt = (
+                    await self.session.execute(
+                        select(ExecutionAttempt).where(
+                            col(ExecutionAttempt.admission_id) == previous.id,
+                            col(ExecutionAttempt.workspace_id) == self.workspace_id,
+                            col(ExecutionAttempt.org_id) == self.org_id,
+                        )
+                    )
+                ).scalar_one()
+                return AdmittedExecution(previous, execution, False, attempt)
             if self._needs_run_start(previous):
                 self._validate_models(execution, snapshot)
             return AdmittedExecution(previous, execution, False)
+
+        # The supervisor is the only provisioned role until specialist registration.
+        if route is not None and (
+            route.agent_id not in (None, "supervisor")
+            or route.instance_policy == "new"
+            or route.recipient_instance_id not in (None, conversation_id)
+            or route.task_id is not None
+            or route.goal_revision is not None
+        ):
+            raise LookupError("unknown worker target")
 
         preset = resolve_model_preset(snapshot, intent.model_key)
         from cubeplex.llm.controls import validate_reasoning_for_chain
@@ -1040,7 +1086,53 @@ class ConversationExecutionService:
         conversation.updated_at = now
         self.session.add(admission)
         await self.session.flush()
-        return AdmittedExecution(admission, execution, True)
+        if route is None:
+            return AdmittedExecution(admission, execution, True)
+
+        from cubeplex.streams.conversation_events import append_event
+
+        assert admission.run_id is not None
+        attempt = ExecutionAttempt(
+            org_id=self.org_id,
+            workspace_id=self.workspace_id,
+            admission_id=admission.id,
+            conversation_id=conversation_id,
+            run_id=admission.run_id,
+            session_id=conversation_id,
+            instance_id=conversation_id,
+            agent_id="supervisor",
+            intent={**intent.model_dump(mode="json"), "route": route.model_dump(mode="json")},
+            deadline=now + timedelta(minutes=15),
+            created_at=now,
+            updated_at=now,
+        )
+        self.session.add(attempt)
+        await self.session.flush()
+        self.session.add(
+            ExecutionDispatch(
+                org_id=self.org_id,
+                workspace_id=self.workspace_id,
+                attempt_id=attempt.id,
+                expected_generation=admission.execution_generation,
+                available_at=now,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        await append_event(
+            self.session,
+            conversation_id,
+            event_type="run_queued",
+            actor_user_id=admission.actor_user_id,
+            task_id=attempt.task_id,
+            session_id=attempt.session_id,
+            instance_id=attempt.instance_id,
+            run_id=attempt.run_id,
+            attempt_id=attempt.id,
+            data={"agent_id": attempt.agent_id, "status": attempt.status},
+        )
+        await self.session.flush()
+        return AdmittedExecution(admission, execution, True, attempt)
 
     async def admit_automatic_run(
         self,

@@ -60,6 +60,10 @@ class Conversation(CubeplexBase, OrgScopedMixin, table=True):
         default=None,
         sa_column=Column(DateTime(timezone=True), nullable=True),
     )
+    event_cursor: int = Field(
+        default=0, sa_column=Column(BigInteger, nullable=False, server_default="0")
+    )
+    multi_agent: bool = Field(default=False, sa_column_kwargs={"server_default": "false"})
     execution_generation: int = Field(
         default=0, sa_column=Column(BigInteger, nullable=False, server_default="0")
     )

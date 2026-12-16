@@ -1,0 +1,205 @@
+"""Resumable, actor-scoped execution views for a multi-agent conversation."""
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from typing import Any
+
+from fastapi import HTTPException
+from sqlalchemy import func
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import col, select
+from sqlmodel.sql.expression import SelectOfScalar
+
+from cubeplex import db
+from cubeplex.auth.context import RequestContext
+from cubeplex.auth.dependencies import request_context, require_member
+from cubeplex.models import Conversation, User
+from cubeplex.models.conversation_event import ConversationEvent
+from cubeplex.models.conversation_execution import ConversationExecutionAdmission
+from cubeplex.models.execution_attempt import ExecutionAttempt
+from cubeplex.repositories import ConversationRepository
+from cubeplex.services.history_window import load_history_window
+
+
+@dataclass(frozen=True)
+class ConversationView:
+    conversation_id: str
+    ctx: RequestContext
+    task_id: str | None = None
+    instance_id: str | None = None
+
+    async def authorize(self, session: AsyncSession) -> Conversation:
+        user = await session.get(User, self.ctx.user.id)
+        if user is None or not user.is_active:
+            raise HTTPException(403)
+        current = await request_context(self.ctx.workspace_id, user, session)
+        await require_member(current, session)
+        if current.org_id != self.ctx.org_id or current.role != self.ctx.role:
+            raise HTTPException(403)
+        repo = ConversationRepository(
+            session, org_id=current.org_id, workspace_id=current.workspace_id, user_id=user.id
+        )
+        conv = await repo.get_by_id(self.conversation_id)
+        if not conv or not conv.multi_agent:
+            raise HTTPException(404)
+        return conv
+
+    def _scope(self, model: type[ExecutionAttempt] | type[ConversationEvent]) -> list[Any]:
+        conditions = [
+            col(model.org_id) == self.ctx.org_id,
+            col(model.workspace_id) == self.ctx.workspace_id,
+            col(model.conversation_id) == self.conversation_id,
+        ]
+        if self.task_id is not None:
+            conditions.append(col(model.task_id) == self.task_id)
+        if self.instance_id is not None:
+            conditions.append(col(model.instance_id) == self.instance_id)
+        return conditions
+
+    def attempts(self) -> SelectOfScalar[ExecutionAttempt]:
+        return (
+            select(ExecutionAttempt)
+            .join(ConversationExecutionAdmission)
+            .where(
+                *self._scope(ExecutionAttempt),
+                ConversationExecutionAdmission.actor_user_id == self.ctx.user.id,
+            )
+        )
+
+    async def authorize_run(self, session: AsyncSession, run_id: str) -> None:
+        if not await session.scalar(self.attempts().where(ExecutionAttempt.run_id == run_id)):
+            raise HTTPException(404, "Run not found")
+
+    async def snapshot(self, history_limit: int = 300) -> dict[str, Any]:
+        async with db.async_session_maker() as session:
+            await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            conversation = await self.authorize(session)
+            attempts = (
+                await session.scalars(
+                    self.attempts().order_by(
+                        col(ExecutionAttempt.created_at), col(ExecutionAttempt.id)
+                    )
+                )
+            ).all()
+            history = await load_history_window(
+                session,
+                self.conversation_id,
+                limit=history_limit,
+                visible_run_ids=[row.run_id for row in attempts],
+            )
+            roots = [
+                {
+                    "session_id": row.session_id,
+                    "attempt_id": row.id,
+                    "task_id": row.task_id,
+                    "run_id": row.run_id,
+                    "instance_id": row.instance_id,
+                    "agent_id": row.agent_id,
+                    "status": row.status,
+                }
+                for row in attempts
+            ]
+            approvals = await session.scalars(
+                select(ConversationEvent)
+                .where(
+                    *self._scope(ConversationEvent),
+                    ConversationEvent.actor_user_id == self.ctx.user.id,
+                    col(ConversationEvent.event_type).in_(
+                        ("approval_requested", "approval_resolved")
+                    ),
+                )
+                .order_by(col(ConversationEvent.durable_seq))
+            )
+            pending: dict[tuple[str | None, str], dict[str, Any]] = {}
+            for event in approvals:
+                key = event.attempt_id, event.data["approval_id"]
+                if event.event_type == "approval_resolved":
+                    pending.pop(key, None)
+                else:
+                    pending[key] = {**event.data, **_identity(event)}
+            return {
+                "messages": history.messages,
+                "oldest_seq": history.oldest_seq,
+                "has_more": history.has_more,
+                "execution_generation": conversation.execution_generation,
+                "cursor": str(conversation.event_cursor),
+                "roots": roots,
+                "active_runs": [
+                    root
+                    for root in roots
+                    if root["status"] in {"queued", "running", "reconciling", "waiting"}
+                ],
+                "pending_approvals": list(pending.values()),
+            }
+
+    async def validate(self, session: AsyncSession, cursor: int) -> int:
+        conv = await self.authorize(session)
+        if cursor > conv.event_cursor:
+            raise HTTPException(409, "snapshot_required")
+        if cursor < conv.event_cursor:
+            oldest = await session.scalar(
+                select(func.min(ConversationEvent.durable_seq)).where(
+                    ConversationEvent.conversation_id == self.conversation_id
+                )
+            )
+            if oldest is None or oldest > cursor + 1:
+                raise HTTPException(409, "snapshot_required")
+        return conv.event_cursor
+
+    async def stream(self, cursor: int) -> AsyncIterator[str]:
+        while True:
+            # Never keep a connection open while waiting for a slow consumer.
+            async with db.async_session_maker() as session:
+                try:
+                    watermark = await self.validate(session, cursor)
+                except HTTPException as error:
+                    reason = "snapshot_required" if error.status_code == 409 else "access_revoked"
+                    frame = f"data: {json.dumps({'type': reason})}\n\n"
+                    event = None
+                else:
+                    event = (
+                        await session.scalar(
+                            select(ConversationEvent)
+                            .where(
+                                *self._scope(ConversationEvent),
+                                ConversationEvent.actor_user_id == self.ctx.user.id,
+                                ConversationEvent.durable_seq > cursor,
+                                ConversationEvent.durable_seq <= watermark,
+                            )
+                            .order_by(col(ConversationEvent.durable_seq))
+                            .limit(1)
+                        )
+                        if watermark > cursor
+                        else None
+                    )
+                    frame = ""
+            if frame:
+                yield frame
+                return
+            if event is None:
+                cursor = watermark
+                yield ": heartbeat\n\n"
+                await asyncio.sleep(1)
+                continue
+            cursor = event.durable_seq
+            payload = {
+                **_identity(event),
+                "sequence": str(cursor),
+                "event_id": event.id,
+                "type": event.event_type,
+                "data": event.data,
+            }
+            yield f"id: {cursor}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def _identity(event: ConversationEvent) -> dict[str, str | None]:
+    return {
+        "conversation_id": event.conversation_id,
+        "session_id": event.session_id,
+        "run_id": event.run_id,
+        "attempt_id": event.attempt_id,
+        "task_id": event.task_id,
+        "instance_id": event.instance_id,
+    }

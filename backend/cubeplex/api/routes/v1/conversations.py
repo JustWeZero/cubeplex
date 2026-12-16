@@ -35,6 +35,7 @@ from cubeplex.auth.context import RequestContext
 from cubeplex.auth.dependencies import require_member
 from cubeplex.cache import RedisHandle, redis_dep
 from cubeplex.config import config as _config
+from cubeplex.config import multi_agent_enabled
 from cubeplex.db import get_session
 from cubeplex.db.engine import _build_database_url, async_session_maker
 from cubeplex.models import Conversation
@@ -63,6 +64,7 @@ from cubeplex.services.conversation_execution import (
     DirectExecutionResult,
     ExecutionConflictError,
     ExecutionRevokedError,
+    MessageRoute,
     UserMessageIntent,
 )
 from cubeplex.services.conversation_execution_status import (
@@ -71,6 +73,7 @@ from cubeplex.services.conversation_execution_status import (
 from cubeplex.services.conversation_steering import steer_conversation_run
 from cubeplex.services.execution_signals import signal_stopped_runs
 from cubeplex.skills.cache import SkillCache
+from cubeplex.streams.conversation_view import ConversationView
 from cubeplex.streams.replay_coalescer import ReplayCoalescer
 from cubeplex.streams.run_events import (
     clear_active_run,
@@ -395,6 +398,7 @@ async def create_conversation(
     ctx: Annotated[RequestContext, Depends(require_member)],
     title: str = "",
     draft: bool = False,
+    multi_agent: bool = False,
 ) -> dict[str, object]:
     """Create a new conversation.
 
@@ -409,7 +413,9 @@ async def create_conversation(
         workspace_id=ctx.workspace_id,
         user_id=ctx.user.id,
     )
-    conversation = await repo.create(title=title, draft=draft)
+    if multi_agent and not multi_agent_enabled(ctx.workspace_id):
+        raise HTTPException(status_code=403, detail="Multi-agent conversations disabled")
+    conversation = await repo.create(title=title, draft=draft, multi_agent=multi_agent)
     return _serialize_conversation(conversation)
 
 
@@ -1069,7 +1075,7 @@ class AskUserAnswer(BaseModel):
     answers: dict[str, Any]
 
 
-class SendMessageRequest(BaseModel):
+class SendMessageRequest(MessageRoute):
     """Request body for sending a message."""
 
     model_config = ConfigDict(extra="forbid")
@@ -1087,6 +1093,14 @@ class SendMessageResponse(BaseModel):
     """Response body for starting a new run."""
 
     run_id: str
+
+
+class WorkerMessageResponse(SendMessageResponse):
+    status: str
+    instance_id: str
+    session_id: str
+    attempt_id: str
+    agent_id: str
 
 
 def _build_direct_result_response(result: DirectExecutionResult) -> StreamingResponse:
@@ -1190,6 +1204,7 @@ def _build_run_streaming_response(
     conversation_id: str,
     run_id: str,
     redis_handle: RedisHandle,
+    view: ConversationView | None = None,
 ) -> StreamingResponse:
     """Build an SSE response that replays and tails a run event stream."""
     redis = redis_handle.client
@@ -1264,8 +1279,22 @@ def _build_run_streaming_response(
                 if event.payload.get("type") in {"done", "error"}:
                     return
 
+    async def authorized_frames() -> AsyncIterator[str]:
+        from cubeplex import db
+
+        async for frame in event_generator():
+            if view is not None:
+                async with db.async_session_maker() as session:
+                    try:
+                        await view.authorize(session)
+                        await view.authorize_run(session, run_id)
+                    except HTTPException:
+                        yield 'data: {"type":"access_revoked"}\n\n'
+                        return
+            yield frame
+
     return StreamingResponse(
-        event_generator(),
+        authorized_frames(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -1430,6 +1459,16 @@ async def send_message(
             details="Provide content text and/or one or more file attachments",
         )
 
+    route = None
+    if conversation.multi_agent or request_obj.model_fields_set.intersection(
+        MessageRoute.model_fields
+    ):
+        route = MessageRoute.model_validate(
+            request_obj.model_dump(include=set(MessageRoute.model_fields))
+        )
+        if not conversation.multi_agent or request_obj.execution_target_type == "desktop_device":
+            raise HTTPException(status_code=409, detail="Incompatible execution target")
+
     # Auto-join runs BEFORE the install-fallback short-circuit so a topic-only
     # caller can't mutate conversation history via `install ...` without
     # becoming P(conv). The install-fallback path commits messages directly to
@@ -1459,7 +1498,7 @@ async def send_message(
     # A retry replays the stored result and reconciles its stable checkpoint pair instead
     # of repeating the installation.
     _install_cmd = request_obj.content and not request_obj.attachments
-    if _install_cmd and _INSTALL_RE.match(request_obj.content.strip()):
+    if route is None and _install_cmd and _INSTALL_RE.match(request_obj.content.strip()):
         intent = UserMessageIntent(
             content=request_obj.content,
             model_key=request_obj.model_key,
@@ -1685,9 +1724,20 @@ async def send_message(
                 source_id=request_obj.client_message_id,
                 intent=intent,
                 snapshot=_snap,
+                route=route,
                 now=datetime.now(UTC),
             )
             await admission_session.commit()
+            if admitted.attempt is not None:
+                attempt = admitted.attempt
+                return WorkerMessageResponse(
+                    run_id=attempt.run_id,
+                    status=attempt.status,
+                    instance_id=attempt.instance_id,
+                    session_id=attempt.session_id,
+                    attempt_id=attempt.id,
+                    agent_id=attempt.agent_id,
+                )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="Conversation not found") from exc
     except ExecutionConflictError as exc:
@@ -1828,12 +1878,17 @@ async def list_messages(
 
     from cubeplex.services.history_window import load_history_window
 
+    visible_run_ids = None
+    if conversation.multi_agent:
+        view = ConversationView(conversation_id, ctx)
+        visible_run_ids = [row.run_id for row in await session.scalars(view.attempts())]
     effective_limit = min(limit or _history_tail_limit(), _MAX_HISTORY_WINDOW)
     window = await load_history_window(
         session,
         conversation_id,
         before_seq=before_seq,
         limit=effective_limit,
+        visible_run_ids=visible_run_ids,
         include_background_notices=True,
     )
     return {
@@ -1900,6 +1955,8 @@ async def get_conversation_bootstrap(
     session: Annotated[AsyncSession, Depends(get_session)],
     ctx: Annotated[RequestContext, Depends(require_member)],
     rds: Annotated[RedisHandle, Depends(redis_dep)],
+    task_id: str | None = None,
+    instance_id: str | None = None,
 ) -> Response:
     """Return history tail + active-run metadata + usage panel data in one round trip.
 
@@ -1923,6 +1980,31 @@ async def get_conversation_bootstrap(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Conversation {conversation_id} not found",
+        )
+
+    if conversation.multi_agent:
+        # The Redis pointers and auxiliary panels below are conversation-wide.
+        # Never project them into a view limited to the initiating actor.
+        await session.close()
+        view = ConversationView(conversation_id, ctx, task_id, instance_id)
+        return _bootstrap_response(
+            raw_request,
+            {
+                **await view.snapshot(_history_tail_limit()),
+                "todos": None,
+                "active_run": None,
+                "last_run_status": None,
+                "pending_hitl": None,
+                "stop_all": None,
+                "run_control": None,
+                "background_summary": {
+                    "has_inflight": False,
+                    "has_pending": False,
+                    "has_cleanup": False,
+                    "can_stop": False,
+                },
+                "background_events": {"items": [], "next_cursor": None, "has_more": False},
+            },
         )
 
     # Stage A: the session-bound history read runs concurrently with the
@@ -2191,6 +2273,10 @@ async def get_conversation_bootstrap(
             for row in pending_steering
         ],
     }
+    return _bootstrap_response(raw_request, payload)
+
+
+def _bootstrap_response(raw_request: Request, payload: dict[str, Any]) -> Response:
     body = json.dumps(
         payload, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")
@@ -2224,6 +2310,29 @@ def _format_sse_event(event_id: str, payload: dict[str, Any]) -> str:
     return f"id: {event_id}\ndata: {json.dumps(event_payload, ensure_ascii=False)}\n\n"
 
 
+@router.get("/{conversation_id}/stream")
+async def stream_conversation(
+    conversation_id: str,
+    raw_request: Request,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    ctx: Annotated[RequestContext, Depends(require_member)],
+    task_id: str | None = None,
+    instance_id: str | None = None,
+) -> StreamingResponse:
+    raw = raw_request.headers.get("last-event-id", "0")
+    if not re.fullmatch(r"0|[1-9][0-9]{0,18}", raw):
+        raise HTTPException(400, "Invalid Last-Event-ID")
+    cursor = int(raw)
+    view = ConversationView(conversation_id, ctx, task_id, instance_id)
+    await view.validate(session, cursor)
+    await session.close()
+    return StreamingResponse(
+        view.stream(cursor),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "private, no-store", "X-Accel-Buffering": "no"},
+    )
+
+
 @router.get("/{conversation_id}/runs/{run_id}/stream")
 async def stream_run(
     conversation_id: str,
@@ -2247,6 +2356,9 @@ async def stream_run(
             detail=f"Conversation {conversation_id} not found",
         )
 
+    view = ConversationView(conversation_id, ctx) if conversation.multi_agent else None
+    if view is not None:
+        await view.authorize_run(session, run_id)
     run_meta = await get_run_meta(rds.client, prefix=rds.key_prefix, run_id=run_id)
     if run_meta is None or run_meta.conversation_id != conversation_id:
         raise HTTPException(
@@ -2254,6 +2366,7 @@ async def stream_run(
             detail=f"Run {run_id} not found",
         )
 
+    await session.close()
     from cubeplex.config import config as _cfg
 
     threshold = int(_cfg.get("lifecycle.stale_run_threshold_seconds", 180))
@@ -2271,6 +2384,7 @@ async def stream_run(
                 conversation_id=conversation_id,
                 run_id=run_id,
                 redis_handle=rds,
+                view=view,
             )
 
         async def _stale_stream() -> AsyncIterator[bytes]:
@@ -2293,6 +2407,7 @@ async def stream_run(
         conversation_id=conversation_id,
         run_id=run_id,
         redis_handle=rds,
+        view=view,
     )
 
 
@@ -2322,6 +2437,9 @@ async def get_run_meta_route(
             detail=f"Conversation {conversation_id} not found",
         )
 
+    view = ConversationView(conversation_id, ctx) if conversation.multi_agent else None
+    if view is not None:
+        await view.authorize_run(session, run_id)
     run_meta = await get_run_meta(rds.client, prefix=rds.key_prefix, run_id=run_id)
     if run_meta is None or run_meta.conversation_id != conversation_id:
         raise HTTPException(

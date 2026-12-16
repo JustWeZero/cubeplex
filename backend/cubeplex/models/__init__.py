@@ -9,6 +9,7 @@ from cubeplex.models.background_task import BackgroundTask, BackgroundTaskEvent
 from cubeplex.models.billing import BillingEvent, LlmBillingEvent
 from cubeplex.models.conversation import Conversation
 from cubeplex.models.conversation_chunk import ConversationChunk
+from cubeplex.models.conversation_event import ConversationEvent
 from cubeplex.models.conversation_execution import ConversationExecutionAdmission
 from cubeplex.models.conversation_participant import ConversationParticipant
 from cubeplex.models.conversation_share import ConversationShare, ShareScope
@@ -21,6 +22,7 @@ from cubeplex.models.desktop import (
 )
 from cubeplex.models.egress_ref import EgressRef  # noqa: F401
 from cubeplex.models.embedding_job import EmbeddingJob, EmbeddingJobState
+from cubeplex.models.execution_attempt import ExecutionAttempt, ExecutionDispatch
 from cubeplex.models.external_identity import ExternalIdentity
 from cubeplex.models.im_connector import (
     IMConnectorAccount,
@@ -87,7 +89,10 @@ __all__ = [
     "BillingEvent",
     "Conversation",
     "ConversationChunk",
+    "ConversationEvent",
     "ConversationExecutionAdmission",
+    "ExecutionAttempt",
+    "ExecutionDispatch",
     "ConversationParticipant",
     "ConversationShare",
     "Credential",
