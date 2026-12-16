@@ -93,6 +93,7 @@ async def test_explicit_external_admission(
         async with session_factory.begin() as db:
             row = await db.get(ExecutionAttempt, record["attempt_id"])
             assert row
+            assert row.queue == ("interactive" if record is parent else "external")
             row.queue = row.id
             repo = ExecutionAttemptRepository(db)
             cmd = await repo.reserve(row.queue)

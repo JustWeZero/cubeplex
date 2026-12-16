@@ -77,7 +77,7 @@ async def handoff(
         task.depth = parent.depth + 1
         if channel == "a2a":
             attempt.intent = {**attempt.intent, "a2a": True}
-        attempt.queue = "agent"
+        attempt.queue = "external" if channel == "external" else "agent"
         from cubeplex.services.orchestration.dependencies import changed, ready
 
         for keys, gates in (
