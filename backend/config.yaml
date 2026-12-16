@@ -216,7 +216,7 @@ default:
   # Object Storage Configuration (S3-compatible)
   objectstore:
     provider: "s3" # "oss" or "s3"
-    # e.g. "rustfs:9000" (bundled self-host) or "s3.<region>.amazonaws.com".
+    # e.g. "http://rustfs:9000" (bundled self-host) or "https://s3.<region>.amazonaws.com".
     endpoint: ""
     bucket: "cubeplex"
     region: "us-east-1"

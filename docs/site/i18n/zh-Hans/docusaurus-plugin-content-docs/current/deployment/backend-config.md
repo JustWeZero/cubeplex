@@ -215,7 +215,7 @@ redis:
   key_prefix: "cubeplex"
 objectstore:
   provider: "s3"          # s3 | oss
-  endpoint: "rustfs:9000"
+  endpoint: "http://rustfs:9000"
   bucket: "cubeplex"
   region: "us-east-2"
   access_key: "…"         # 必填
