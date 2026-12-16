@@ -8,6 +8,9 @@ from cubeloop.agent.types import AgentEvent, HitlRequestEvent
 from cubeloop.checkpointer.postgres import PostgresCheckpointer
 from cubeloop.hitl import CheckpointedChannel, ask_user_tool
 from cubeloop.hitl.types import HitlRequest
+from cubeloop.providers.base import TextContent, UserMessage
+from cubeloop.session.input import InputEnvelope
+from cubeloop.session.session import ExecutionSession
 from cubeloop.session.types import ExecutionRequest, PromptExecutionRequest, RespondExecutionRequest
 from loguru import logger
 
@@ -24,8 +27,10 @@ from cubeplex.models import ConversationExecutionAdmission
 from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.prompts.system import BASE_SYSTEM_PROMPT
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
+from cubeplex.repositories.steering_message import SteeringMessageRepository
 from cubeplex.services.conversation_execution import ResolvedExecution
 from cubeplex.services.worker_approval import resume_answer
+from cubeplex.services.worker_control import listen
 from cubeplex.streams.conversation_events import append_event
 from cubeplex.streams.execution_adapter import execute_session, require_host_success
 
@@ -50,7 +55,52 @@ class LeasedCheckpointer:
         return guarded
 
 
+class WorkerInputs:
+    def __init__(self, lease: ExecutionLease, attempt: ExecutionAttempt) -> None:
+        self.lease = lease
+        self.owner = f"{attempt.id}:{lease.epoch}"
+        self.run_id = attempt.run_id
+        self.session: ExecutionSession | None = None
+
+    async def committed(self, input_id: str) -> None:
+        async with async_session_maker.begin() as db:
+            if not await ExecutionAttemptRepository(db).lock_owned(self.lease):
+                return
+            repo = SteeringMessageRepository(
+                db, org_id=self.lease.org_id, workspace_id=self.lease.workspace_id
+            )
+            await repo.mark_owned_injected(row_id=input_id, owner=self.owner)
+
+    async def drain(self) -> bool:
+        async with async_session_maker.begin() as db:
+            if not await ExecutionAttemptRepository(db).renew(self.lease):
+                return False
+            if self.session is None:
+                return True
+            repo = SteeringMessageRepository(
+                db, org_id=self.lease.org_id, workspace_id=self.lease.workspace_id
+            )
+            for row in await repo.list_owned_cancel_requests(run_id=self.run_id, owner=self.owner):
+                if self.session.cancel_input(row.id).status == "cancelled":
+                    await repo.mark_owned_cancelled(row_id=row.id, owner=self.owner)
+            for row in await repo.claim_queued(run_id=self.run_id, owner=self.owner):
+                receipt = self.session.submit_input(
+                    InputEnvelope(
+                        input_id=row.id,
+                        mode="steer",
+                        message=UserMessage(
+                            content=[TextContent(text=row.content)],
+                            metadata={"steer_id": row.client_steer_id},
+                        ),
+                    )
+                )
+                if receipt.status not in ("queued", "committed"):
+                    await repo.return_claim_to_queue(row_id=row.id, owner=self.owner)
+            return True
+
+
 async def _prompt(
+    inputs: WorkerInputs,
     lease: ExecutionLease,
     attempt: ExecutionAttempt,
     execution: ResolvedExecution,
@@ -114,8 +164,12 @@ async def _prompt(
                 if isinstance(event, HitlRequestEvent):
                     tasks.create_task(agent.detach())
 
+            inputs.session = agent.session
             result = await execute_session(
-                session=agent.session, request=request, on_agent_event=on_event
+                on_checkpoint_input=inputs.committed,
+                session=agent.session,
+                request=request,
+                on_agent_event=on_event,
             )
         require_host_success(result)
         return result.pending_request
@@ -139,14 +193,21 @@ async def execute_step(lease: ExecutionLease) -> None:
     status: Literal["completed", "failed", "waiting"] = "failed"
     try:
         async with asyncio.TaskGroup() as tasks:
-            task = tasks.create_task(_prompt(lease, attempt, execution, answer))
+            inputs = WorkerInputs(lease, attempt)
+            wakeup = asyncio.Event()
+            watcher = tasks.create_task(listen(attempt.run_id, wakeup))
+            task = tasks.create_task(_prompt(inputs, lease, attempt, execution, answer))
+            task.add_done_callback(lambda _: wakeup.set())
             while not task.done():
-                if (await asyncio.wait({task}, timeout=1))[0]:
+                try:
+                    await asyncio.wait_for(wakeup.wait(), timeout=1)
+                except TimeoutError:
+                    pass
+                wakeup.clear()
+                if not task.done() and not await inputs.drain():
+                    task.cancel()
                     break
-                async with async_session_maker.begin() as db:
-                    if not await ExecutionAttemptRepository(db).renew(lease):
-                        task.cancel()
-                        break
+            watcher.cancel()
         if not task.cancelled():
             pending = task.result()
             status = "waiting" if pending else "completed"
@@ -156,7 +217,11 @@ async def execute_step(lease: ExecutionLease) -> None:
         repo = ExecutionAttemptRepository(db)
         if not await repo.finish(lease, status):
             await repo.finish_stopped(lease)
-        elif pending:
+        elif not pending:
+            await SteeringMessageRepository(
+                db, org_id=lease.org_id, workspace_id=lease.workspace_id
+            ).finalize_active_for_run(attempt.run_id)
+        else:
             await append_event(
                 db,
                 attempt.conversation_id,

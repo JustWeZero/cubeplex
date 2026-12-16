@@ -21,7 +21,7 @@ from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
 
 
-@pytest.mark.parametrize("mode", ["normal", "cancel", "ask", "pause_cancel"])
+@pytest.mark.parametrize("mode", ["normal", "cancel", "ask", "pause_cancel", "steer"])
 async def test_worker_checkpoint(
     mode: str,
     member_client: tuple[httpx.AsyncClient, str],
@@ -73,6 +73,34 @@ async def test_worker_checkpoint(
                 while True:
                     snapshot = (await client.get(f"{path}/bootstrap")).json()
                     status = snapshot["roots"][0]["status"]
+                    if mode == "steer" and status == "running" and not stopped:
+                        from redis.asyncio import Redis
+
+                        from cubeplex.models.steering_message import SteeringMessage
+
+                        reply = await client.post(
+                            f"{path}/steer",
+                            json={
+                                "run_id": response.json()["run_id"],
+                                "steer_id": queue,
+                                "content": "focus now",
+                            },
+                        )
+                        assert reply.status_code == 202, reply.text
+                        while True:
+                            async with session_factory() as db:
+                                row = await db.scalar(
+                                    select(SteeringMessage).where(
+                                        col(SteeringMessage.client_steer_id) == queue
+                                    )
+                                )
+                                if row and row.delivery_owner:
+                                    break
+                            await asyncio.sleep(0.1)
+                        async with Redis.from_url(config.get("redis.url")) as redis:
+                            await redis.rpush(queue, "go")
+                            await redis.expire(queue, 30)
+                        stopped = True
                     if mode == "cancel" and status == "running" and not stopped:
                         reply = await client.post(
                             f"{path}/cancel", json={"run_id": response.json()["run_id"]}
@@ -110,6 +138,7 @@ async def test_worker_checkpoint(
             "answers": {"choice": "yes"},
         }
         url = f"{path}/ask-user/{approval['approval_id']}"
+        assert (await client.post(url, json={**answer, "version": 99})).status_code == 409
         for _ in range(2):
             result = await client.post(url, json=answer)
             assert result.status_code == 202, result.text
@@ -125,6 +154,16 @@ async def test_worker_checkpoint(
         assert "yes" in str(snapshot["messages"])
     assert snapshot["roots"][0]["status"] == "completed"
     assert snapshot["messages"][-1]["content"][0]["text"] == "worker reply"
+    if mode == "steer":
+        from cubeplex.models.steering_message import SteeringMessage
+
+        async with session_factory() as db:
+            state = await db.scalar(
+                select(col(SteeringMessage.state)).where(
+                    col(SteeringMessage.client_steer_id) == queue
+                )
+            )
+            assert state == "injected"
     if mode == "normal":
         assert [m["content"][0]["text"] for m in snapshot["messages"]] == ["hello", "worker reply"]
 

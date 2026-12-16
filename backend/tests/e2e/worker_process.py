@@ -24,6 +24,21 @@ def provider(*args: Any, **kwargs: Any) -> FauxProvider:
                 )
             ]
         )
+    if os.getenv("MODE") == "steer":
+        from redis.asyncio import Redis
+
+        from cubeplex.config import config
+
+        async def gated(*args: Any) -> Any:
+            async with Redis.from_url(config.get("redis.url")) as redis:
+                assert await redis.blpop(os.environ["TEST_QUEUE"], timeout=10)
+            return faux_assistant_message("first response")
+
+        def follow_up(messages: Any, *args: Any) -> Any:
+            assert "focus now" in str(messages)
+            return faux_assistant_message("worker reply")
+
+        model.set_responses([gated, follow_up])
     if os.getenv("MODE") == "cancel":
 
         async def blocked(*args: Any) -> Any:
@@ -34,6 +49,11 @@ def provider(*args: Any, **kwargs: Any) -> FauxProvider:
 
 
 if __name__ == "__main__":
+    if os.getenv("MODE") == "cancel":
+        from cubeplex.config import config
+
+        # Keep Celery's configured broker but isolate this subscriber from API wakeups.
+        config.set("redis.key_prefix", os.environ["TEST_QUEUE"])
     with MonkeyPatch.context() as patch:
         patch.setattr("cubeplex.llm.builder.build_provider", provider)
         app.worker_main(

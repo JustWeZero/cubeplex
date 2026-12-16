@@ -1034,6 +1034,7 @@ class SteerMessageRequest(BaseModel):
     """Request body for steering an in-flight run."""
 
     content: str
+    run_id: str | None = None
     steer_id: str = Field(min_length=1, max_length=64)
 
     @field_validator("steer_id")
@@ -2674,6 +2675,36 @@ async def steer_active_run(
             detail=f"Conversation {conversation_id} not found",
         )
 
+    if conversation.multi_agent:
+        from cubeplex.repositories.steering_message import (
+            SteeringMessageConflictError,
+            SteeringMessageQueueFullError,
+        )
+        from cubeplex.services.worker_control import notify_worker, steer_worker
+
+        if not body.run_id:
+            raise HTTPException(422, detail="Missing run_id")
+        try:
+            state = await steer_worker(
+                session,
+                org_id=ctx.org_id,
+                workspace_id=ctx.workspace_id,
+                actor=ctx.user.id,
+                conversation_id=conversation_id,
+                run_id=body.run_id,
+                steer_id=body.steer_id,
+                content=body.content,
+            )
+            await session.commit()
+        except LookupError as exc:
+            raise HTTPException(404, detail="Unknown run") from exc
+        except (ExecutionConflictError, ExecutionRevokedError, SteeringMessageConflictError) as exc:
+            raise HTTPException(409, detail="Steering conflict") from exc
+        except SteeringMessageQueueFullError as exc:
+            raise HTTPException(429, detail="Steering queue full") from exc
+        await notify_worker(body.run_id)
+        return {"run_id": body.run_id, "steer_id": body.steer_id, "status": state}
+
     # Auto-join: steering a paused run also counts as participating.
     cp_repo = ConversationParticipantRepository(
         session, org_id=ctx.org_id, workspace_id=ctx.workspace_id
@@ -2766,6 +2797,12 @@ async def cancel_steer(
         org_id=ctx.org_id,
         workspace_id=ctx.workspace_id,
     )
+    if conversation.multi_agent:
+        owned = await steering_repo.get_by_client_id(
+            conversation_id=conversation_id, client_steer_id=body.steer_id, for_update=True
+        )
+        if not owned or owned.sender_user_id != ctx.user.id:
+            raise HTTPException(404, detail="Unknown steering message")
     durable = await steering_repo.request_cancel(
         conversation_id=conversation_id,
         client_steer_id=body.steer_id,
