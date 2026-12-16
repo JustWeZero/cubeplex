@@ -26,6 +26,7 @@ async def sandbox_cleanup_loop(manager: SandboxManager, interval: int = 60) -> N
             # reconcile passes run. pause_idle only calls cleanup_expired when
             # pause_on_idle=False, so we call it unconditionally here to cover
             # the pause_on_idle=True case as well.
+            await manager.maintain_instances()
             await manager.cleanup_expired()
             # Reconciler: stuck pausing/resuming rows.
             await manager.reconcile_transients(claim_timeout=60)

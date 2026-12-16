@@ -1181,6 +1181,7 @@ def _make_foreground_execute_tool(
     *,
     workspace_id: str | None = None,
     conversation_id: str | None = None,
+    command_rules: Callable[[], Awaitable[list[dict[str, Any]]]] | None = None,
 ) -> AgentTool[_ForegroundExecuteArgs]:
     direct = _make_execute_tool(
         sandbox,
@@ -1391,6 +1392,13 @@ def _make_foreground_execute_tool(
         on_update: Callable[[StructuredValue], None] | None = None,
     ) -> AgentToolResult:
         async def run() -> AgentToolResult:
+            if command_rules is not None:
+                action, _ = evaluate_command(args.command, await command_rules())
+                if action != "allow":
+                    return AgentToolResult(
+                        content=[TextContent(text=f"Command requires policy action: {action}")],
+                        is_error=True,
+                    )
             if _looks_like_shell_background(args.command):
                 return AgentToolResult(
                     content=[TextContent(text="Do not background shell commands.")],
@@ -2518,6 +2526,19 @@ class SandboxMiddleware(Middleware):
     def tools(self) -> list[AgentTool[Any]]:
         """Return the cubeloop.AgentTool list for this middleware."""
         return list(self._tools)
+
+    @staticmethod
+    def instance_tools(
+        sandbox: Sandbox,
+        command_rules: Callable[[], Awaitable[list[dict[str, Any]]]],
+    ) -> list[AgentTool[Any]]:
+        """Private foreground operations only. No shared command or attachment context."""
+        return [
+            _make_foreground_execute_tool(sandbox, command_rules=command_rules),
+            _make_file_read_tool(sandbox, None),
+            _make_write_file_tool(sandbox),
+            _make_edit_file_tool(sandbox),
+        ]
 
     @property
     def subagent_tools(self) -> list[AgentTool[Any]]:
