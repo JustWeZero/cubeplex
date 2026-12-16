@@ -1,0 +1,334 @@
+"""Transactional worker ownership. Callers commit before doing external work."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Literal
+
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import col
+
+from cubeplex.models import Conversation, ConversationExecutionAdmission
+from cubeplex.models.execution_attempt import ExecutionAttempt, ExecutionDispatch
+from cubeplex.services.conversation_execution import (
+    ConversationExecutionService,
+    ExecutionRevokedError,
+)
+from cubeplex.streams.conversation_events import append_event
+
+LEASE = timedelta(seconds=60)
+PICKUP = timedelta(seconds=30)
+
+
+@dataclass(frozen=True)
+class DispatchCommand:
+    dispatch_id: str
+    attempt_id: str
+    expected_generation: int
+
+
+@dataclass(frozen=True)
+class ExecutionLease:
+    attempt_id: str
+    epoch: int
+    org_id: str
+    workspace_id: str
+    admission_id: str
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class ExecutionAttemptRepository:
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        clock: Callable[[], datetime] = _utcnow,
+        queue_limit: int = 32,
+        workspace_limit: int = 4,
+    ) -> None:
+        self.db = session
+        self.clock = clock
+        self.queue_limit = queue_limit
+        self.workspace_limit = workspace_limit
+
+    async def _serialize_budget(self, queue: str) -> None:
+        await self.db.execute(select(func.pg_advisory_xact_lock(func.hashtext("worker:" + queue))))
+        await self.db.flush()
+
+    async def _event(self, attempt: ExecutionAttempt, actor: str) -> None:
+        await append_event(
+            self.db,
+            attempt.conversation_id,
+            event_type=f"run_{attempt.status}",
+            actor_user_id=actor,
+            attempt_id=attempt.id,
+            run_id=attempt.run_id,
+            instance_id=attempt.instance_id,
+            session_id=attempt.session_id,
+            task_id=attempt.task_id,
+            data={"status": attempt.status},
+        )
+
+    async def _recover(self, queue: str, now: datetime) -> None:
+        rows = await self.db.execute(
+            select(ExecutionAttempt, ExecutionDispatch, ConversationExecutionAdmission)
+            .join(ExecutionDispatch, col(ExecutionDispatch.attempt_id) == col(ExecutionAttempt.id))
+            .join(
+                ConversationExecutionAdmission,
+                col(ConversationExecutionAdmission.id) == col(ExecutionAttempt.admission_id),
+            )
+            .where(
+                col(ExecutionAttempt.queue) == queue,
+                col(ExecutionAttempt.status).in_(("running", "queued")),
+                col(ExecutionDispatch.status).in_(("pending", "sending", "sent", "claimed")),
+                (col(ExecutionAttempt.deadline) <= now)
+                | (
+                    (col(ExecutionDispatch.status).in_(("sending", "sent")))
+                    & (col(ExecutionDispatch.available_at) <= now)
+                )
+                | (col(ExecutionAttempt.lease_until) <= now),
+            )
+            .limit(32)
+        )
+        for attempt, delivery, admission in rows:
+            # Conversation authority is locked before attempt rows on every writer path.
+            await self.db.get(
+                Conversation, attempt.conversation_id, with_for_update={"key_share": True}
+            )
+            await self.db.refresh(admission, with_for_update=True)
+            await self.db.refresh(attempt, with_for_update=True)
+            await self.db.refresh(delivery, with_for_update=True)
+            if attempt.status not in ("running", "queued") or (
+                attempt.lease_until is not None and attempt.lease_until > now
+            ):
+                continue
+            delivery.status = "expired"
+            attempt.lease_until = None
+            if admission.run_started_at and not admission.run_finished_at:
+                attempt.status = "reconciling"
+            elif (
+                admission.run_stop_requested_at or admission.revoked_at or admission.run_finished_at
+            ):
+                attempt.status = "cancelled"
+            elif attempt.deadline <= now:
+                attempt.status = "failed"
+                admission.run_finished_at = admission.run_terminal_at = now
+                admission.run_terminal_status = "failed"
+            else:
+                attempt.status = "queued"
+                await self.db.flush()
+                self.db.add(
+                    ExecutionDispatch(
+                        org_id=attempt.org_id,
+                        workspace_id=attempt.workspace_id,
+                        attempt_id=attempt.id,
+                        expected_generation=delivery.expected_generation,
+                        available_at=now,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+                continue
+            await self._event(attempt, admission.actor_user_id)
+        await self.db.flush()
+
+    async def reserve(self, queue: str) -> DispatchCommand | None:
+        """Count in-flight publications too, so broker loss cannot bypass the limits."""
+        await self._serialize_budget(queue)
+        now = self.clock()
+        await self._recover(queue, now)
+        query = text("""
+            WITH busy AS (
+                SELECT a.workspace_id, count(*) AS slots
+                FROM execution_attempts a
+                JOIN execution_dispatches d ON d.attempt_id = a.id
+                WHERE a.queue = :queue AND (
+                    d.status IN ('sending','sent')
+                    OR (d.status = 'claimed' AND a.status = 'running')
+                )
+                GROUP BY a.workspace_id
+            )
+            SELECT d.id FROM execution_dispatches d
+            JOIN execution_attempts a ON a.id = d.attempt_id
+            LEFT JOIN busy ON busy.workspace_id = a.workspace_id
+            WHERE a.queue = :queue AND a.status = 'queued' AND a.deadline > :now
+              AND d.status = 'pending' AND d.available_at <= :now
+              AND COALESCE(busy.slots, 0) < :workspace_limit
+              AND COALESCE((SELECT SUM(slots) FROM busy), 0) < :queue_limit
+              AND NOT EXISTS (
+                  SELECT 1 FROM execution_attempts owner
+                  WHERE owner.session_id = a.session_id
+                    AND owner.status IN ('running','reconciling')
+              )
+            ORDER BY COALESCE(busy.slots, 0), d.available_at, d.id
+            LIMIT 1 FOR UPDATE OF d SKIP LOCKED
+        """)
+        key = await self.db.scalar(
+            query,
+            {
+                "queue": queue,
+                "now": now,
+                "workspace_limit": self.workspace_limit,
+                "queue_limit": self.queue_limit,
+            },
+        )
+        if key is None:
+            return None
+        dispatch = await self.db.get(ExecutionDispatch, key)
+        assert dispatch
+        dispatch.status = "sending"
+        dispatch.available_at = now + PICKUP
+        return DispatchCommand(dispatch.id, dispatch.attempt_id, dispatch.expected_generation)
+
+    async def mark_sent(self, command: DispatchCommand) -> bool:
+        delivery = await self.db.get(
+            ExecutionDispatch, command.dispatch_id, with_for_update=True, populate_existing=True
+        )
+        if (
+            not delivery
+            or delivery.status != "sending"
+            or delivery.attempt_id != command.attempt_id
+        ):
+            return False
+        delivery.status = "sent"
+        return True
+
+    def _service(self, attempt: ExecutionAttempt) -> ConversationExecutionService:
+        return ConversationExecutionService(
+            self.db, org_id=attempt.org_id, workspace_id=attempt.workspace_id
+        )
+
+    async def claim(self, command: DispatchCommand) -> ExecutionLease | None:
+        attempt = await self.db.get(ExecutionAttempt, command.attempt_id)
+        if not attempt:
+            return None
+        await self._serialize_budget(attempt.queue)
+        service = self._service(attempt)
+        try:
+            admission = await service.lock_live_admission(attempt.admission_id)
+        except (ExecutionRevokedError, LookupError):
+            return None
+        await self.db.refresh(attempt, with_for_update=True)
+        delivery = await self.db.get(
+            ExecutionDispatch, command.dispatch_id, with_for_update=True, populate_existing=True
+        )
+        now = self.clock()
+        if (
+            not delivery
+            or delivery.attempt_id != attempt.id
+            or delivery.status not in ("sending", "sent")
+            or delivery.available_at <= now
+            or delivery.expected_generation != command.expected_generation
+            or admission.execution_generation != command.expected_generation
+            or attempt.status != "queued"
+            or attempt.deadline <= now
+            or admission.run_started_at
+            or admission.run_finished_at
+            or admission.run_start_token not in (None, attempt.id)
+        ):
+            return None
+        busy = await self.db.scalar(
+            select(col(ExecutionAttempt.id)).where(
+                col(ExecutionAttempt.session_id) == attempt.session_id,
+                col(ExecutionAttempt.status).in_(("running", "reconciling")),
+            )
+        )
+        if busy:
+            return None
+        running = await self.db.execute(
+            select(col(ExecutionAttempt.workspace_id)).where(
+                col(ExecutionAttempt.queue) == attempt.queue,
+                col(ExecutionAttempt.status) == "running",
+            )
+        )
+        owners = running.scalars().all()
+        if (
+            len(owners) >= self.queue_limit
+            or owners.count(attempt.workspace_id) >= self.workspace_limit
+        ):
+            return None
+        if not admission.run_start_token and not await service.claim_run_start(
+            admission_id=admission.id, attempt_id=attempt.id, now=now
+        ):
+            return None
+        delivery.status = "claimed"
+        attempt.status = "running"
+        attempt.lease_epoch += 1
+        attempt.lease_until = min(attempt.deadline, now + LEASE)
+        await self._event(attempt, admission.actor_user_id)
+        return ExecutionLease(
+            attempt.id,
+            attempt.lease_epoch,
+            attempt.org_id,
+            attempt.workspace_id,
+            attempt.admission_id,
+        )
+
+    async def lock_owned(self, lease: ExecutionLease) -> ExecutionAttempt | None:
+        service = ConversationExecutionService(
+            self.db, org_id=lease.org_id, workspace_id=lease.workspace_id
+        )
+        try:
+            admission = await service.lock_live_admission(lease.admission_id)
+        except (LookupError, ExecutionRevokedError):
+            return None
+        attempt = await self.db.get(
+            ExecutionAttempt, lease.attempt_id, with_for_update=True, populate_existing=True
+        )
+        if (
+            not attempt
+            or attempt.admission_id != admission.id
+            or admission.run_start_token != attempt.id
+            or admission.run_finished_at
+            or attempt.status != "running"
+            or attempt.lease_epoch != lease.epoch
+            or not attempt.lease_until
+            or attempt.lease_until <= self.clock()
+        ):
+            return None
+        return attempt
+
+    async def start(self, lease: ExecutionLease) -> bool:
+        attempt = await self.lock_owned(lease)
+        if not attempt:
+            return False
+        return await self._service(attempt).record_run_started(
+            admission_id=lease.admission_id, attempt_id=lease.attempt_id, now=self.clock()
+        )
+
+    async def renew(self, lease: ExecutionLease) -> bool:
+        attempt = await self.lock_owned(lease)
+        if not attempt:
+            return False
+        attempt.lease_until = min(attempt.deadline, self.clock() + LEASE)
+        await self.db.flush()
+        return True
+
+    async def finish(
+        self, lease: ExecutionLease, status: Literal["completed", "cancelled", "failed", "waiting"]
+    ) -> bool:
+        attempt = await self.lock_owned(lease)
+        if not attempt:
+            return False
+        admission = await self.db.get(ConversationExecutionAdmission, lease.admission_id)
+        if not admission or not admission.run_started_at:
+            return False
+        now = self.clock()
+        if status != "waiting":
+            service = self._service(attempt)
+            if not await service.record_run_terminal_outcome(
+                admission_id=admission.id, attempt_id=attempt.id, status=status, now=now
+            ):
+                return False
+            if not await service.record_run_finished(
+                admission_id=admission.id, attempt_id=attempt.id, worker_started=True, now=now
+            ):
+                raise RuntimeError("lease lost during commit")
+        attempt.status = status
+        attempt.lease_until = None
+        await self._event(attempt, admission.actor_user_id)
+        return True

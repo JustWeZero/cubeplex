@@ -223,7 +223,7 @@ class ConversationExecutionService:
             raise ExecutionConflictError("resume does not match the admitted conversation")
         if admission.actor_user_id != responding_user_id:
             raise ExecutionActorMismatchError("only the original execution actor may answer")
-        admission = await self._lock_live_admission(admission.id)
+        admission = await self.lock_live_admission(admission.id)
         if (
             admission.run_start_token is None
             or admission.run_started_at is None
@@ -249,7 +249,7 @@ class ConversationExecutionService:
             return None
         if admission.conversation_id != conversation_id or admission.actor_user_id != actor_user_id:
             raise ExecutionConflictError("only the original execution actor may add input")
-        return await self._lock_live_admission(admission.id)
+        return await self.lock_live_admission(admission.id)
 
     async def require_background_notice_authority(
         self,
@@ -798,7 +798,7 @@ class ConversationExecutionService:
         require_aware(now)
         if not 0 < len(attempt_id) <= 64:
             raise ValueError("run start requires an attempt identity")
-        admission = await self._lock_live_admission(admission_id)
+        admission = await self.lock_live_admission(admission_id)
         if admission.run_id is None or admission.resolved_execution is None:
             raise ExecutionConflictError("admission has no proven run binding")
         if admission.run_start_token is not None or admission.run_finished_at is not None:
@@ -814,7 +814,7 @@ class ConversationExecutionService:
     ) -> bool:
         """Authorize the claimed worker once, immediately before its first work."""
         require_aware(now)
-        admission = await self._lock_live_admission(admission_id)
+        admission = await self.lock_live_admission(admission_id)
         if (
             not attempt_id
             or admission.run_start_token != attempt_id
@@ -923,7 +923,7 @@ class ConversationExecutionService:
         return True
 
     async def require_run_authority(self, *, admission_id: str, attempt_id: str) -> None:
-        admission = await self._lock_live_admission(admission_id)
+        admission = await self.lock_live_admission(admission_id)
         if (
             not attempt_id
             or admission.run_start_token != attempt_id
@@ -934,7 +934,7 @@ class ConversationExecutionService:
 
     async def require_reflection_authority(self, *, admission_id: str, attempt_id: str) -> None:
         """Allow post-run memory work only for a finished, still-authorized source."""
-        admission = await self._lock_live_admission(admission_id)
+        admission = await self.lock_live_admission(admission_id)
         if (
             not attempt_id
             or admission.run_start_token != attempt_id
@@ -943,7 +943,7 @@ class ConversationExecutionService:
         ):
             raise ExecutionRevokedError("reflection has no finished execution receipt")
 
-    async def _lock_live_admission(self, admission_id: str) -> ConversationExecutionAdmission:
+    async def lock_live_admission(self, admission_id: str) -> ConversationExecutionAdmission:
         repository = ConversationExecutionAdmissionRepository(
             self.session, org_id=self.org_id, workspace_id=self.workspace_id
         )

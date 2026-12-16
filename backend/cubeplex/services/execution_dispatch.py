@@ -1,0 +1,49 @@
+"""Standalone transactional outbox dispatcher and recovery loop."""
+
+import asyncio
+from dataclasses import asdict
+
+from loguru import logger
+
+from cubeplex.db.engine import async_session_maker, engine
+from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
+from cubeplex.workers.celery_app import app
+
+QUEUES = ("interactive", "agent", "external", "background", "maintenance")
+
+
+async def dispatch_one(queue: str) -> bool:
+    async with async_session_maker.begin() as db:
+        command = await ExecutionAttemptRepository(db).reserve(queue)
+    if not command:
+        return False
+    await asyncio.to_thread(
+        app.send_task,
+        "cubeplex.run_step",
+        kwargs=asdict(command),
+        queue=queue,
+        task_id=command.dispatch_id,
+        ignore_result=True,
+    )
+    async with async_session_maker.begin() as db:
+        await ExecutionAttemptRepository(db).mark_sent(command)
+    return True
+
+
+async def main() -> None:
+    try:
+        while True:
+            published = False
+            for queue in QUEUES:
+                try:
+                    published |= await dispatch_one(queue)
+                except Exception:
+                    logger.exception("Failed to dispatch queue {}", queue)
+            if not published:
+                await asyncio.sleep(1)
+    finally:
+        await engine.dispose()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
