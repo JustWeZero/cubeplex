@@ -1722,6 +1722,19 @@ class SandboxManager:
             )
             await session.commit()
 
+    async def maintain_instances(self) -> None:
+        """Renew instance containers independently of interactive idle timeouts."""
+        async with self._session_factory() as session:
+            rows = await UserSandboxRepository.maintain_instances_system(session)
+            for row in rows:
+                if row.sandbox_id:
+                    await self.touch(
+                        row.sandbox_id,
+                        org_id=row.org_id,
+                        workspace_id=row.workspace_id,
+                        force=True,
+                    )
+
     async def cleanup_expired(self) -> None:
         """Find and terminate sandboxes that exceeded their TTL.
 

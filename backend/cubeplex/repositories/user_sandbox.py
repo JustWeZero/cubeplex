@@ -805,11 +805,47 @@ class UserSandboxRepository(ScopedRepository[UserSandbox]):
             or_(
                 UserSandbox.status == "kill_pending",  # type: ignore[arg-type]
                 UserSandbox.status.in_(("provisioning", "running"))  # type: ignore[attr-defined]
+                & text("(scope_type <> 'instance' OR status = 'provisioning')")
                 & text("last_activity_at + ttl_seconds * INTERVAL '1 second' < NOW()"),
             )
         )
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
+
+    @classmethod
+    async def maintain_instances_system(cls, session: AsyncSession) -> list[UserSandbox]:
+        """Fence expired instance directories for cleanup and return live TTL renewals."""
+        # A reused directory stays private until every run's retention period has elapsed.
+        await session.execute(
+            text(
+                """
+                UPDATE user_sandboxes s
+                SET status = 'kill_pending', cleanup_action = 'delete',
+                    cleanup_requested_at = NOW()
+                WHERE s.scope_type = 'instance' AND s.deleted_at IS NULL
+                  AND s.status IN ('running', 'paused', 'terminated', 'failed')
+                  AND (s.in_use_until IS NULL OR s.in_use_until < NOW())
+                  AND NOT EXISTS (
+                      SELECT 1 FROM execution_attempts a
+                      JOIN conversation_execution_admissions c ON c.id = a.admission_id
+                      WHERE a.org_id = s.org_id AND a.workspace_id = s.workspace_id
+                        AND a.instance_id = s.scope_id
+                        AND (a.status NOT IN ('completed', 'failed', 'cancelled')
+                             OR c.run_terminal_at IS NULL
+                             OR c.run_terminal_at + CASE WHEN a.status = 'completed'
+                                   THEN INTERVAL '7 days' ELSE INTERVAL '14 days' END > NOW())
+                  )
+                """
+            )
+        )
+        await session.commit()
+        stmt = select(UserSandbox).where(
+            col(UserSandbox.scope_type) == "instance",
+            col(UserSandbox.deleted_at).is_(None),
+            col(UserSandbox.status) == "running",
+            text("last_activity_at + ttl_seconds * INTERVAL '0.5 seconds' <= NOW()"),
+        )
+        return list((await session.scalars(stmt)).all())
 
     @classmethod
     async def list_expired_system(cls, session: AsyncSession) -> list[UserSandbox]:
@@ -824,6 +860,7 @@ class UserSandboxRepository(ScopedRepository[UserSandbox]):
             or_(
                 UserSandbox.status == "kill_pending",  # type: ignore[arg-type]
                 UserSandbox.status.in_(("provisioning", "running"))  # type: ignore[attr-defined]
+                & text("(scope_type <> 'instance' OR status = 'provisioning')")
                 & text("last_activity_at + ttl_seconds * INTERVAL '1 second' < NOW()")
                 & text("(in_use_until IS NULL OR in_use_until < NOW())"),
             ),
@@ -844,6 +881,7 @@ class UserSandboxRepository(ScopedRepository[UserSandbox]):
         """
         stmt = (
             select(UserSandbox)
+            .where(col(UserSandbox.scope_type) != "instance")
             .where(UserSandbox.status == "running")  # type: ignore[arg-type]
             .where(
                 text("last_activity_at + :idle_ttl * INTERVAL '1 second' <= NOW()").bindparams(
@@ -917,6 +955,7 @@ class UserSandboxRepository(ScopedRepository[UserSandbox]):
             return []
         stmt = (
             select(UserSandbox)
+            .where(col(UserSandbox.scope_type) != "instance")
             .where(col(UserSandbox.deleted_at).is_(None))
             .where(UserSandbox.status == "paused")  # type: ignore[arg-type]
             .where(UserSandbox.paused_at.is_not(None))  # type: ignore[union-attr]

@@ -204,7 +204,11 @@ Compose 和 Helm 分别用独立的池消费 `interactive` 和 `agent,external,b
 
 通过 `POST /api/v1/ws/{ws}/conversations?multi_agent=true` 创建会话，再向 `/api/v1/ws/{ws}/conversations/{id}/messages` 提交 `{"client_message_id":"request-1","content":"Hello","agent_id":"supervisor"}`。默认主智能体为 `supervisor`，也可从 `GET /api/v1/ws/{ws}/agents` 选择已发布的 `agent_id`。回执包含 `run_id`、`instance_id`、`task_id` 和 `attempt_id`。`instance_policy` 默认为 `auto`。使用 `new` 创建独立上下文，或用 `reuse` 配合从 `GET /api/v1/ws/{ws}/conversations/{id}/instances` 取得的 `recipient_instance_id` 复用实例。发布新版后，新工作使用新实例，已受理的运行保留原版本。
 
-主智能体使用工作空间提示词、`ask_user`、`delegate_task` 和 `read_task_inbox`。专业角色仅可使用发布清单与当前策略共同允许的 `ask_user`、`calculator`、`datetime` 和指定的 MCP 工具。工具授权列表为空时不授予任何工具。调用 MCP 还要求调用者当前有权使用对应连接器。新发现的工具需重新发布后才能加入。草稿测试只调用模型，不使用工具、会话历史或持久记忆。
+主智能体使用工作空间提示词、`ask_user`、`delegate_task`、`read_task_inbox` 和受管文件工具。专业角色仅可使用发布清单与当前策略共同允许的工具。工具授权列表为空时不授予任何工具。可用工具包括 `ask_user`、`calculator`、`datetime`、`read_instance_history`、`memory_search`、`memory_save`、`memory_update`、`publish_file`、`read_file`、`delete_file` 和指定的 MCP 工具。使用记忆工具还需开启工作空间记忆。调用 MCP 还要求调用者当前有权使用对应连接器。新发现的工具需重新发布后才能加入。草稿测试只调用模型，不使用工具、会话历史或持久记忆。
+
+专业角色还可获授 `read`、`write`、`edit` 和前台 `execute`。即使工作空间使用共享模式，每个实例首次使用这些工具时也会分配独立的 OpenSandbox 或 CubePod 沙箱。不支持本地执行。实例 Shell 不接收工作空间或用户环境变量。策略要求确认或禁止的命令无法执行。修改本地副本不会改变受管版本。要共享修改，请通过 `publish_file` 提交预期版本。
+
+清理程序会在等待期间保留私有文件，成功后保留 7 天，失败或取消后保留 14 天。复用实例时，所有保留期届满后才清理。请为保留期内运行的容器预留资源。启用持久卷可在容器丢失后保留文件。如果 OpenSandbox 无法删除孤立卷，运维人员需自行回收。受管版本单独存储。
 
 重试须使用相同的 ID、内容和路由字段。重试时更换目标会返回 409。现有单智能体会话行为不变。
 

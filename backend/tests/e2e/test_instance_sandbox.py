@@ -1,5 +1,6 @@
 import os
 from contextlib import AsyncExitStack
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import Mock
 
@@ -12,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from cubeplex.config import config
 from cubeplex.credentials.encryption import FernetBackend
 from cubeplex.credentials.keys import parse_vault_keys
-from cubeplex.models import FileOperation
+from cubeplex.models import ConversationExecutionAdmission, FileOperation, UserSandbox
 from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.objectstore import get_objectstore_client
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
@@ -69,6 +70,7 @@ async def test_instance_shell_isolation(
 
     async with AsyncExitStack() as stack:
         shells = []
+        attempts = []
         for name in ("first", "second"):
             body = {
                 "agent_id": role["id"],
@@ -87,6 +89,7 @@ async def test_instance_shell_isolation(
                 lease = await repo.claim(command)
                 assert lease
             stack.push_async_callback(cleanup, attempt)
+            attempts.append(attempt)
 
             _, tools, _ = await role_inputs(
                 stack, lease, attempt, backend, ask_user_tool(Mock()), 10000
@@ -113,3 +116,38 @@ async def test_instance_shell_isolation(
         await admin.put(path + "/policy", json={**policy, "allowed_tools": []})
         with pytest.raises(PermissionError):
             await shell(shells[0], "cat /workspace/demo")
+
+        async def age(index: int, status: str, days: int) -> str:
+            async with session_factory.begin() as db:
+                attempt = await db.get(ExecutionAttempt, attempts[index].id)
+                assert attempt
+                admission = await db.get(ConversationExecutionAdmission, attempt.admission_id)
+                assert admission
+                old = datetime.now(UTC) - timedelta(days=days)
+                attempt.status = status
+                admission.run_terminal_at = None if status == "waiting" else old
+                boxes = UserSandboxRepository(db, org_id=attempt.org_id, workspace_id=ws)
+                box = await boxes.get_active_by_scope(
+                    scope_type="instance", scope_id=attempt.instance_id
+                )
+                assert box
+                box.last_activity_at = old
+                box.in_use_until = old
+                return box.id
+
+        first = await age(0, "waiting", 20)
+        second = await age(1, "failed", 8)
+        await manager.cleanup_expired()
+        await manager.maintain_instances()
+        async with session_factory() as db:
+            for key in (first, second):
+                record = await db.get(UserSandbox, key)
+                assert record and record.status == "running"
+        await age(0, "completed", 8)
+        await age(1, "failed", 15)
+        await manager.maintain_instances()
+        await manager.cleanup_expired()
+        async with session_factory() as db:
+            for key in (first, second):
+                record = await db.get(UserSandbox, key)
+                assert record and record.deleted_at
