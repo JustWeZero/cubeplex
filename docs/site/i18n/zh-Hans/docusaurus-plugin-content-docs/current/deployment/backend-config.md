@@ -204,7 +204,7 @@ Compose 和 Helm 分别用独立的池消费 `interactive` 和 `agent,external,b
 
 通过 `POST /api/v1/ws/{ws}/conversations?multi_agent=true` 创建会话，再向 `/api/v1/ws/{ws}/conversations/{id}/messages` 提交 `{"client_message_id":"request-1","content":"Hello","agent_id":"supervisor"}`。默认主智能体为 `supervisor`，也可从 `GET /api/v1/ws/{ws}/agents` 选择已发布的 `agent_id`。回执包含 `run_id`、`instance_id`、`task_id` 和 `attempt_id`。`instance_policy` 默认为 `auto`。使用 `new` 创建独立上下文，或用 `reuse` 配合从 `GET /api/v1/ws/{ws}/conversations/{id}/instances` 取得的 `recipient_instance_id` 复用实例。发布新版后，新工作使用新实例，已受理的运行保留原版本。
 
-主智能体使用工作空间提示词、`ask_user`、`delegate_task`、`read_task_inbox` 和受管文件工具。专业角色仅可使用发布清单与当前策略共同允许的工具。工具授权列表为空时不授予任何工具。可用工具包括 `ask_user`、`calculator`、`datetime`、`read_instance_history`、`memory_search`、`memory_save`、`memory_update`、`publish_file`、`read_file`、`delete_file` 和指定的 MCP 工具。使用记忆工具还需开启工作空间记忆。调用 MCP 还要求调用者当前有权使用对应连接器。新发现的工具需重新发布后才能加入。草稿测试只调用模型，不使用工具、会话历史或持久记忆。
+主智能体使用工作空间提示词、`ask_user`、`delegate_task`、`read_task_inbox` 和受管文件工具。专业角色仅可使用发布清单与当前策略共同允许的工具。工具授权列表为空时不授予任何工具。可用工具包括 `ask_user`、`calculator`、`datetime`、`read_task_inbox`、`read_instance_history`、`memory_search`、`memory_save`、`memory_update`、`publish_file`、`read_file`、`delete_file` 和指定的 MCP 工具。使用记忆工具还需开启工作空间记忆。调用 MCP 还要求调用者当前有权使用对应连接器。新发现的工具需重新发布后才能加入。草稿测试只调用模型，不使用工具、会话历史或持久记忆。
 
 专业角色还可获授 `read`、`write`、`edit` 和前台 `execute`。即使工作空间使用共享模式，每个实例首次使用这些工具时也会分配独立的 OpenSandbox 或 CubePod 沙箱。不支持本地执行。实例 Shell 不接收工作空间或用户环境变量。策略要求确认或禁止的命令无法执行。修改本地副本不会改变受管版本。要共享修改，请通过 `publish_file` 提交预期版本。
 
@@ -236,6 +236,8 @@ API 和 Worker 使用相同的工作空间启用列表。通过 `GET /api/v1/ws/
 | POST `/subscribe` | 提供 `source_task_id`，可选填 `topic` 和 `after`。默认游标为零。使用 `result` 主题订阅已完成的成果。 |
 | POST `/publish`、`/request` 或 `/reply` | 提供 `client_message_id` 和 `content`，可用 `expires_at` 指定带时区的过期时间。发布另填 `topic`，定向请求另填 `recipient_task_id`，唯一回复另填 `request_id`。定向消息无需订阅。 |
 | GET `/messages?after=0` | 每次最多读取 100 条有权查看的收件箱消息。将最后一条的 `sequence` 作为 `after` 继续读取。多个订阅命中同一消息只入箱一次，普通消息不会重启失败任务。 |
+
+有权读取的收件任务完成后，订阅更新可在同一实例上启动关联的后续任务。更新按 60 秒合批，定向请求或回复会让该批次立即进入可派发状态。队列容量恢复后，派发器补投延期消息。Worker 读取前会再次核对权限和有效期。自动生成的成果不会再次触发自动执行，原任务保留原有成果。专业角色需在发布版本和当前策略中都允许 `read_task_inbox`。外部任务和入站 A2A 任务需要新的明确请求，收件箱投递不会授权再次调用适配器。
 
 ## Sandbox
 

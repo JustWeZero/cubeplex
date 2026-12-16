@@ -119,6 +119,10 @@ async def _prompt(
     answer: dict[str, Any] | None,
     actor: str,
 ) -> HitlRequest | None:
+    if attempt.intent.get("inbox_for") and (
+        "external_operation" in attempt.intent or attempt.intent.get("a2a")
+    ):
+        raise PermissionError("Inbox deliveries cannot authorize adapter calls")
     if attempt.intent.get("a2a"):
         from cubeplex.services.agent_adapters.registry import require_inbound
 
@@ -130,6 +134,11 @@ async def _prompt(
         return None
     backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
     async with async_session_maker() as db:
+        if attempt.intent.get("inbox_for"):
+            from cubeplex.services.orchestration.wake import pending as pending_messages
+
+            if not await pending_messages(db, attempt):
+                raise PermissionError("Inbox delivery expired or revoked")
         snap = await load_llm_snapshot(db, attempt.org_id, backend)
     model = build_chain_model(
         snap,

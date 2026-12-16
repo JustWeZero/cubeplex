@@ -39,7 +39,12 @@ async def visible(db: AsyncSession, owner: AgentTask, other_id: str) -> Executio
 
 
 async def deliver(
-    db: AsyncSession, source: AgentTask, message: AgentMessage, recipient: str
+    db: AsyncSession,
+    source: AgentTask,
+    message: AgentMessage,
+    recipient: str,
+    *,
+    wake: bool = False,
 ) -> None:
     if message.source_revision != source.goal_revision or (
         message.expires_at and message.expires_at <= datetime.now(UTC)
@@ -55,14 +60,14 @@ async def deliver(
     )
     if existing:
         return
-    db.add(
-        AgentDelivery(
-            org_id=source.org_id,
-            workspace_id=source.workspace_id,
-            recipient_task_id=recipient,
-            message_id=message.id,
-        )
+    delivery = AgentDelivery(
+        org_id=source.org_id,
+        workspace_id=source.workspace_id,
+        recipient_task_id=recipient,
+        message_id=message.id,
+        checkpoint_attempt_id=None if wake else target.id,
     )
+    db.add(delivery)
     await append_event(
         db,
         source.conversation_id,
@@ -75,6 +80,11 @@ async def deliver(
         instance_id=target.instance_id,
         run_id=target.run_id,
     )
+
+    if wake:
+        from cubeplex.services.orchestration.wake import schedule
+
+        await schedule(db, delivery, message)
 
 
 async def subscribe(
@@ -122,7 +132,7 @@ async def subscribe(
     if topic:
         query = query.where(AgentMessage.topic == topic)
     for message in await db.scalars(query.order_by(col(AgentMessage.sequence))):
-        await deliver(db, source, message, target_id)
+        await deliver(db, source, message, target_id, wake=True)
     return row.id
 
 
@@ -213,16 +223,21 @@ async def publish(
             )
         )
     for target in recipients:
-        await deliver(db, source, message, target)
+        await deliver(db, source, message, target, wake=True)
     return message
 
 
 async def inbox(
-    db: AsyncSession, task: AgentTask, after: int = 0, limit: int = 100
+    db: AsyncSession,
+    task: AgentTask,
+    after: int = 0,
+    limit: int = 100,
+    *,
+    assigned: str | None = None,
 ) -> list[dict[str, Any]]:
     if task.cancelled:
         return []
-    rows = await db.scalars(
+    query = (
         select(AgentMessage)
         .join(AgentDelivery)
         .where(
@@ -231,6 +246,9 @@ async def inbox(
         )
         .order_by(col(AgentMessage.sequence))
     )
+    if assigned:
+        query = query.where(AgentDelivery.checkpoint_attempt_id == assigned)
+    rows = await db.scalars(query)
     result = []
     for msg in rows:
         if msg.expires_at and msg.expires_at <= datetime.now(UTC):

@@ -23,7 +23,7 @@ from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
 
 
 @pytest.mark.parametrize(
-    "mode", ["normal", "cancel", "ask", "pause_cancel", "steer", "delegate", "files"]
+    "mode", ["normal", "cancel", "ask", "pause_cancel", "steer", "delegate", "files", "wake"]
 )
 async def test_worker_checkpoint(
     mode: str,
@@ -75,7 +75,11 @@ async def test_worker_checkpoint(
             async with asyncio.timeout(20):
                 while True:
                     snapshot = (await client.get(f"{path}/bootstrap")).json()
-                    status = snapshot["roots"][0]["status"]
+                    status = next(
+                        t["status"]
+                        for t in snapshot["tasks"]
+                        if t["attempt_id"] == command.attempt_id
+                    )
                     if mode == "steer" and status == "running" and not stopped:
                         from redis.asyncio import Redis
 
@@ -201,6 +205,43 @@ async def test_worker_checkpoint(
                 operations
                 == (await client.get(f"{api}/file-operations?task_id={task['task_id']}")).json()
             )
+    if mode == "wake":
+        original = snapshot["tasks"][0]
+        producer = (
+            await client.post(
+                f"{path}/messages",
+                json={
+                    "content": "source",
+                    "instance_policy": "new",
+                    "client_message_id": uuid4().hex,
+                },
+            )
+        ).json()
+        endpoint = f"/api/v1/ws/{workspace}/tasks/{producer['task_id']}/request"
+        for _ in range(2):
+            assert (
+                await client.post(
+                    endpoint,
+                    json={
+                        "client_message_id": "request",
+                        "content": "inspect receipt",
+                        "recipient_task_id": original["task_id"],
+                    },
+                )
+            ).status_code == 200
+        snapshot = (await client.get(f"{path}/bootstrap")).json()
+        (wake,) = [t for t in snapshot["tasks"] if t["follows"] == original["task_id"]]
+        async with session_factory.begin() as db:
+            item = await db.get(ExecutionAttempt, wake["attempt_id"])
+            assert item
+            item.queue = queue
+            command = await ExecutionAttemptRepository(db).reserve(queue)
+            assert command
+        snapshot = await deliver("read_inbox")
+        by_id = {t["task_id"]: t for t in snapshot["tasks"]}
+        assert by_id[wake["task_id"]]["result"] == "receipt reviewed"
+        assert by_id[original["task_id"]] == original
+        assert len(by_id) == 3
     if mode == "normal":
         assert [m["content"][0]["text"] for m in snapshot["messages"]] == ["hello", "worker reply"]
 

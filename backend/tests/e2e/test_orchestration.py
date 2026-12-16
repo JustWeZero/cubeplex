@@ -240,3 +240,90 @@ def test_goal_revision_fences_old_controls(
     assert client.post(endpoint + "/retry", json=old_control).status_code == 409
     assert client.post(endpoint + "/revise", json={**update, "content": "other"}).status_code == 409
     assert client.get(path + "/bootstrap").json()["tasks"] == [new.json()]
+
+
+async def test_wake_completed_inbox_once(
+    member_client: tuple[httpx.AsyncClient, str],
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, ws = member_client
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    cid = (await client.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    path = f"{base}/conversations/{cid}"
+
+    async def submit(label: str) -> dict[str, Any]:
+        return dict(
+            (
+                await client.post(
+                    path + "/messages",
+                    json={
+                        "content": label,
+                        "client_message_id": cid + label,
+                        "instance_policy": "new",
+                    },
+                )
+            ).json()
+        )
+
+    source = await submit("source")
+    target = await submit("consumer")
+    async with session_factory.begin() as db:
+        attempt = await db.get(ExecutionAttempt, target["attempt_id"])
+        assert attempt
+        attempt.queue = uuid4().hex
+        repo = ExecutionAttemptRepository(db)
+        cmd = await repo.reserve(attempt.queue)
+        assert cmd
+        lease = await repo.claim(cmd)
+        assert lease and await repo.start(lease)
+        assert await repo.finish(lease, "completed")
+    consumer = f"{base}/tasks/{target['task_id']}"
+    producer = f"{base}/tasks/{source['task_id']}"
+    assert (
+        await client.post(consumer + "/subscribe", json={"source_task_id": source["task_id"]})
+    ).status_code == 200
+    update = {"client_message_id": "news", "content": "evidence", "topic": "facts"}
+    request = {
+        "client_message_id": "ask",
+        "recipient_task_id": target["task_id"],
+        "content": "review",
+    }
+
+    async def wakes() -> list[dict[str, Any]]:
+        snapshot = (await client.get(path + "/bootstrap")).json()
+        return [t for t in snapshot["tasks"] if t["follows"] == target["task_id"]]
+
+    expired = {**request, "client_message_id": "late", "expires_at": "2000-01-01T00:00:00Z"}
+    assert (await client.post(producer + "/request", json=expired)).status_code == 200
+    assert not await wakes()
+    monkeypatch.setitem(config.multi_agent, "max_queued_per_workspace", 1)
+    assert (await client.post(producer + "/publish", json=update)).status_code == 200
+    assert not await wakes()
+    monkeypatch.setitem(config.multi_agent, "max_queued_per_workspace", 32)
+    async with session_factory.begin() as db:
+        await ExecutionAttemptRepository(db).reserve("agent")
+    assert len(await wakes()) == 1
+    for _ in range(2):
+        assert (await client.post(producer + "/publish", json=update)).status_code == 200
+        assert (await client.post(producer + "/request", json=request)).status_code == 200
+    assert len(await wakes()) == 1
+    wake = (await wakes())[0]
+    assert wake["instance_id"] == target["instance_id"]
+    assert (await client.get(consumer)).json()["status"] == "completed"
+    async with session_factory.begin() as db:
+        active = await db.get(ExecutionAttempt, wake["attempt_id"])
+        assert active and active.queue == "agent"
+        active.queue = uuid4().hex
+        repo = ExecutionAttemptRepository(db)
+        cmd = await repo.reserve(active.queue)
+        assert cmd
+        lease = await repo.claim(cmd)
+        assert lease and await repo.start(lease)
+        assert await repo.finish(lease, "failed")
+    assert (await client.post(producer + "/request", json=request)).status_code == 200
+    assert (
+        await client.post(producer + "/publish", json={**update, "client_message_id": "more"})
+    ).status_code == 200
+    assert [t["status"] for t in await wakes()] == ["failed"]

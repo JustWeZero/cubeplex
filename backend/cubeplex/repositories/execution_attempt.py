@@ -159,6 +159,11 @@ class ExecutionAttemptRepository:
         await self._serialize_budget(queue)
         now = self.clock()
         await self._recover(queue, now)
+        if queue == "agent":
+            from cubeplex.services.orchestration.wake import recover_inbox
+
+            await recover_inbox(self.db)
+            await self.db.flush()
         query = text("""
             WITH busy AS (
                 SELECT a.workspace_id, count(*) AS slots

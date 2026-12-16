@@ -22,6 +22,20 @@ def provider(snap: Any, slug: str, **kwargs: Any) -> FauxProvider:
             return faux_assistant_message("worker reply")
 
         model.set_responses([answer])
+    if os.getenv("MODE") == "read_inbox":
+
+        def reviewed(messages: Any, *args: Any) -> Any:
+            assert "inspect receipt" in str(messages)
+            return faux_assistant_message("receipt reviewed")
+
+        model.set_responses(
+            [
+                faux_assistant_message(
+                    faux_tool_call("read_task_inbox", {}), stop_reason="tool_use"
+                ),
+                reviewed,
+            ]
+        )
     if os.getenv("MODE") == "files":
         model.set_responses(
             [

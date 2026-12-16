@@ -156,7 +156,9 @@ async def role_inputs(
     memories = create_memory_tools(
         service_factory=memory, conversation_id=attempt.conversation_id, run_id=attempt.run_id
     )
-    local = [ask, *file_tools(lease), *list_builtin_tools(), history, *memories]
+    from cubeplex.workers.collaboration import inbox_tool
+
+    local = [ask, inbox_tool(lease), *file_tools(lease), *list_builtin_tools(), history, *memories]
     if INSTANCE_SANDBOX_TOOLS & allowed:
         from cubeplex.workers.instance_sandbox import instance_tools
 

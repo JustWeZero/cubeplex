@@ -19,10 +19,20 @@ async def test_explicit_external_admission(
     (admin, ws, _), (member, _, uid) = four_layer_admin_and_member
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     base = f"/api/v1/ws/{ws}"
-    draft = {"name": "writer", "model_id": "pro", "system_prompt": "private"}
+    draft: dict[str, Any] = {"name": "writer", "model_id": "pro", "system_prompt": "private"}
+    draft["tools"] = ["read_task_inbox"]
     role = (await admin.post(base + "/agents", json=draft)).json()["id"]
     path = base + "/agents/" + role
     await admin.post(path + "/publish", json={"name": "v1"})
+    policy = await admin.put(
+        path + "/policy",
+        json={
+            "enabled": True,
+            "allowed_user_ids": [],
+            "allowed_tools": ["read_task_inbox"],
+        },
+    )
+    assert policy.is_success, policy.text
     cid = (await member.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
     parent = (
         await member.post(
@@ -227,6 +237,18 @@ async def test_explicit_external_admission(
             assert evidence["state"] == "success"
         else:
             assert result["result"] == "published"
+            # A permitted external send grants no standing right to forward later inbox data.
+            receipt = await member.post(
+                f"{base}/tasks/{root}/request",
+                json={
+                    "content": "private update",
+                    "client_message_id": "internal",
+                    "recipient_task_id": child["task_id"],
+                },
+            )
+            assert receipt.status_code == 200, receipt.text
+            snapshot = (await member.get(f"{base}/conversations/{cid}/bootstrap")).json()
+            assert not any(t["follows"] == child["task_id"] for t in snapshot["tasks"])
             log = (await member.get(f"{base}/file-operations?file_id={file['file_id']}")).json()
             assert [row["outcome"] for row in log if row["task_id"] == child["task_id"]] == [
                 "unknown",

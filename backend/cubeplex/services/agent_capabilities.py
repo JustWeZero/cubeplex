@@ -44,6 +44,7 @@ async def pin_capabilities(
 ) -> dict[str, Any]:
     tools = set(draft["tools"]) - {
         "ask_user",
+        "read_task_inbox",
         "publish_file",
         "read_file",
         "delete_file",
