@@ -12,7 +12,6 @@ from cubeloop.providers.base import ReasoningControl, chain_providers
 from cubeloop.providers.fallback import FallbackBoundModel
 from cubeloop.providers.openai import OpenAIProvider
 from cubeloop.providers.openai_responses import OpenAIResponsesProvider
-from openai import AsyncOpenAI
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cubeplex.config import config, worker_timeout_seconds
@@ -22,6 +21,7 @@ from cubeplex.llm.resolver import parse_model_ref
 from cubeplex.llm.snapshot import LLMSnapshot, ModelPreset, load_llm_snapshot
 from cubeplex.services.orchestration.tls import multi_agent_ssl_context
 from cubeplex.workers.chat_stream import LocalChatClient
+from cubeplex.workers.responses_stream import LocalResponsesClient
 
 
 class WorkerModelError(ValueError):
@@ -95,7 +95,7 @@ def build_worker_model(
             if timeout != client.timeout:
                 provider._client = client.with_options(timeout=timeout)
         else:
-            sdk = LocalChatClient if isinstance(provider, OpenAIProvider) else AsyncOpenAI
+            sdk = LocalChatClient if isinstance(provider, OpenAIProvider) else LocalResponsesClient
             provider._client = sdk(
                 api_key=client.api_key,
                 base_url=client.base_url,

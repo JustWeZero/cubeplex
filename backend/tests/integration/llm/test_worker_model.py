@@ -3,6 +3,7 @@
 import json
 from contextlib import AsyncExitStack
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -102,3 +103,173 @@ async def test_unknown_outcome_never_replays_the_request(monkeypatch: pytest.Mon
         with pytest.raises(ProviderError):
             await worker.generate(messages=[UserMessage(content=[TextContent(text="test")])])
         assert len(wire.calls) == 1
+
+
+async def _generate(
+    monkeypatch: pytest.MonkeyPatch, events: list[dict[str, Any]], *, responses: bool = True
+) -> Any:
+    monkeypatch.setitem(config.multi_agent, "allowed_model_base_urls", [PRIMARY, BACKUP])
+    snap, preset = _models()
+    path = "/chat/completions"
+    if responses:
+        snap.providers["first"].api = "openai-responses"
+        path = "/responses"
+    async with respx.mock as wire, AsyncExitStack() as stack:
+        wire.post(PRIMARY + path).respond(
+            headers={"Content-Type": "text/event-stream"},
+            text="".join(f"data: {json.dumps(event)}\n\n" for event in events),
+        )
+        worker = build_worker_model(snap, preset, stack=stack)
+        try:
+            return await worker.generate(messages=[UserMessage(content=[TextContent(text="go")])])
+        finally:
+            assert len(wire.calls) == 1
+
+
+def _response_events(item: dict[str, Any]) -> list[dict[str, Any]]:
+    initial = dict(item, status="in_progress")
+    text = item["type"] == "message"
+    initial.update({"content": []} if text else {"arguments": ""})
+    events = [
+        {
+            "type": "response.created",
+            "response": {"id": "r", "status": "in_progress", "output": []},
+        },
+        {"type": "response.output_item.added", "output_index": 0, "item": initial},
+        {
+            "type": "response.output_text.delta"
+            if text
+            else "response.function_call_arguments.delta",
+            "item_id": item["id"],
+            "output_index": 0,
+            "delta": item["content"][0]["text"] if text else item["arguments"],
+        },
+        {"type": "response.output_item.done", "output_index": 0, "item": item},
+        {
+            "type": "response.completed",
+            "response": {"id": "r", "status": "completed", "output": [item]},
+        },
+    ]
+    return [dict(event, sequence_number=i) for i, event in enumerate(events)]
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "valid",
+        "eof",
+        "incomplete",
+        "wrong_status",
+        "different_response",
+        "missing_item",
+        "changed_text",
+    ],
+)
+async def test_responses_needs_a_matching_terminal(
+    monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    events = _response_events(
+        {
+            "id": "msg",
+            "role": "assistant",
+            "type": "message",
+            "status": "completed",
+            "content": [{"type": "output_text", "text": "answer", "annotations": []}],
+        }
+    )
+    if outcome == "valid":
+        assert (await _generate(monkeypatch, events)).content[0].text == "answer"
+        return
+    if outcome == "eof":
+        events.pop()
+    elif outcome == "incomplete":
+        events[-1]["type"] = "response.incomplete"
+        events[-1]["response"]["status"] = "incomplete"
+    elif outcome == "wrong_status":
+        events[-1]["response"]["status"] = "in_progress"
+    elif outcome == "different_response":
+        events[-1]["response"]["id"] = "foreign"
+    elif outcome == "changed_text":
+        events[2]["delta"] = "foreign"
+    elif outcome == "missing_item":
+        events.pop(-2)
+    with pytest.raises(ProviderError):
+        await _generate(monkeypatch, events)
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "valid",
+        "broken_json",
+        "foreign_delta",
+        "call_changed",
+        "name_changed",
+        "args_changed",
+        "wrong_done",
+    ],
+)
+async def test_responses_tool_matches_one_complete_call(
+    monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    item = {
+        "id": "fn",
+        "type": "function_call",
+        "call_id": "call",
+        "name": "delegate",
+        "status": "completed",
+        "arguments": '{"target":"analyst"}',
+    }
+    if outcome == "broken_json":
+        item["arguments"] = '{"target":"analyst"'
+    events = _response_events(item)
+    if outcome == "valid":
+        result = await _generate(monkeypatch, events)
+        assert result.content[0].id == "call|fn"
+        assert result.content[0].arguments == {"target": "analyst"}
+        return
+    if outcome == "foreign_delta":
+        events[2]["item_id"] = "foreign"
+    elif outcome == "call_changed":
+        events[1]["item"]["call_id"] = "foreign"
+    elif outcome == "name_changed":
+        events[1]["item"]["name"] = "different"
+    elif outcome == "wrong_done":
+        events.insert(
+            3,
+            {
+                "type": "response.function_call_arguments.done",
+                "output_index": 0,
+                "item_id": "fn",
+                "arguments": item["arguments"],
+                "name": "foreign",
+            },
+        )
+    elif outcome == "args_changed":
+        events[-1]["response"]["output"] = [dict(item, arguments="{}")]
+    with pytest.raises(ProviderError):
+        await _generate(monkeypatch, events)
+
+
+@pytest.mark.parametrize("outcome", ["changed_id", "changed_index", "multiple_choices"])
+async def test_chat_does_not_merge_unrelated_completions(
+    monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    events = [
+        {
+            "id": "first",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "chat",
+            "choices": [{"index": 0, "delta": {"content": "text"}, "finish_reason": finish}],
+        }
+        for finish in (None, "stop")
+    ]
+    if outcome == "changed_id":
+        events[-1]["id"] = "second"
+    elif outcome == "changed_index":
+        events[-1]["choices"][0]["index"] = 1
+    else:
+        events[-1]["choices"].append(dict(events[-1]["choices"][0], index=1))
+    with pytest.raises(ProviderError):
+        await _generate(monkeypatch, events, responses=False)

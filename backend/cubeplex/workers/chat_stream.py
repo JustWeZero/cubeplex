@@ -8,6 +8,13 @@ from openai import AsyncOpenAI, AsyncStream
 from openai.types.chat import ChatCompletionChunk
 
 
+def validate_arguments(value: str) -> None:
+    arguments = json.loads(value)
+    if not isinstance(arguments, dict):
+        raise ValueError("Tool arguments must be a JSON object")
+    json.dumps(arguments, allow_nan=False)
+
+
 class VisibleText:
     """Suppress inline Qwen reasoning even when a delimiter spans several deltas."""
 
@@ -46,9 +53,15 @@ class CheckedChatStream(AsyncStream[ChatCompletionChunk]):
         text = VisibleText()
         calls: dict[int, tuple[str, str, list[str]]] = {}
         finished = False
+        completion_id = None
         async with self:
             async for chunk in super().__aiter__():
+                if not chunk.id or completion_id not in (None, chunk.id):
+                    raise ValueError("Chat completion identifier changed")
+                completion_id = chunk.id
                 if chunk.choices:
+                    if len(chunk.choices) != 1 or chunk.choices[0].index != 0:
+                        raise ValueError("Expected a single chat completion choice")
                     choice = chunk.choices[0]
                     delta = choice.delta
                     if finished and (delta.content or delta.tool_calls):
@@ -77,8 +90,7 @@ class CheckedChatStream(AsyncStream[ChatCompletionChunk]):
                         # CubeLoop tolerates partial JSON for streaming previews. Never
                         # dispatch a tool based on a repaired or incomplete argument.
                         for _, _, parts in calls.values():
-                            if not isinstance(json.loads("".join(parts)), dict):
-                                raise ValueError("Tool arguments must be a JSON object")
+                            validate_arguments("".join(parts))
                         finished = True
                     delta.content = text.feed(delta.content or "", final=finished) or None
                 yield chunk

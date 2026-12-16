@@ -348,6 +348,8 @@ Compose defaults `WORKER_STOP_GRACE_SECONDS` to 1320 seconds. Set it to at least
 
 Draft previews and background summaries release their database connection before inference. A preview closes the upstream connection if the caller disconnects. The model server may continue computing after a timeout or disconnect. Check its status and any effects before requesting a retry.
 
+When the URL list is set, use one completion ID and one choice (index 0) per Chat Completions stream. For Responses, send each output item in order, with matching IDs and complete JSON object arguments for function calls. Finish with `response.completed`, status `completed` and the matching output. A disconnect or `response.incomplete` fails the attempt and prevents tool execution.
+
 For Chat Completions, send reasoning in `reasoning_content` or `reasoning`. With the URL list set, the worker also removes inline `<think>…</think>` blocks across chunks. Send a complete tool ID and function name in the first delta for each index. Argument fragments must form a JSON object. Truncated replies, unfinished reasoning and malformed calls fail the attempt.
 
 To check the transport without model weights, use an isolated test database, Redis and dedicated broker. With the timeouts above, run the following under `backend/`. The loopback server waits 604 seconds before the first token or between chunks and 604 plus 302 seconds across a two-turn delegation. Use `0.2` for a quick protocol check.
