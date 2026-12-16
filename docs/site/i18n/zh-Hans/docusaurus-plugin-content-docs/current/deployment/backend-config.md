@@ -202,7 +202,11 @@ objectstore:
 
 Compose 和 Helm 分别用独立的池消费 `interactive` 和 `agent,external,background,maintenance`。还需单独预留模型并发额度。通过 `/health/ready` 检查 API。运行 `docker compose --profile workers ps` 或 `kubectl get pods`，查看 `dispatcher` 的派发进度与 broker 连通性，以及 `interactive` 和 `worker` 的 Celery 响应。Worker 就绪后仍须取得数据库租约才能执行。
 
-通过 `POST /api/v1/ws/{ws}/conversations?multi_agent=true` 创建会话，再向 `/api/v1/ws/{ws}/conversations/{id}/messages` 提交 `{"client_message_id":"request-1","content":"Hello","agent_id":"supervisor"}`。首版只支持主智能体。排队回执包含 `run_id`。重试须使用相同的 ID、内容和路由字段。重试时更换目标会返回 409。现有单智能体会话行为不变。
+通过 `POST /api/v1/ws/{ws}/conversations?multi_agent=true` 创建会话，再向 `/api/v1/ws/{ws}/conversations/{id}/messages` 提交 `{"client_message_id":"request-1","content":"Hello","agent_id":"supervisor"}`。默认主智能体为 `supervisor`，也可从 `GET /api/v1/ws/{ws}/agents` 选择已发布的 `agent_id`。回执包含 `run_id` 和 `instance_id`。`instance_policy` 默认为 `auto`。使用 `new` 创建独立上下文，或用 `reuse` 配合从 `GET /api/v1/ws/{ws}/conversations/{id}/instances` 取得的 `recipient_instance_id` 复用实例。发布新版后，新工作使用新实例，已受理的运行保留原版本。
+
+主智能体使用工作空间提示词和 `ask_user`。专业角色仅可使用发布清单与当前策略共同允许的 `ask_user`、`calculator`、`datetime` 和指定的 MCP 工具。工具授权列表为空时不授予任何工具。调用 MCP 还要求调用者当前有权使用对应连接器。新发现的工具需重新发布后才能加入。草稿测试只调用模型，不使用工具、会话历史或持久记忆。
+
+重试须使用相同的 ID、内容和路由字段。重试时更换目标会返回 409。现有单智能体会话行为不变。
 
 发生故障时，API 不会代跑排队任务。`multi_agent.max_queued_per_workspace` 默认为 32 条交互请求。队列满后，新请求返回 429，查询和取消仍可用。派发器恢复后会核对 15 分钟的截止时间。回退时清空工作空间列表并重启 API，排空或取消剩余任务后再停止派发器和 Worker。保留历史和待派发记录。
 
