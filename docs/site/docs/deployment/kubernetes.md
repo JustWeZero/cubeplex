@@ -139,7 +139,13 @@ The script:
 
 Follow the [offline checklist](./backend-config.md#isolated-deployments) before installation. Mirror all chart and sandbox images internally or preload each node. Use `tempo.enabled: false`. For independent workers, enable `workers.enabled`, set `workers.brokerSecret` to a Secret with key `broker_url` for a dedicated Redis broker and configure `backend.configOverrides.multi_agent`.
 
-If you use a [private CA](./backend-config.md#private-ca-certificates), mount the public PEM bundle from a ConfigMap read-only in the backend, dispatcher, interactive and worker containers using a manifest overlay. Alternatively include the bundle in the shared backend image. Set `backend.configOverrides.multi_agent.ca_file` to the path inside the containers. Setting a path alone does not install the file. Store [adapter tokens](./backend-config.md#adapter-credentials) in the organization vault.
+For a [private CA](./backend-config.md#private-ca-certificates), create a ConfigMap in the release namespace. Replace `cubeplex` below with the namespace you use.
+
+```bash
+kubectl -n cubeplex create configmap intranet-ca --from-file=intranet-ca.pem
+```
+
+Set `backend.multiAgentCaConfigMap` to `intranet-ca` and `backend.configOverrides.multi_agent.ca_file` to `/etc/cubeplex/intranet-ca.pem`. The chart mounts the file read-only in the API, dispatcher and both worker pools. Restart all four workloads after replacing the contents of the same ConfigMap. Check the attempt and shutdown limits for [slow models](./backend-config.md#slow-models-on-a-private-network). Store [adapter tokens](./backend-config.md#adapter-credentials) in the organization vault.
 
 ### Mirror knobs (network tuning)
 

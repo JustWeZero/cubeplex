@@ -1,0 +1,15 @@
+# Add to compose.yaml when multi_agent.ca_file points to this public CA bundle.
+x-ca: &ca
+  volumes:
+    - type: bind
+      source: ./config/intranet-ca.pem
+      target: /etc/cubeplex/intranet-ca.pem
+      read_only: true
+      bind:
+        create_host_path: false
+
+services:
+  backend: *ca
+  dispatcher: *ca
+  interactive: *ca
+  worker: *ca

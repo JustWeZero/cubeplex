@@ -3,3 +3,4 @@
 config/config.production.local.yaml
 config/config.production.secrets.yaml
 config/opensandbox.toml
+config/intranet-ca.pem

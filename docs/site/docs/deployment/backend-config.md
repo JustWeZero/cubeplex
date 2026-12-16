@@ -249,7 +249,7 @@ bundled charts already use it.
 
 Multi-agent admission is off by default. Migrate the database and deploy the API, dispatcher and both Celery pools from the same backend image before allowing a test workspace. Use a dedicated Redis broker with its own credentials and memory budget. Keep `redis.url` for live events. Give each installation its own `redis.key_prefix`.
 
-- **Compose** — Put `production.multi_agent.broker_url` in `config/config.production.secrets.yaml` (for example `redis://:PASSWORD@broker:6379/0`, pointing to your own broker). Start with `docker compose --profile workers up -d`. Set `production.multi_agent.workspace_ids: ["ws-example"]` in `config/config.production.local.yaml` and restart the API.
+- **Compose** — Put `production.multi_agent.broker_url` in `config/config.production.secrets.yaml` (for example `redis://:PASSWORD@broker:6379/0`, pointing to your own broker). Start the services with `--profile workers`. Once ready, set `production.multi_agent.workspace_ids: ["ws-example"]` in `config/config.production.local.yaml` and recreate the API, dispatcher and both worker pools. On isolated hosts, use the [offline start command](./docker-compose.md#isolated-hosts).
 - **Helm** — Create a Secret in the release namespace with key `broker_url`. Set `workers.enabled: true` and `workers.brokerSecret` to its name. Once ready, set `backend.configOverrides.multi_agent.workspace_ids` to the list of workspace IDs and upgrade. Restart the worker pods after rotating the broker Secret.
 - **Linux development** — Set `CUBEPLEX_MULTI_AGENT__BROKER_URL` and `CUBEPLEX_MULTI_AGENT__WORKSPACE_IDS='["ws-example"]'`. In separate terminals under `backend/`, run `make dispatcher`, `make worker` and `make start`. The development pool consumes all five queues. A busy pool has no reserved interactive slots.
 
@@ -336,6 +336,10 @@ export CUBEPLEX_MULTI_AGENT__ALLOWED_MODEL_BASE_URLS='["http://model.intra:8080/
 export CUBEPLEX_MULTI_AGENT__MODEL_READ_TIMEOUT_SECONDS=660
 export CUBEPLEX_MULTI_AGENT__ATTEMPT_TIMEOUT_SECONDS=1200
 ```
+
+Compose passes these three variables and `CUBEPLEX_MULTI_AGENT__CA_FILE` to all four services. Unset a variable to retain the mounted YAML or application default. Avoid empty strings. After changes, use the same Compose files and `--profile workers` with `up -d --force-recreate --no-deps --pull never backend dispatcher interactive worker`. In Helm, set the variables in `backend.env` or use the corresponding fields in `backend.configOverrides.multi_agent`. Environment variables take priority.
+
+Compose defaults `WORKER_STOP_GRACE_SECONDS` to 1320 seconds. Set it to at least the attempt timeout plus 60 seconds for Celery cleanup. With a shorter deadline, the dispatcher and workers refuse to start and report the minimum in seconds. Helm uses the largest of `workers.terminationGracePeriodSeconds`, 960 seconds and the attempt timeout plus 120 seconds.
 
 - The read timeout defaults to 600 seconds. It covers the wait for the first bytes and each gap between reads from an OpenAI-compatible endpoint. Changing it alone keeps the existing model selection and retries.
 - The attempt timeout defaults to 900 seconds from admission. It includes queue time, model turns, tools and approval waits. A blocked task gets a fresh budget when its start dependencies are satisfied. Explicit retries create new attempts. Renewing the database lease never extends the deadline. The Celery prefork hard limit adds 60 seconds for cleanup. Redis visibility is twice that hard limit.

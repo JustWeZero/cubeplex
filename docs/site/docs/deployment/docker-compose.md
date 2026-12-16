@@ -82,26 +82,13 @@ Then point `IMAGE_REGISTRY`, `IMAGE_REPO`, `BACKEND_TAG`, and `FRONTEND_TAG` in
 
 Before bringing images into the isolated network, set `NEXT_PUBLIC_MCP_ALLOW_REMOTE_ICONS=false` when running the build script. Follow the [offline checklist](./backend-config.md#isolated-deployments) and configure a dedicated Redis broker in `production.multi_agent.broker_url` in the secrets YAML. Use the [operator command](./backend-config.md#adapter-credentials) for adapter tokens after the backend starts.
 
-For a [private CA](./backend-config.md#private-ca-certificates), put the public bundle in `config/intranet-ca.pem` and set `production.multi_agent.ca_file` to `/etc/cubeplex/intranet-ca.pem`. Save this overlay as `compose.intranet.yaml` alongside `compose.yaml`.
+For a [private CA](./backend-config.md#private-ca-certificates), place the public PEM bundle in `config/intranet-ca.pem` and set `production.multi_agent.ca_file` to `/etc/cubeplex/intranet-ca.pem`. The included `compose.ca.yaml` mounts it read-only in the API, dispatcher and both worker pools. Omit `-f compose.ca.yaml` from both commands if you do not use this bundle.
 
-```yaml
-services:
-  backend:
-    volumes: &ca
-      - ./config/intranet-ca.pem:/etc/cubeplex/intranet-ca.pem:ro
-  dispatcher:
-    volumes: *ca
-  interactive:
-    volumes: *ca
-  worker:
-    volumes: *ca
-```
-
-After completing the configuration below, list the exact images and preload them on the host. Start with the second command to avoid registry pulls. The standard `up.sh` runs `docker compose pull`. Omit `-f compose.intranet.yaml` if you do not need the overlay.
+After completing the configuration below, run the first command in `deploy/docker-compose/`, preload the listed images on the host and start with the second command. The standard `up.sh` runs `docker compose pull`. For [slow models](./backend-config.md#slow-models-on-a-private-network), check the attempt and shutdown limits before starting.
 
 ```bash
-docker compose -f compose.yaml -f compose.intranet.yaml --profile workers config --images
-docker compose -f compose.yaml -f compose.intranet.yaml --profile workers up -d --pull never
+docker compose -f compose.yaml -f compose.ca.yaml --profile workers config --images
+docker compose -f compose.yaml -f compose.ca.yaml --profile workers up -d --pull never
 ```
 
 ## 4. Configure (`.env` + two YAML files + `opensandbox.toml`)

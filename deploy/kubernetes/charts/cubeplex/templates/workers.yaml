@@ -1,5 +1,9 @@
 {{- if .Values.workers.enabled }}
 {{- $broker := required "workers.brokerSecret is required" .Values.workers.brokerSecret }}
+{{- $backend := .Values.backend }}
+{{- $config := dig "configOverrides" "multi_agent" "attempt_timeout_seconds" 900 $backend }}
+{{- $attempt := dig "env" "CUBEPLEX_MULTI_AGENT__ATTEMPT_TIMEOUT_SECONDS" $config $backend }}
+{{- $grace := max 960 (int .Values.workers.terminationGracePeriodSeconds) (add $attempt 120) }}
 {{- $queues := dict "interactive" "interactive" "worker" "agent,external,background,maintenance" }}
 {{- range $role := list "dispatcher" "interactive" "worker" }}
 ---
@@ -24,7 +28,7 @@ spec:
         checksum/config: {{ include (print $.Template.BasePath "/backend-configmap.yaml") $ | sha256sum }}
         checksum/secret: {{ include (print $.Template.BasePath "/backend-secret.yaml") $ | sha256sum }}
     spec:
-      terminationGracePeriodSeconds: 960
+      terminationGracePeriodSeconds: {{ $grace }}
       {{- with $.Values.global.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -48,6 +52,7 @@ spec:
               mountPath: /app/config.production.secrets.yaml
               subPath: config.production.secrets.yaml
               readOnly: true
+            {{- include "cubeplex.backend.caMount" $ | nindent 12 }}
       containers:
         - name: {{ $role }}
           image: {{ include "cubeplex.backend.image" $ }}
@@ -99,5 +104,6 @@ spec:
         - name: secrets
           secret:
             secretName: {{ include "cubeplex.backend.fullname" $ }}-secrets
+        {{- include "cubeplex.backend.caVolume" $ | nindent 8 }}
 {{- end }}
 {{- end }}

@@ -16,6 +16,7 @@ COMPOSE_DIR = Path(__file__).resolve().parents[1]
 pytestmark = pytest.mark.skipif(shutil.which("docker") is None, reason="docker not on PATH")
 
 _DUMMY_ENV = {
+    "COMPOSE_DISABLE_ENV_FILE": "true",
     "POSTGRES_PASSWORD": "pg-password-generated",
     "REDIS_PASSWORD": "redis-password-generated",
     "RUSTFS_SECRET_KEY": "rustfs-secret-generated",
@@ -86,6 +87,61 @@ def test_base_compose_has_no_tempo_or_tracing_env() -> None:
     backend_env = _service_env(services["backend"])
     tracing_keys = [k for k in backend_env if k.startswith("CUBEPLEX_TRACING__")]
     assert tracing_keys == []
+
+
+def test_model_overrides_reach_all_processes_only_when_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    overrides = {
+        "CUBEPLEX_MULTI_AGENT__ALLOWED_MODEL_BASE_URLS": '["https://model.intra:8443/v1"]',
+        "CUBEPLEX_MULTI_AGENT__CA_FILE": "/etc/cubeplex/intranet-ca.pem",
+        "CUBEPLEX_MULTI_AGENT__MODEL_READ_TIMEOUT_SECONDS": "660",
+        "CUBEPLEX_MULTI_AGENT__ATTEMPT_TIMEOUT_SECONDS": "1200",
+    }
+    roles = ("backend", "dispatcher", "interactive", "worker")
+    monkeypatch.setenv("COMPOSE_PROFILES", "workers")
+    for key in overrides:
+        monkeypatch.delenv(key, raising=False)
+    services = _compose_config("compose.yaml")["services"]
+    for role in roles:
+        assert all(services[role]["environment"].get(key) is None for key in overrides)
+
+    for key, value in overrides.items():
+        monkeypatch.setenv(key, value)
+    services = _compose_config("compose.yaml", "compose.tempo.yaml")["services"]
+    for role in roles:
+        assert overrides.items() <= _service_env(services[role]).items()
+
+
+@pytest.mark.parametrize(("override", "seconds"), [(None, 1320), ("3600", 3600)])
+def test_worker_shutdown_budget_reaches_celery_and_docker(
+    monkeypatch: pytest.MonkeyPatch, override: str | None, seconds: int
+) -> None:
+    monkeypatch.setenv("COMPOSE_PROFILES", "workers")
+    monkeypatch.setenv("CUBEPLEX_MULTI_AGENT__ATTEMPT_TIMEOUT_SECONDS", "1200")
+    if override:
+        monkeypatch.setenv("WORKER_STOP_GRACE_SECONDS", override)
+    else:
+        monkeypatch.delenv("WORKER_STOP_GRACE_SECONDS", raising=False)
+    services = _compose_config("compose.yaml")["services"]
+    for role in ("dispatcher", "interactive", "worker"):
+        service = services[role]
+        assert _service_env(service).get("CUBEPLEX_MULTI_AGENT__STOP_GRACE_SECONDS") == str(seconds)
+        assert service["stop_grace_period"] == ("1h0m0s" if override else "22m0s")
+
+
+def test_private_ca_is_optional_and_preserves_runtime_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("COMPOSE_PROFILES", "workers")
+    base = _compose_config("compose.yaml")["services"]
+    secured = _compose_config("compose.yaml", "compose.ca.yaml")["services"]
+    for role in ("backend", "dispatcher", "interactive", "worker"):
+        existing = {v["target"] for v in base[role]["volumes"]}
+        volumes = {v["target"]: v for v in secured[role]["volumes"]}
+        assert volumes.keys() - existing == {"/etc/cubeplex/intranet-ca.pem"}
+        assert existing <= volumes.keys()
+        mount = volumes["/etc/cubeplex/intranet-ca.pem"]
+        assert mount["read_only"] and not mount.get("bind", {}).get("create_host_path")
+        assert Path(mount["source"]).name == "intranet-ca.pem"
 
 
 def test_workers_are_opt_in_and_isolate_interactive(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -12,6 +12,12 @@ if broker == config.get("redis.url"):
 
 # Allow time to stop the model and settle the lease before prefork kills the process.
 hard_limit = worker_timeout_seconds("attempt") + 60
+stop_grace = config.get("multi_agent.stop_grace_seconds")
+if stop_grace is not None and (type(stop_grace) is not int or stop_grace < hard_limit):
+    raise RuntimeError(
+        f"Set WORKER_STOP_GRACE_SECONDS to at least {hard_limit} "
+        "to cover multi_agent.attempt_timeout_seconds plus 60 seconds for cleanup"
+    )
 app = Celery("cubeplex", broker=broker, include=["cubeplex.workers.agent"])
 app.conf.update(
     task_acks_late=True,

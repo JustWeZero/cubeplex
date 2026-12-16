@@ -129,7 +129,13 @@ REGISTRY=your-registry.example.com REPO=cubeplex \
 
 安装前完成[离线部署检查](./backend-config.md#离线部署)。将 Chart 和沙箱所需的全部镜像同步到内网仓库，或预装到每个节点。设置 `tempo.enabled: false`。使用独立 Worker 时，启用 `workers.enabled`，将 `workers.brokerSecret` 指向含专用 Redis broker 地址键 `broker_url` 的 Secret，并配置 `backend.configOverrides.multi_agent`。
 
-如果使用[内网 CA 证书](./backend-config.md#内网-ca-证书)，通过清单补丁将 ConfigMap 中的公开 PEM 证书包只读挂载到 backend、dispatcher、interactive 和 worker 容器，也可以将证书包放入共用后端镜像。把 `backend.configOverrides.multi_agent.ca_file` 设为容器内路径。仅设置路径不会安装证书文件。将[适配器令牌](./backend-config.md#适配器凭据)存入组织凭据库。
+使用[内网 CA 证书](./backend-config.md#内网-ca-证书)时，在部署所在命名空间创建 ConfigMap。将下例的 `cubeplex` 替换为实际命名空间。
+
+```bash
+kubectl -n cubeplex create configmap intranet-ca --from-file=intranet-ca.pem
+```
+
+将 `backend.multiAgentCaConfigMap` 设为 `intranet-ca`，并将 `backend.configOverrides.multi_agent.ca_file` 设为 `/etc/cubeplex/intranet-ca.pem`。Chart 会将该文件只读挂载到 API、派发器和两个 Worker 池。更新同名 ConfigMap 后请重启这四个工作负载。使用[内网慢模型](./backend-config.md#内网慢模型)时，请检查任务时限和停机宽限期。将[适配器令牌](./backend-config.md#适配器凭据)存入组织凭据库。
 
 ### 网络镜像源参数
 

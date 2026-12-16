@@ -118,6 +118,7 @@ spec:
               mountPath: /app/config.production.secrets.yaml
               subPath: config.production.secrets.yaml
               readOnly: true
+            {{- include "cubeplex.backend.caMount" . | nindent 12 }}
             {{- if .Values.egress.enabled }}
             - name: egress-mtls
               mountPath: /etc/egress-mtls
@@ -130,6 +131,7 @@ spec:
         - name: secrets
           secret:
             secretName: {{ include "cubeplex.backend.fullname" . }}-secrets
+        {{- include "cubeplex.backend.caVolume" . | nindent 8 }}
         {{- if .Values.egress.enabled }}
         - name: egress-mtls
           secret:

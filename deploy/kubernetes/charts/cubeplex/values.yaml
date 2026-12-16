@@ -72,6 +72,8 @@ backend:
       memory: "2Gi"
   env:
     ENV_FOR_DYNACONF: production
+  # Optional ConfigMap containing public CA certificates under intranet-ca.pem.
+  multiAgentCaConfigMap: ""
   # Anything here is rendered into the ConfigMap as YAML overrides applied
   # AFTER config.production.yaml. Use for non-secret deployment-specific
   # tuning. Secrets live under `backend.secrets` below.
@@ -332,5 +334,7 @@ opensandbox:
 workers:
   enabled: false
   brokerSecret: ""
+  # The chart also reserves 60s for Celery cleanup and 60s for pod shutdown after the attempt.
+  terminationGracePeriodSeconds: 960
   interactiveConcurrency: 2
   workerConcurrency: 2

@@ -188,6 +188,56 @@ def test_frontend_defaults_configure_zero_downtime_rolling_update(tmp_path: Path
     assert container["lifecycle"]["preStop"]["exec"]["command"] == ["sh", "-c", "sleep 5"]
 
 
+@pytest.mark.parametrize(
+    ("env_timeout", "override", "expected"),
+    [(None, 960, 1320), ("3000", 960, 3120), ("30", 960, 960), (None, 3600, 3600)],
+)
+def test_worker_grace_covers_the_effective_attempt_timeout(
+    tmp_path: Path, env_timeout: str | None, override: int, expected: int
+) -> None:
+    env = {"CUBEPLEX_MULTI_AGENT__ATTEMPT_TIMEOUT_SECONDS": env_timeout} if env_timeout else {}
+    docs = _helm_template(
+        tmp_path,
+        {
+            "backend": {
+                "env": env,
+                "configOverrides": {"multi_agent": {"attempt_timeout_seconds": 1200}},
+            },
+            "workers": {
+                "enabled": True,
+                "brokerSecret": "broker",
+                "terminationGracePeriodSeconds": override,
+            },
+        },
+    )
+    for role in ("dispatcher", "interactive", "worker"):
+        pod = _deployment(docs, role)["spec"]["template"]["spec"]
+        assert pod["terminationGracePeriodSeconds"] == expected
+
+
+def test_api_and_workers_mount_the_same_private_ca(tmp_path: Path) -> None:
+    ca_path = "/etc/cubeplex/intranet-ca.pem"
+    settings = {"ca_file": ca_path, "workspace_ids": ["ws-intra"]}
+    docs = _helm_template(
+        tmp_path,
+        {
+            "backend": {
+                "multiAgentCaConfigMap": "intranet-ca",
+                "configOverrides": {"multi_agent": settings},
+            },
+            "workers": {"enabled": True, "brokerSecret": "broker"},
+        },
+    )
+    assert _backend_config(docs)["production"]["multi_agent"] == settings
+    for role in ("backend", "dispatcher", "interactive", "worker"):
+        pod = _deployment(docs, role)["spec"]["template"]["spec"]
+        mounts = {m["mountPath"]: m for m in pod["containers"][0]["volumeMounts"]}
+        assert ca_path in mounts and mounts[ca_path]["readOnly"]
+        assert mounts[ca_path]["subPath"] == "intranet-ca.pem"
+        volumes = {v["name"]: v for v in pod["volumes"]}
+        assert volumes[mounts[ca_path]["name"]]["configMap"]["name"] == "intranet-ca"
+
+
 def test_worker_pools_share_the_api_image_and_isolate_interactive(tmp_path: Path) -> None:
     docs = _helm_template(tmp_path, {"workers": {"enabled": True, "brokerSecret": "broker"}})
     api = _deployment(docs, "backend")["spec"]["template"]["spec"]["containers"][0]

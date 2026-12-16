@@ -231,7 +231,7 @@ objectstore:
 
 多智能体入口默认关闭。先迁移数据库，用同一后端镜像部署 API、派发器和两个 Celery 消费池，再开放测试工作空间。为 broker 单独部署 Redis，使用独立凭据和内存配额。`redis.url` 继续用于实时事件。为每套部署设置独立的 `redis.key_prefix`。
 
-- **Compose** — 在 `config/config.production.secrets.yaml` 中配置 `production.multi_agent.broker_url`，例如 `redis://:PASSWORD@broker:6379/0`，指向自行部署的 broker。运行 `docker compose --profile workers up -d`。在 `config/config.production.local.yaml` 中设置 `production.multi_agent.workspace_ids: ["ws-example"]` 并重启 API。
+- **Compose** — 在 `config/config.production.secrets.yaml` 中配置 `production.multi_agent.broker_url`，例如 `redis://:PASSWORD@broker:6379/0`，指向自行部署的 broker。使用 `--profile workers` 启动服务。就绪后在 `config/config.production.local.yaml` 中设置 `production.multi_agent.workspace_ids: ["ws-example"]`，重新创建 API、派发器和两个 Worker 池。离线主机请使用[离线启动命令](./docker-compose.md#离线主机)。
 - **Helm** — 在部署命名空间创建包含 `broker_url` 键的 Secret。设置 `workers.enabled: true`，并将 `workers.brokerSecret` 设为该 Secret 的名称。就绪后将 `backend.configOverrides.multi_agent.workspace_ids` 设为工作空间 ID 列表并升级。轮换 broker Secret 后重启工作进程所在的 Pod。
 - **Linux 开发** — 设置 `CUBEPLEX_MULTI_AGENT__BROKER_URL` 和 `CUBEPLEX_MULTI_AGENT__WORKSPACE_IDS='["ws-example"]'`。在 `backend/` 下用不同终端分别运行 `make dispatcher`、`make worker` 和 `make start`。开发池消费全部五个队列，满载时没有预留的交互槽位。
 
@@ -318,6 +318,10 @@ export CUBEPLEX_MULTI_AGENT__ALLOWED_MODEL_BASE_URLS='["http://model.intra:8080/
 export CUBEPLEX_MULTI_AGENT__MODEL_READ_TIMEOUT_SECONDS=660
 export CUBEPLEX_MULTI_AGENT__ATTEMPT_TIMEOUT_SECONDS=1200
 ```
+
+Compose 会将上面三个变量和 `CUBEPLEX_MULTI_AGENT__CA_FILE` 传入四个服务。要沿用挂载的 YAML 或应用默认值，请取消设置对应变量，避免赋空字符串。修改后用原有的 Compose 文件和 `--profile workers` 执行 `up -d --force-recreate --no-deps --pull never backend dispatcher interactive worker`。Helm 部署请把变量写入 `backend.env`，也可在 `backend.configOverrides.multi_agent` 中设置相应字段。环境变量优先。
+
+Compose 的 `WORKER_STOP_GRACE_SECONDS` 默认为 1320 秒。将该值设为任务时限加至少 60 秒，留出 Celery 清理时间。若小于这个下限，派发器和 Worker 会拒绝启动并提示所需秒数。Helm 会从 `workers.terminationGracePeriodSeconds`、960 秒和任务时限加 120 秒中取最大值。
 
 - 读取超时默认为 600 秒，限制 OpenAI 兼容服务返回首批字节前的等待时间，以及相邻两次读取之间的间隔。单独调整读取超时会保留原有的模型选择和重试行为。
 - 每次尝试默认从受理起计时 900 秒，包含排队、多轮推理、工具调用和等待审批。任务满足启动依赖后重新计时。显式重试会创建新的尝试。续租不会延长数据库中的截止时间。Celery prefork 硬时限额外留出 60 秒收尾，Redis 消息可见性超时为硬时限的两倍。

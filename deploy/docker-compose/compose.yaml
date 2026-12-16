@@ -23,6 +23,14 @@ name: cubeplex
 x-restart-policy: &restart-policy
   restart: unless-stopped
 
+x-backend-env: &backend-env
+  ENV_FOR_DYNACONF: production
+  # Unset values must leave the mounted production YAML in control.
+  CUBEPLEX_MULTI_AGENT__ALLOWED_MODEL_BASE_URLS:
+  CUBEPLEX_MULTI_AGENT__CA_FILE:
+  CUBEPLEX_MULTI_AGENT__MODEL_READ_TIMEOUT_SECONDS:
+  CUBEPLEX_MULTI_AGENT__ATTEMPT_TIMEOUT_SECONDS:
+
 x-worker: &worker
   <<: *restart-policy
   profiles: [workers]
@@ -31,13 +39,14 @@ x-worker: &worker
     backend-migrate:
       condition: service_completed_successfully
   environment:
-    ENV_FOR_DYNACONF: production
+    <<: *backend-env
+    CUBEPLEX_MULTI_AGENT__STOP_GRACE_SECONDS: ${WORKER_STOP_GRACE_SECONDS:-1320}
   volumes:
     - ./config/config.production.local.yaml:/app/config.production.local.yaml:ro
     - ./config/config.production.secrets.yaml:/app/config.production.secrets.yaml:ro
   extra_hosts:
     - "host.docker.internal:host-gateway"
-  stop_grace_period: 16m
+  stop_grace_period: ${WORKER_STOP_GRACE_SECONDS:-1320}s
   healthcheck: &worker-health
     test: ["CMD", "python", "-m", "cubeplex.workers.readiness", "worker"]
     interval: 30s
@@ -178,8 +187,7 @@ services:
         condition: service_completed_successfully
       opensandbox-server:
         condition: service_healthy
-    environment:
-      ENV_FOR_DYNACONF: production
+    environment: *backend-env
     volumes:
       - ./config/config.production.local.yaml:/app/config.production.local.yaml:ro
       - ./config/config.production.secrets.yaml:/app/config.production.secrets.yaml:ro

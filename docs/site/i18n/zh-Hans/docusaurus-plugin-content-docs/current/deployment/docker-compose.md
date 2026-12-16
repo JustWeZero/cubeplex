@@ -78,26 +78,13 @@ deploy/kubernetes/scripts/build-and-push.sh
 
 将镜像带入离线网络前，运行构建脚本时设置 `NEXT_PUBLIC_MCP_ALLOW_REMOTE_ICONS=false`。完成[离线部署检查](./backend-config.md#离线部署)，在密钥 YAML 的 `production.multi_agent.broker_url` 中配置专用 Redis broker。后端启动后，使用[运维命令](./backend-config.md#适配器凭据)保存适配器令牌。
 
-如需使用[内网 CA 证书](./backend-config.md#内网-ca-证书)，将公开证书包放在 `config/intranet-ca.pem`，并将 `production.multi_agent.ca_file` 设为 `/etc/cubeplex/intranet-ca.pem`。在 `compose.yaml` 同级目录下，将以下叠加配置保存为 `compose.intranet.yaml`。
+如需使用[内网 CA 证书](./backend-config.md#内网-ca-证书)，将公开 PEM 证书包放在 `config/intranet-ca.pem`，并将 `production.multi_agent.ca_file` 设为 `/etc/cubeplex/intranet-ca.pem`。随附的 `compose.ca.yaml` 会将该文件只读挂载到 API、派发器和两个 Worker 池。未使用此证书包时，省略下列命令中的 `-f compose.ca.yaml`。
 
-```yaml
-services:
-  backend:
-    volumes: &ca
-      - ./config/intranet-ca.pem:/etc/cubeplex/intranet-ca.pem:ro
-  dispatcher:
-    volumes: *ca
-  interactive:
-    volumes: *ca
-  worker:
-    volumes: *ca
-```
-
-完成下文配置后，列出实际需要的镜像并预装到主机上。使用第二条命令启动可避免从仓库拉取镜像。标准 `up.sh` 会执行 `docker compose pull`。如果不需要证书叠加配置，省略 `-f compose.intranet.yaml`。
+完成下文配置后，在 `deploy/docker-compose/` 下列出所需镜像，预装到主机后用第二条命令启动。标准 `up.sh` 会执行 `docker compose pull`。如果使用[内网慢模型](./backend-config.md#内网慢模型)，请在启动前检查任务时限和停机宽限期。
 
 ```bash
-docker compose -f compose.yaml -f compose.intranet.yaml --profile workers config --images
-docker compose -f compose.yaml -f compose.intranet.yaml --profile workers up -d --pull never
+docker compose -f compose.yaml -f compose.ca.yaml --profile workers config --images
+docker compose -f compose.yaml -f compose.ca.yaml --profile workers up -d --pull never
 ```
 
 ## 4. 配置（`.env` + 两个 YAML 文件 + `opensandbox.toml`）

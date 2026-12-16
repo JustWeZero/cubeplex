@@ -28,6 +28,23 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- printf "%s-backend" (include "cubeplex.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
+{{- define "cubeplex.backend.caMount" -}}
+{{- if .Values.backend.multiAgentCaConfigMap }}
+- name: multi-agent-ca
+  mountPath: /etc/cubeplex/intranet-ca.pem
+  subPath: intranet-ca.pem
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "cubeplex.backend.caVolume" -}}
+{{- with .Values.backend.multiAgentCaConfigMap }}
+- name: multi-agent-ca
+  configMap:
+    name: {{ . | quote }}
+{{- end }}
+{{- end -}}
+
 {{- define "cubeplex.frontend.fullname" -}}
 {{- printf "%s-frontend" (include "cubeplex.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
