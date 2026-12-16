@@ -192,6 +192,20 @@ objectstore:
 `pgroonga + pgvector` 镜像（conversation-search 会执行 `CREATE EXTENSION`）；
 内置 chart 已经用了它。
 
+## 独立会话 Worker
+
+多智能体入口默认关闭。先迁移数据库，用同一后端镜像部署 API、派发器和两个 Celery 消费池，再开放测试工作空间。为 broker 单独部署 Redis，使用独立凭据和内存配额。`redis.url` 继续用于实时事件。为每套部署设置独立的 `redis.key_prefix`。
+
+- **Compose** — 在 `config/config.production.secrets.yaml` 中配置 `production.multi_agent.broker_url`，例如 `redis://:PASSWORD@broker:6379/0`，指向自行部署的 broker。运行 `docker compose --profile workers up -d`。在 `config/config.production.local.yaml` 中设置 `production.multi_agent.workspace_ids: ["ws-example"]` 并重启 API。
+- **Helm** — 在部署命名空间创建包含 `broker_url` 键的 Secret。设置 `workers.enabled: true`，并将 `workers.brokerSecret` 设为该 Secret 的名称。就绪后将 `backend.configOverrides.multi_agent.workspace_ids` 设为工作空间 ID 列表并升级。轮换 broker Secret 后重启工作进程所在的 Pod。
+- **Linux 开发** — 设置 `CUBEPLEX_MULTI_AGENT__BROKER_URL` 和 `CUBEPLEX_MULTI_AGENT__WORKSPACE_IDS='["ws-example"]'`。在 `backend/` 下用不同终端分别运行 `make dispatcher`、`make worker` 和 `make start`。开发池消费全部五个队列，满载时没有预留的交互槽位。
+
+Compose 和 Helm 分别用独立的池消费 `interactive` 和 `agent,external,background,maintenance`。还需单独预留模型并发额度。通过 `/health/ready` 检查 API。运行 `docker compose --profile workers ps` 或 `kubectl get pods`，查看 `dispatcher` 的派发进度与 broker 连通性，以及 `interactive` 和 `worker` 的 Celery 响应。Worker 就绪后仍须取得数据库租约才能执行。
+
+通过 `POST /api/v1/ws/{ws}/conversations?multi_agent=true` 创建会话，再向 `/api/v1/ws/{ws}/conversations/{id}/messages` 提交 `{"client_message_id":"request-1","content":"Hello","agent_id":"supervisor"}`。首版只支持主智能体。排队回执包含 `run_id`。重试须使用相同的 ID、内容和路由字段。重试时更换目标会返回 409。现有单智能体会话行为不变。
+
+发生故障时，API 不会代跑排队任务。`multi_agent.max_queued_per_workspace` 默认为 32 条交互请求。队列满后，新请求返回 429，查询和取消仍可用。派发器恢复后会核对 15 分钟的截止时间。回退时清空工作空间列表并重启 API，排空或取消剩余任务后再停止派发器和 Worker。保留历史和待派发记录。
+
 ## Sandbox
 
 控制 agent 工具执行。用户侧行为见 [sandbox 指南](../guides/conversations/sandboxes.md)，

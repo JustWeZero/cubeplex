@@ -10,11 +10,11 @@ from uuid import uuid4
 from cubeloop.providers.base import ReasoningControl
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
-from cubeplex.config import multi_agent_enabled
+from cubeplex.config import config, multi_agent_enabled
 from cubeplex.llm.errors import UnknownPresetError
 from cubeplex.llm.resolver import parse_model_ref, resolve_model_preset
 from cubeplex.llm.snapshot import LLMSnapshot, ModelPreset
@@ -38,6 +38,10 @@ from cubeplex.models.workspace import Workspace
 from cubeplex.repositories.background_task import ConversationExecutionAdmissionRepository
 from cubeplex.repositories.conversation import ConversationRepository
 from cubeplex.services.background_task_lifecycle import require_aware
+
+
+class WorkerQueueFullError(Exception):
+    """The workspace cannot accept more queued worker messages."""
 
 
 class ExecutionConflictError(ValueError):
@@ -964,6 +968,23 @@ class ConversationExecutionService:
             raise ExecutionRevokedError("original admission has been revoked")
         return admission
 
+    async def _check_worker_capacity(self) -> None:
+        # Conversation locks alone cannot protect capacity shared across conversations.
+        key = f"worker-admission:{self.workspace_id}"
+        await self.session.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
+        queued = await self.session.scalar(
+            select(func.count())
+            .select_from(ExecutionAttempt)
+            .where(
+                col(ExecutionAttempt.org_id) == self.org_id,
+                col(ExecutionAttempt.workspace_id) == self.workspace_id,
+                col(ExecutionAttempt.queue) == "interactive",
+                col(ExecutionAttempt.status) == "queued",
+            )
+        )
+        if (queued or 0) >= config.get("multi_agent.max_queued_per_workspace", 32):
+            raise WorkerQueueFullError("Workspace worker queue is full")
+
     async def admit_user_message(
         self,
         *,
@@ -1038,6 +1059,8 @@ class ConversationExecutionService:
             or route.goal_revision is not None
         ):
             raise LookupError("unknown worker target")
+        if route is not None:
+            await self._check_worker_capacity()
 
         preset = resolve_model_preset(snapshot, intent.model_key)
         from cubeplex.llm.controls import validate_reasoning_for_chain
