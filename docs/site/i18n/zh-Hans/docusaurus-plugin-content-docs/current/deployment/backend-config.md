@@ -265,6 +265,14 @@ docker compose exec -T backend python -m cubeplex.cli admin adapter-credential \
 
 命令先验证现有令牌可解密，失败时保留原值。如果还要轮换凭据库密钥，请在 API 和所有 Worker 上部署以逗号分隔的密钥列表，新密钥排在首位。所有受影响的条目完成重新加密前，保留旧密钥。
 
+### 离线部署
+
+1. 将应用、基础设施、沙箱和可选解析器所需的确切版本镜像、模型权重及启动时下载的文件预装或放入内网镜像仓库。准备内网 DNS、存储，以及与实时事件缓存分开的专用 Redis broker。
+2. CubePlex 和 Dify、Hermes、A2A 服务本身都要使用内网模型。核对辅助模型、嵌入服务、知识源、工具、插件和工作流节点。移除所有服务的公网备用地址，停用不需要的集成。
+3. 将 `mcp.icons.fetch_remote` 和 `mcp.icons.allow_remote` 设为 `false`。使用 `mcp.outbound_policy: disabled` 关闭 MCP 出站请求，或用 `allowlist_only` 仅允许指定的内网主机。构建前端时设置 `NEXT_PUBLIC_MCP_ALLOW_REMOTE_ICONS=false`。运行时变量无法修改已编译的浏览器代码。前端 Dockerfile 已设置 `NEXT_TELEMETRY_DISABLED=1`。
+4. 设置 `tracing.enabled: false`，Compose 不加载 Tempo 叠加配置，Helm 设置 `tempo.enabled: false`。移除对外遥测导出配置，并检查各接入服务自身的遥测设置。
+5. 在网络边界禁止应用、Worker、沙箱和外部服务访问公网。断开公网后，验证草稿测试、一次任务委派及结果读取。检查被拒绝的流量和浏览器请求，排查遗漏的依赖。仅限制模型地址无法隔离工具或其他服务。
+
 ### 内网 CA 证书
 
 使用私有模型时，按[提供商与模型预设配置](./overview.md#llm-provider-配置)填写内网 API 基础地址和实际提供的模型 ID，备用模型也只使用内网服务。下面的地址名单限制已配置提供商的调用，无法用来注册模型。两处的基础地址须一致，包括端口和路径。

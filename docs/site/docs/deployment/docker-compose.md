@@ -78,6 +78,32 @@ Then point `IMAGE_REGISTRY`, `IMAGE_REPO`, `BACKEND_TAG`, and `FRONTEND_TAG` in
 
 </details>
 
+### Isolated hosts
+
+Before bringing images into the isolated network, set `NEXT_PUBLIC_MCP_ALLOW_REMOTE_ICONS=false` when running the build script. Follow the [offline checklist](./backend-config.md#isolated-deployments) and configure a dedicated Redis broker in `production.multi_agent.broker_url` in the secrets YAML. Use the [operator command](./backend-config.md#adapter-credentials) for adapter tokens after the backend starts.
+
+For a [private CA](./backend-config.md#private-ca-certificates), put the public bundle in `config/intranet-ca.pem` and set `production.multi_agent.ca_file` to `/etc/cubeplex/intranet-ca.pem`. Save this overlay as `compose.intranet.yaml` alongside `compose.yaml`.
+
+```yaml
+services:
+  backend:
+    volumes: &ca
+      - ./config/intranet-ca.pem:/etc/cubeplex/intranet-ca.pem:ro
+  dispatcher:
+    volumes: *ca
+  interactive:
+    volumes: *ca
+  worker:
+    volumes: *ca
+```
+
+After completing the configuration below, list the exact images and preload them on the host. Start with the second command to avoid registry pulls. The standard `up.sh` runs `docker compose pull`. Omit `-f compose.intranet.yaml` if you do not need the overlay.
+
+```bash
+docker compose -f compose.yaml -f compose.intranet.yaml --profile workers config --images
+docker compose -f compose.yaml -f compose.intranet.yaml --profile workers up -d --pull never
+```
+
 ## 4. Configure (`.env` + two YAML files + `opensandbox.toml`)
 
 Four files, all gitignored:

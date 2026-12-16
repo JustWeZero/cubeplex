@@ -133,6 +133,13 @@ The script:
 | `TAG` | `<YYMMDD>-<branch>-<short-sha>` | Image tag (also accepted as positional arg 1). |
 | `TARGET` | `backend frontend` | Space-separated targets; also supports `sandbox` and `egress-webhook`. |
 | `PUSH_LATEST` | `false` | Additionally push `latest` when set to `true`. |
+| `NEXT_PUBLIC_MCP_ALLOW_REMOTE_ICONS` | unset | Set to `false` when building the frontend to disable remote MCP icons. |
+
+### Isolated clusters
+
+Follow the [offline checklist](./backend-config.md#isolated-deployments) before installation. Mirror all chart and sandbox images internally or preload each node. Use `tempo.enabled: false`. For independent workers, enable `workers.enabled`, set `workers.brokerSecret` to a Secret with key `broker_url` for a dedicated Redis broker and configure `backend.configOverrides.multi_agent`.
+
+If you use a [private CA](./backend-config.md#private-ca-certificates), mount the public PEM bundle from a ConfigMap read-only in the backend, dispatcher, interactive and worker containers using a manifest overlay. Alternatively include the bundle in the shared backend image. Set `backend.configOverrides.multi_agent.ca_file` to the path inside the containers. Setting a path alone does not install the file. Store [adapter tokens](./backend-config.md#adapter-credentials) in the organization vault.
 
 ### Mirror knobs (network tuning)
 

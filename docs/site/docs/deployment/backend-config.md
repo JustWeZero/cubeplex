@@ -282,6 +282,14 @@ On Kubernetes, run the same `python -m cubeplex.cli` command with `kubectl exec 
 
 The command must be able to decrypt the current token before replacing it. If you are also rotating vault keys, deploy the new key first in the comma-separated list and keep the old key available on the API and all workers until every affected entry has been re-encrypted.
 
+### Isolated deployments
+
+1. Mirror or preload the exact application, infrastructure, sandbox and optional parser images, model weights and any files fetched at startup. Provide internal DNS, storage and a dedicated Redis broker separate from the live event cache.
+2. Use internal model endpoints for CubePlex and for Dify, Hermes and A2A services themselves. Check auxiliary models, embeddings, knowledge sources, tools, plugins and workflow nodes. Remove public fallbacks and disable unused integrations on every service.
+3. Set `mcp.icons.fetch_remote` and `mcp.icons.allow_remote` to `false`. Disable MCP outbound requests with `mcp.outbound_policy: disabled` or use `allowlist_only` for approved internal hosts. Build the frontend with `NEXT_PUBLIC_MCP_ALLOW_REMOTE_ICONS=false`. A runtime variable cannot change the compiled browser bundle. The frontend Dockerfile already sets `NEXT_TELEMETRY_DISABLED=1`.
+4. Set `tracing.enabled: false`, omit the Compose Tempo overlay or set Helm `tempo.enabled: false`, and remove external telemetry exporters. Check each connected service's own telemetry settings.
+5. Block public egress for the application, workers, sandboxes and remote services at the network boundary. Verify a draft, one delegated task and its result with internet access blocked. Check denied traffic and browser requests for unexpected dependencies. Model URL restrictions alone cannot isolate tools or other services.
+
 ### Private CA certificates
 
 For a private model, configure the [provider and model presets](./overview.md#llm-provider-configuration) with the internal API base, the served model ID and internal fallbacks only. The URL list below restricts requests to existing providers. It does not register a model. Use the same base URL, including the port and path, in both places.
