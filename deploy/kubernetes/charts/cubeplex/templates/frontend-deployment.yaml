@@ -34,6 +34,8 @@ spec:
           env:
             - name: CUBEPLEX_API_URL
               value: "http://{{ include "cubeplex.backend.fullname" . }}:{{ .Values.backend.service.port }}"
+            - name: CUBEPLEX_AGENT_PREVIEW_TIMEOUT_SECONDS
+              value: {{ .Values.frontend.agentPreviewTimeoutSeconds | quote }}
             - name: PORT
               value: "3000"
             - name: HOSTNAME

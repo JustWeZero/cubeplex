@@ -223,6 +223,7 @@ services:
     environment:
       # Frontend's Next.js server proxies /api/* server-side to this URL.
       CUBEPLEX_API_URL: "http://backend:8000"
+      CUBEPLEX_AGENT_PREVIEW_TIMEOUT_SECONDS: "${CUBEPLEX_AGENT_PREVIEW_TIMEOUT_SECONDS:-1260}"
       PORT: "3000"
       HOSTNAME: "0.0.0.0"
     ports:
