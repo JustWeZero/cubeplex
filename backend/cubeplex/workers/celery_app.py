@@ -2,7 +2,7 @@
 
 from celery import Celery
 
-from cubeplex.config import config
+from cubeplex.config import config, worker_timeout_seconds
 
 broker = config.get("multi_agent.broker_url")
 if not isinstance(broker, str) or not broker.startswith(("redis://", "rediss://")):
@@ -10,6 +10,8 @@ if not isinstance(broker, str) or not broker.startswith(("redis://", "rediss://"
 if broker == config.get("redis.url"):
     raise RuntimeError("Use a separate Redis broker for worker commands")
 
+# Allow time to stop the model and settle the lease before prefork kills the process.
+hard_limit = worker_timeout_seconds("attempt") + 60
 app = Celery("cubeplex", broker=broker, include=["cubeplex.workers.agent"])
 app.conf.update(
     task_acks_late=True,
@@ -19,9 +21,9 @@ app.conf.update(
     task_serializer="json",
     accept_content=["json"],
     task_publish_retry=False,
-    task_time_limit=900,
+    task_time_limit=hard_limit,
     broker_transport_options={
-        "visibility_timeout": 1800,
+        "visibility_timeout": 2 * hard_limit,
         "global_keyprefix": f"{config.get('redis.key_prefix', 'cubeplex')}:broker:",
         "socket_timeout": 3,
         "socket_connect_timeout": 3,

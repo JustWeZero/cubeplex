@@ -9,6 +9,7 @@ Uses dynaconf for environment-based configuration with support for:
 
 import os
 from pathlib import Path
+from typing import Literal
 
 import dynaconf
 from dotenv import load_dotenv as _load_worktree_dotenv
@@ -65,3 +66,11 @@ def get_command_default_timeout_seconds() -> int:
 def multi_agent_enabled(workspace_id: str) -> bool:
     allowed = config.get("multi_agent.workspace_ids", [])
     return isinstance(allowed, list) and workspace_id in allowed
+
+
+def worker_timeout_seconds(key: Literal["attempt", "model_read"]) -> int:
+    setting = f"multi_agent.{key}_timeout_seconds"
+    value = config.get(setting)
+    if type(value) is not int or not 0 < value <= 2_147_483_647:
+        raise RuntimeError(f"{setting} must be a positive integer no greater than 2147483647")
+    return value

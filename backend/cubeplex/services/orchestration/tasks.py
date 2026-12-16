@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
 from cubeplex.auth.context import RequestContext
+from cubeplex.config import worker_timeout_seconds
 from cubeplex.models import (
     AgentTask,
     ConversationExecutionAdmission,
@@ -272,7 +273,7 @@ async def enqueue_attempt(
         instance_id=old.instance_id,
         queue="agent" if kind == "inbox" else old.queue,
         intent=intent,
-        deadline=now + timedelta(minutes=15),
+        deadline=now + timedelta(seconds=worker_timeout_seconds("attempt")),
     )
     from cubeplex.services.orchestration.dependencies import ready
 

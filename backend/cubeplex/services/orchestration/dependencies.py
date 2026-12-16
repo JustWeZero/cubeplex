@@ -8,6 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
+from cubeplex.config import worker_timeout_seconds
 from cubeplex.models import (
     AgentTask,
     ConversationExecutionAdmission,
@@ -169,7 +170,9 @@ async def complete(db: AsyncSession, attempt: ExecutionAttempt) -> None:
             if not child.cancelled and await ready(db, child, gates):
                 run.status = "queued" if start else "completed"
                 if start:
-                    run.deadline = datetime.now(UTC) + timedelta(minutes=15)
+                    run.deadline = datetime.now(UTC) + timedelta(
+                        seconds=worker_timeout_seconds("attempt")
+                    )
                 else:
                     await publish_result(db, child, run)
                     following.add(child.id)

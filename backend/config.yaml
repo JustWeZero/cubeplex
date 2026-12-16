@@ -5,6 +5,8 @@ default:
   multi_agent:
     workspace_ids: []
     max_queued_per_workspace: 32
+    attempt_timeout_seconds: 900
+    model_read_timeout_seconds: 600
 
   # Logging Configuration
   # When `debug: true` the root level is DEBUG, which captures every chatty
