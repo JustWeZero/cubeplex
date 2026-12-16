@@ -16,6 +16,7 @@ from cubeplex.models import (
     ExecutionDispatch,
 )
 from cubeplex.repositories.agent_role import RoleRepository
+from cubeplex.services.orchestration.evidence import permitted
 from cubeplex.services.orchestration.inbox import deliver, publish, visible
 from cubeplex.streams.conversation_events import append_event
 
@@ -174,6 +175,11 @@ async def complete(db: AsyncSession, attempt: ExecutionAttempt) -> None:
                         seconds=worker_timeout_seconds("attempt")
                     )
                 else:
+                    admission = await db.get(ConversationExecutionAdmission, run.admission_id)
+                    if not admission or not await permitted(db, run, admission):
+                        run.status = "cancelled"
+                        await changed(db, child, run)
+                        continue
                     await publish_result(db, child, run)
                     following.add(child.id)
                 if start or not child.result_ref:

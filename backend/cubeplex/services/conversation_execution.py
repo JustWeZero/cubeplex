@@ -350,6 +350,32 @@ class ConversationExecutionService:
             return None
         return await self._stop_locked_admission(admission, now=now)
 
+    async def stop_ineligible_readers(self, conversation_id: str, now: datetime) -> None:
+        """The caller has serialized the policy or goal change on this conversation."""
+        from cubeplex.services.orchestration.evidence import permitted
+
+        await self.session.flush()
+        readers = await self.session.execute(
+            select(ExecutionAttempt, ConversationExecutionAdmission)
+            .join(ConversationExecutionAdmission)
+            .where(
+                col(ExecutionAttempt.org_id) == self.org_id,
+                col(ExecutionAttempt.workspace_id) == self.workspace_id,
+                col(ExecutionAttempt.conversation_id) == conversation_id,
+                col(ExecutionAttempt.status).in_(
+                    ("running", "queued", "waiting", "preparing", "reconciling")
+                ),
+                col(ExecutionAttempt.intent)["read_messages"].is_not(None),
+                col(ConversationExecutionAdmission.run_stop_requested_at).is_(None),
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        for attempt, admission in readers:
+            if not await permitted(self.session, attempt, admission):
+                await self._stop_worker(admission, now)
+                await self._stop_locked_admission(admission, now=now)
+
     async def _stop_worker(self, admission: ConversationExecutionAdmission, now: datetime) -> None:
         from cubeplex.streams.conversation_events import append_event
 

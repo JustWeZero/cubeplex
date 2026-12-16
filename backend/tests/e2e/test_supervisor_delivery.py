@@ -227,9 +227,58 @@ async def test_read_only_delivered_results_with_live_permissions(
     revoked = {"enabled": False, "allowed_user_ids": [], "allowed_tools": []}
     assert (await admin.put(path + "/policy", json=revoked)).is_success
     assert (await member.get(api)).status_code == 404
-    assert await call(read, result_ref=reference, offset=2048) == denied
-    assert await call(tools["read_task_inbox"]) == []
-    assert (await call(tools["list_agents"]))["agents"] == []
+    with pytest.raises(PermissionError):
+        await call(read, result_ref=reference, offset=2048)
+    with pytest.raises(PermissionError):
+        await call(unrelated["read_task_inbox"])
+    # Restoring access must not revive a run that lost its authority.
+    assert (await admin.put(path + "/policy", json={**revoked, "enabled": True})).is_success
+    with pytest.raises(PermissionError):
+        await call(tools["delegate_task"], agent_id=role, content="late action")
+
+
+async def test_revising_read_evidence_fences_only_its_readers(
+    member_client: tuple[httpx.AsyncClient, str],
+    session_factory: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, ws = member_client
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    cid = (await client.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+
+    async def send(goal: str) -> dict[str, Any]:
+        body = {"content": goal, "client_message_id": goal, "instance_policy": "new"}
+        return dict((await client.post(f"{base}/conversations/{cid}/messages", json=body)).json())
+
+    source = await send("source")
+    reader = await send("reader")
+    independent = await send("independent")
+    endpoint = f"{base}/tasks/{source['task_id']}"
+    for target in (reader, independent):
+        subscription = {"source_task_id": source["task_id"]}
+        path = f"{base}/tasks/{target['task_id']}/subscribe"
+        assert (await client.post(path, json=subscription)).is_success
+    publication = {"client_message_id": "v1", "topic": "news", "content": "old evidence"}
+    assert (await client.post(endpoint + "/publish", json=publication)).is_success
+    first = await claim(session_factory, reader["attempt_id"])
+    other = await claim(session_factory, independent["attempt_id"])
+    tools = await tools_for(session_factory, client, first)
+    await tools_for(session_factory, client, other)
+    assert (await call(tools["read_task_inbox"]))[0]["content"] == "old evidence"
+    update = {"goal_revision": 1, "attempt_id": source["attempt_id"], "content": "new"}
+    assert (await client.post(endpoint + "/revise", json=update)).is_success
+    with pytest.raises(PermissionError):
+        await call(tools["delegate_task"], agent_id="supervisor", content="late action")
+    async with session_factory.begin() as db:
+        repo = ExecutionAttemptRepository(db)
+        assert not await repo.finish(first, "completed")
+        await repo.finish_stopped(first)
+        assert await repo.finish(other, "completed")
+    assert (await client.get(f"{base}/tasks/{reader['task_id']}")).json()["status"] == "cancelled"
+    assert (await client.get(f"{base}/tasks/{independent['task_id']}")).json()[
+        "status"
+    ] == "completed"
 
 
 async def test_only_opted_in_results_wake_the_supervisor_once(

@@ -16,6 +16,7 @@ from cubeplex.models import (
     FileOperation,
 )
 from cubeplex.services.orchestration.dependencies import changed
+from cubeplex.services.orchestration.evidence import remember
 from cubeplex.services.orchestration.tasks import TaskScope
 
 INLINE_BYTES = 4096
@@ -96,6 +97,11 @@ async def authorized_result(
     )
     if not isinstance(envelope, dict):
         raise HTTPException(404)
+    if reader:
+        message_id = await scope.db.scalar(query.with_only_columns(col(AgentMessage.id)))
+        if not message_id:
+            raise HTTPException(404)
+        await remember(scope.db, reader, [message_id])
     return envelope
 
 

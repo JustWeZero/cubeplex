@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Coroutine
 from contextlib import AsyncExitStack
+from datetime import UTC, datetime
 from functools import partial
 from typing import Annotated, Any, Literal
 
@@ -23,6 +24,7 @@ from cubeplex.models.agent_role import AgentDefinition, AgentPolicy, AgentRevisi
 from cubeplex.prompts.system import BASE_SYSTEM_PROMPT
 from cubeplex.repositories.agent_role import RoleRepository
 from cubeplex.services.agent_capabilities import role_prompt
+from cubeplex.services.conversation_execution import ConversationExecutionService
 from cubeplex.services.llm_oneshot import OneshotProviderError, run_oneshot_llm
 from cubeplex.streams.conversation_events import append_event
 from cubeplex.workers.model import WorkerModelError, build_worker_model, load_snapshot_and_release
@@ -193,7 +195,17 @@ async def edit_draft(body: Draft, ctx: Admin, role: Locked, roles: Roles) -> dic
 @router.put("/{agent_id}/policy", response_model=ManagedAgent, responses=READ_ERRORS)
 async def update_policy(body: Policy, ctx: Admin, role: Locked, roles: Roles) -> dict[str, Any]:
     policy = await roles.policy(role.id)
-    if policy.enabled != body.enabled or policy.allowed_user_ids != body.allowed_user_ids:
+    changed = policy.enabled != body.enabled or policy.allowed_user_ids != body.allowed_user_ids
+    lost_read = (
+        "read_task_inbox" in policy.allowed_tools and "read_task_inbox" not in body.allowed_tools
+    )
+    policy.enabled = body.enabled
+    policy.allowed_user_ids = body.allowed_user_ids
+    policy.allowed_tools = body.allowed_tools
+    if changed or lost_read:
+        execution = ConversationExecutionService(
+            roles.session, org_id=ctx.org_id, workspace_id=ctx.workspace_id
+        )
         conversations = await roles.session.scalars(
             select(ExecutionAttempt.conversation_id)
             .where(
@@ -206,9 +218,7 @@ async def update_policy(body: Policy, ctx: Admin, role: Locked, roles: Roles) ->
         )
         for cid in conversations:
             await append_event(roles.session, cid, event_type="visibility_changed", data={})
-    policy.enabled = body.enabled
-    policy.allowed_user_ids = body.allowed_user_ids
-    policy.allowed_tools = body.allowed_tools
+            await execution.stop_ineligible_readers(cid, datetime.now(UTC))
     return await save(ctx, roles, role)
 
 

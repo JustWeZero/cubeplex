@@ -17,6 +17,7 @@ from cubeplex.models import AgentTask, User
 from cubeplex.repositories.agent_role import RoleRepository
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
 from cubeplex.services.orchestration.delegation import Assignment, Delegate, handoff
+from cubeplex.services.orchestration.evidence import remember
 from cubeplex.services.orchestration.inbox import inbox, subscribe
 from cubeplex.services.orchestration.results import authorized_result
 from cubeplex.services.orchestration.tasks import TaskScope
@@ -170,15 +171,16 @@ def inbox_tool(lease: ExecutionLease) -> AgentTool[ReadInbox]:
                 messages = await pending(db, attempt, args.after)
             else:
                 messages = await inbox(db, task, args.after, limit=10)
-        page: list[dict[str, Any]] = []
-        remaining = 2000
-        for message in messages:
-            if len(message["content"]) > 600:
-                message = {**message, "content": message["content"][:600], "truncated": True}
-            remaining -= approx_tokens_of(message) + 1
-            if page and remaining < 0:
-                break
-            page.append(message)
+            page: list[dict[str, Any]] = []
+            remaining = 2000
+            for message in messages:
+                if len(message["content"]) > 600:
+                    message = {**message, "content": message["content"][:600], "truncated": True}
+                remaining -= approx_tokens_of(message) + 1
+                if page and remaining < 0:
+                    break
+                page.append(message)
+            await remember(db, task, [item["message_id"] for item in page])
         return AgentToolResult(content=[TextContent(text=json.dumps(page, ensure_ascii=False))])
 
     return AgentTool(

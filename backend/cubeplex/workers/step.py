@@ -31,6 +31,7 @@ from cubeplex.db.engine import async_session_maker
 from cubeplex.llm.cache_markers import CubeplexCacheMarkerPolicy
 from cubeplex.llm.resolver import resolve_task_preset
 from cubeplex.llm.snapshot import load_llm_snapshot
+from cubeplex.middleware.execution_authority import ExecutionAuthorityMiddleware
 from cubeplex.models import ConversationExecutionAdmission
 from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.prompts.system import BASE_SYSTEM_PROMPT
@@ -192,8 +193,21 @@ async def _prompt(
                 tools = [inbox_tool(lease), result_tool(lease)]
             else:
                 tools.extend(collaboration_tools(lease, snap))
+        using_evidence = False
+
+        async def require_authority() -> None:
+            nonlocal using_evidence
+            async with async_session_maker.begin() as db:
+                current = await ExecutionAttemptRepository(db).lock_owned(lease)
+                if not current:
+                    raise PermissionError("Worker authority revoked")
+                using_evidence = bool(current.intent.get("read_messages"))
+
         agent = create_cubeplex_agent(
-            middleware=[compaction],
+            middleware=[
+                ExecutionAuthorityMiddleware(require_authority=require_authority),
+                compaction,
+            ],
             channel=channel,
             tools=tools,
             deferred_tool_groups=groups or None,
@@ -228,18 +242,37 @@ async def _prompt(
         async with asyncio.TaskGroup() as tasks:
             client = await stack.enter_async_context(worker_fragments.cache())
             streaming = True
+            buffered: list[str] = []
+            last_flush = 0.0
 
             async def on_event(event: AgentEvent) -> None:
-                nonlocal streaming
+                nonlocal streaming, last_flush
                 if (
                     streaming
                     and isinstance(event, MessageUpdateEvent)
                     and event.stream_event.type == "text_delta"
                     and event.stream_event.delta
                 ):
-                    streaming = await worker_fragments.publish(
-                        client, attempt.id, event.stream_event.delta
-                    )
+                    if using_evidence:
+                        buffered.append(event.stream_event.delta)
+                    else:
+                        streaming = await worker_fragments.publish(
+                            client, attempt.id, event.stream_event.delta
+                        )
+
+                # Only evidence-dependent output needs a transaction. Send the first
+                # fragment immediately, then coalesce tokens until the next check.
+                if buffered and (
+                    isinstance(event, MessageEndEvent) or time.monotonic() - last_flush >= 0.1
+                ):
+                    async with async_session_maker.begin() as db:
+                        if not await ExecutionAttemptRepository(db).lock_owned(lease):
+                            raise PermissionError("Evidence access revoked")
+                        streaming = await worker_fragments.publish(
+                            client, attempt.id, "".join(buffered)
+                        )
+                    buffered.clear()
+                    last_flush = time.monotonic()
 
                 if (
                     isinstance(event, MessageUpdateEvent)

@@ -96,10 +96,12 @@ def answer(body: dict[str, Any]) -> dict[str, Any]:
 @pytest.mark.skipif(
     not os.getenv("SUPERVISOR_MODEL_PROBE_SECONDS"), reason="isolated Celery and OpenAI probe"
 )
+@pytest.mark.parametrize("revoke_during_summary", [False, True])
 async def test_supervisor_model_protocol(
     four_layer_admin_and_member: Clients,
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
+    revoke_during_summary: bool,
 ) -> None:
     from cubeplex.services.execution_dispatch import dispatch_one
 
@@ -110,12 +112,22 @@ async def test_supervisor_model_protocol(
     assert delay > 0
     calls: list[str] = []
     errors: list[Exception] = []
+    revoked = {"enabled": False, "allowed_user_ids": [], "allowed_tools": []}
+    source_read = asyncio.Event()
+    source_revoked = asyncio.Event()
 
     async def serve(request: web.Request) -> web.StreamResponse:
         body = await request.json()
         try:
             assert body["stream"] and "Authorization" not in request.headers
             delta = answer(body)
+            if (
+                revoke_during_summary
+                and body["messages"][-1].get("tool_call_id") == "call_read_task_result"
+            ):
+                assert "private-evidence" in str(body["messages"][-1])
+                source_read.set()
+                delta = {"content": "revoked-stock-17"}
         except Exception as exc:
             errors.append(exc)
             raise
@@ -124,6 +136,8 @@ async def test_supervisor_model_protocol(
         print("MODEL", label, flush=True)
         response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
         await response.prepare(request)
+        if source_read.is_set():
+            await asyncio.wait_for(source_revoked.wait(), timeout=10)
         await asyncio.sleep(delay)
         reason = "tool_calls" if "tool_calls" in delta else "stop"
         for piece, finish in [({"role": "assistant"}, None), (delta, None), ({}, reason)]:
@@ -151,7 +165,7 @@ async def test_supervisor_model_protocol(
         root = (await caller.post(path + "/messages", json=request)).json()
         assert (await caller.post(path + "/messages", json=request)).json() == root
 
-        async def execute(task: dict[str, Any]) -> dict[str, Any]:
+        async def execute(task: dict[str, Any], *, cancelled: bool = False) -> dict[str, Any]:
             async with session_factory.begin() as session:
                 attempt = await session.get(ExecutionAttempt, task["attempt_id"])
                 assert attempt
@@ -163,10 +177,17 @@ async def test_supervisor_model_protocol(
                 while True:
                     if errors:
                         raise errors[0]
+                    if source_read.is_set() and not source_revoked.is_set():
+                        assert (
+                            await admin.put(f"{base}/agents/{role['id']}/policy", json=revoked)
+                        ).is_success
+                        source_revoked.set()
                     assert worker.poll() is None
                     current = (await caller.get(f"{base}/tasks/{task['task_id']}")).json()
                     if current["status"] not in {"running", "queued"}:
-                        assert current["status"] == "completed", current
+                        assert current["status"] == ("cancelled" if cancelled else "completed"), (
+                            current
+                        )
                         return dict(current)
                     await asyncio.sleep(0.25)
 
@@ -177,8 +198,21 @@ async def test_supervisor_model_protocol(
         view = (await caller.get(path + "/bootstrap")).json()
         (follow,) = [t for t in view["tasks"] if t["follows"] == root["task_id"]]
         assert follow["instance_id"] == root["instance_id"] != child["instance_id"]
-        follow = await execute(follow)
+        follow = await execute(follow, cancelled=revoke_during_summary)
         view = (await caller.get(path + "/bootstrap")).json()
+        if revoke_during_summary:
+            from cubeplex.streams.worker_fragments import read
+
+            assert source_revoked.is_set()
+            assert follow["result"] is None and follow["result_ref"] is None
+            assert not await read(follow["attempt_id"], 0)
+            assert "revoked-stock-17" not in str(view)
+            assert "revoked-stock-17" not in (await caller.get(path + "/messages")).text
+            assert "Inventory requested" in str(view)
+            assert not view["active_runs"] and not view["pending_approvals"]
+            assert (await caller.get(f"{base}/results/{child['result_ref']}")).status_code == 404
+            assert len(calls) == 7 and not errors
+            return
         assert len(view["tasks"]) == 3
         assert len({task["result_ref"] for task in view["tasks"]}) == 3
 
@@ -201,7 +235,6 @@ async def test_supervisor_model_protocol(
             "answer",
         ]
         print("GET verified for supervisor, specialist and summary", flush=True)
-        revoked = {"enabled": False, "allowed_user_ids": [], "allowed_tools": []}
         assert (
             await admin.put(f"{base}/agents/{child['agent_id']}/policy", json=revoked)
         ).is_success

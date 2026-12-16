@@ -16,6 +16,7 @@ from cubeplex.services.conversation_execution import (
     ConversationExecutionService,
     ExecutionRevokedError,
 )
+from cubeplex.services.orchestration.evidence import permitted
 from cubeplex.services.worker_approval import clear_pending
 from cubeplex.streams.conversation_events import append_event
 
@@ -118,7 +119,11 @@ class ExecutionAttemptRepository:
                 continue
             delivery.status = "expired"
             attempt.lease_until = None
-            if admission.run_stop_requested_at or admission.revoked_at:
+            if (
+                admission.run_stop_requested_at
+                or admission.revoked_at
+                or not await permitted(self.db, attempt, admission)
+            ):
                 await clear_pending(self.db, attempt, admission.actor_user_id)
                 attempt.status = "cancelled"
             elif attempt.status in ("blocked", "preparing"):
@@ -327,6 +332,10 @@ class ExecutionAttemptRepository:
             or not attempt.lease_until
             or attempt.lease_until <= self.clock()
         ):
+            return None
+        if not await permitted(self.db, attempt, admission):
+            admission.run_stop_requested_at = self.clock()
+            await self.db.flush()
             return None
         return attempt
 

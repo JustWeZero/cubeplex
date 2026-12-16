@@ -14,6 +14,7 @@ from cubeplex.services.conversation_execution import (
     ConversationExecutionService,
     ExecutionConflictError,
 )
+from cubeplex.services.orchestration.evidence import permitted
 from cubeplex.streams.conversation_events import append_event
 
 
@@ -50,6 +51,8 @@ async def answer_worker(
         ExecutionAttempt, attempt_id, with_for_update=True, populate_existing=True
     )
     assert attempt
+    if not await permitted(db, attempt, admission):
+        raise LookupError
     if attempt.agent_id != "supervisor":
         from cubeplex.repositories.agent_role import RoleRepository
 

@@ -142,6 +142,7 @@ class TaskScope:
             from cubeplex.services.orchestration.dependencies import invalidate_waiters
 
             await invalidate_waiters(self.db, task)
+            await self.execution.stop_ineligible_readers(task.conversation_id, datetime.now(UTC))
 
     async def restart(
         self,
@@ -202,6 +203,7 @@ class TaskScope:
                     now=datetime.now(UTC),
                 )
             task.goal_revision += 1
+            await self.execution.stop_ineligible_readers(task.conversation_id, datetime.now(UTC))
             intent.update(content=content, revision_of=old.id, retries=0)
             for name in ("start_after", "submit_after"):
                 refreshed = {}
@@ -246,6 +248,7 @@ async def enqueue_attempt(
     from cubeplex.services.orchestration.dependencies import changed
 
     run_id = str(uuid4())
+    intent.pop("read_messages", None)
     admission = ConversationExecutionAdmission(
         org_id=task.org_id,
         workspace_id=task.workspace_id,
