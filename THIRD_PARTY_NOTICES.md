@@ -33,3 +33,15 @@ website (https://www.dicebear.com/styles/).
       Free for personal and commercial use
       Source: https://bottts.com/
       Code: MIT (Florian Körner)
+
+The backend serves API documentation assets from
+[fastapi-standalone-docs 0.3.0](https://github.com/ioxiocom/fastapi-standalone-docs)
+(MIT, © 2023 IOXIO®). Its distribution includes the following assets.
+
+  - [Swagger UI 5.33.1](https://github.com/swagger-api/swagger-ui/tree/v5.33.1)
+    — Apache-2.0. See `/docs/assets/swagger/LICENSE` on the backend.
+  - [ReDoc 2.5.4](https://github.com/Redocly/redoc/tree/v2.5.4) and the Redocly logo.
+    The packaged script loads the logo locally. Bundle notices are available at
+    `/docs/assets/redoc/redoc.standalone.js.LICENSE.txt`.
+  - [FastAPI](https://github.com/fastapi/fastapi) favicon — MIT, © 2018 Sebastián
+    Ramírez. See `/docs/assets/fastapi/LICENSE`.

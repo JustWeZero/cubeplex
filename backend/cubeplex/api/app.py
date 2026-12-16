@@ -687,7 +687,13 @@ def create_app(
         description="AI Agent System Backend",
         version="0.11.0",
         lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
     )
+
+    from cubeplex.api.docs import mount_api_docs
+
+    mount_api_docs(app)
 
     # Store DI factories for route handlers
     app.state.sandbox_factory = sandbox_factory

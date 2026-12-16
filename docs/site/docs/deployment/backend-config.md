@@ -124,6 +124,17 @@ frontend_base_url: "https://cubeplex.example.com"
 | `public_base_url` | `http://localhost:8000` | Used to mint absolute URLs (OAuth redirects, etc.). |
 | `frontend_base_url` | `http://localhost:3000` | Where the backend redirects browsers. |
 
+### API documentation on an isolated network
+
+Open `/docs` on the backend for Swagger UI, `/redoc` for the reference or
+`/openapi.json` for the schema. The backend serves the scripts, styles and images
+itself. No internet connection is needed. Swagger's **Try it out** sends real
+requests to this deployment. Start with `GET /health/live` to check connectivity.
+Use a signed-in browser session on the same host for protected operations.
+Swagger reads the current CSRF cookie for writes and sends it as `X-CSRF-Token`.
+If a reverse proxy strips a URL prefix, set the ASGI `root_path` to that prefix
+and forward these paths and their subpaths, including `/docs/oauth2-redirect`.
+
 ## Auth & sessions
 
 ```yaml

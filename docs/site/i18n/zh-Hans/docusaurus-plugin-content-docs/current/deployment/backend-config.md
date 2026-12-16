@@ -116,6 +116,16 @@ frontend_base_url: "https://cubeplex.example.com"
 | `public_base_url` | `http://localhost:8000` | 用于生成绝对 URL（OAuth 重定向等）。 |
 | `frontend_base_url` | `http://localhost:3000` | 后端重定向浏览器的目标。 |
 
+### 内网接口文档
+
+在后端打开 `/docs` 可使用 Swagger UI，打开 `/redoc` 可查阅接口说明，
+从 `/openapi.json` 可获取接口定义。脚本、样式和图片均由后端提供，无需访问公网。
+Swagger 的 **Try it out** 会向当前部署发起真实请求，建议先用 `GET /health/live` 检查连通性。
+调用受保护接口时，请使用已在同一主机登录的浏览器。写操作会读取当前 CSRF Cookie，
+并将其值放入 `X-CSRF-Token` 请求头。
+如果反向代理会去掉 URL 前缀，请将 ASGI 的 `root_path` 设为该前缀，并转发上述路径
+及其子路径，包括 `/docs/oauth2-redirect`。
+
 ## 认证与会话
 
 ```yaml
