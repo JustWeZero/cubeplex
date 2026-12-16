@@ -358,9 +358,9 @@ class ConversationExecutionService:
             .where(col(ExecutionAttempt.admission_id) == admission.id)
             .with_for_update()
         )
-        if not attempt or admission.run_finished_at:
+        if not attempt or (admission.run_finished_at and attempt.status != "preparing"):
             return
-        if attempt.status in ("queued", "waiting", "blocked"):
+        if attempt.status in ("queued", "waiting", "blocked", "preparing", "reconciling"):
             from cubeplex.services.worker_approval import clear_pending
 
             await clear_pending(self.session, attempt, admission.actor_user_id)

@@ -371,3 +371,53 @@ async def test_wake_completed_inbox_once(
         await client.post(producer + "/publish", json={**update, "client_message_id": "more"})
     ).status_code == 200
     assert [t["status"] for t in await wakes()] == ["failed"]
+
+
+async def test_reconcile_unknown_run(
+    member_client: tuple[httpx.AsyncClient, str],
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    client, ws = member_client
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    cid = (await client.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    url = f"{base}/conversations/{cid}/messages"
+    task = (await client.post(url, json={"content": "one", "client_message_id": "one"})).json()
+    async with session_factory.begin() as db:
+        a = await db.get(ExecutionAttempt, task["attempt_id"])
+        assert a
+        queue = a.queue = uuid4().hex
+        now = datetime.now(UTC)
+        repo = ExecutionAttemptRepository(db, clock=lambda: now)
+        cmd = await repo.reserve(queue)
+        assert cmd
+        lease = await repo.claim(cmd)
+        assert lease and await repo.start(lease)
+        now += timedelta(seconds=65)
+        assert await repo.reserve(queue) is None
+    endpoint = f"{base}/tasks/{task['task_id']}"
+    control = {"goal_revision": 1, "attempt_id": task["attempt_id"]}
+    assert (await client.get(endpoint)).json()["status"] == "reconciling"
+    assert (await client.post(endpoint + "/retry", json=control)).status_code == 409
+    assert (await client.post(endpoint + "/cancel", json=control)).json()["status"] == "cancelled"
+    next_task = (
+        await client.post(
+            url,
+            json={
+                "content": "two",
+                "client_message_id": "two",
+                "recipient_instance_id": task["instance_id"],
+            },
+        )
+    ).json()
+    async with session_factory.begin() as db:
+        b = await db.get(ExecutionAttempt, next_task["attempt_id"])
+        assert b
+        b.queue = queue
+        repo = ExecutionAttemptRepository(db)
+        cmd = await repo.reserve(queue)
+        assert cmd and cmd.attempt_id == b.id
+        assert not await repo.finish(lease, "completed")
