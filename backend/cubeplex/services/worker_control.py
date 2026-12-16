@@ -44,15 +44,22 @@ async def steer_worker(
         raise LookupError
     service = ConversationExecutionService(db, org_id=org_id, workspace_id=workspace_id)
     await service.lock_live_admission(admission.id)
-    if not await db.scalar(
-        select(col(ExecutionAttempt.id))
+    attempt = await db.scalar(
+        select(ExecutionAttempt)
         .where(
             col(ExecutionAttempt.admission_id) == admission.id,
             col(ExecutionAttempt.status) == "running",
         )
         .with_for_update()
-    ):
+    )
+    if not attempt:
         raise ExecutionConflictError
+    if attempt.agent_id != "supervisor":
+        from cubeplex.repositories.agent_role import RoleRepository
+
+        roles = RoleRepository(db, org_id=org_id, workspace_id=workspace_id)
+        if not (await roles.policy(attempt.agent_id)).permits(actor):
+            raise LookupError
     row, _ = await SteeringMessageRepository(db, org_id=org_id, workspace_id=workspace_id).enqueue(
         conversation_id=conversation_id,
         run_id=run_id,

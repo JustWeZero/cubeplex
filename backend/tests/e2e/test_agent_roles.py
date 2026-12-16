@@ -35,7 +35,9 @@ async def test_publish_restore_and_revoke(four_layer_admin_and_member: Clients) 
 
 @pytest.mark.asyncio
 async def test_instance_pins_revision_and_respects_policy(
-    four_layer_admin_and_member: Clients, monkeypatch: pytest.MonkeyPatch
+    four_layer_admin_and_member: Clients,
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     from cubeplex.config import config
 
@@ -73,9 +75,24 @@ async def test_instance_pins_revision_and_respects_policy(
             conv + "/messages", json={**body, "agent_id": "unknown", "client_message_id": "five"}
         )
     ).status_code == 404
+    from cubeplex.models.execution_attempt import ExecutionAttempt
+    from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
+
+    async with session_factory.begin() as db:
+        attempt = await db.get(ExecutionAttempt, first.json()["attempt_id"])
+        assert attempt
+        attempt.queue = attempt.id
+        repo = ExecutionAttemptRepository(db)
+        command = await repo.reserve(attempt.id)
+        assert command and await repo.claim(command)
+    steering = {"run_id": first.json()["run_id"], "steer_id": "before", "content": "hello"}
+    assert (await member.post(conv + "/steer", json=steering)).status_code == 202
     await admin.put(
         path + "/policy", json={"enabled": False, "allowed_tools": [], "allowed_user_ids": []}
     )
+    assert (
+        await member.post(conv + "/steer", json={**steering, "steer_id": "after"})
+    ).status_code == 404
     assert (await member.get(conv + "/bootstrap")).json()["roots"] == []
     assert (await member.post(conv + "/messages", json=body)).status_code == 404
     assert (await member.get(conv + "/instances")).json() == []
