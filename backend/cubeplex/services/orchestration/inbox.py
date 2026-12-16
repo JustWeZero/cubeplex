@@ -276,20 +276,27 @@ async def inbox(
         select(AgentMessage)
         .join(AgentDelivery)
         .where(
+            AgentDelivery.org_id == task.org_id,
+            AgentDelivery.workspace_id == task.workspace_id,
             AgentDelivery.recipient_task_id == task.id,
+            AgentMessage.org_id == task.org_id,
+            AgentMessage.workspace_id == task.workspace_id,
             AgentMessage.sequence > after,
         )
         .order_by(col(AgentMessage.sequence))
+        .execution_options(yield_per=limit)
     )
     if assigned:
         query = query.where(AgentDelivery.checkpoint_attempt_id == assigned)
-    rows = await db.scalars(query)
+    rows = await db.stream_scalars(query)
     result = []
-    for msg in rows:
-        if msg.expires_at and msg.expires_at <= datetime.now(UTC):
-            continue
-        source = await visible(db, task, msg.source_task_id, revision=msg.source_revision)
-        if source:
+    try:
+        async for msg in rows:
+            if msg.expires_at and msg.expires_at <= datetime.now(UTC):
+                continue
+            source = await visible(db, task, msg.source_task_id, revision=msg.source_revision)
+            if not source:
+                continue
             result.append(
                 {
                     "message_id": msg.id,
@@ -305,6 +312,8 @@ async def inbox(
                 result[-1]["result_ref"] = json.loads(msg.content)["result_ref"]
             if len(result) >= limit:
                 break
+    finally:
+        await rows.close()
     return result
 
 

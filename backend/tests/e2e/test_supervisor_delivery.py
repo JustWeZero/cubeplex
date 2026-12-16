@@ -211,6 +211,19 @@ async def test_read_only_delivered_results_with_live_permissions(
     assert (await call(unrelated["read_task_inbox"]))[0]["result_ref"] == reference
     assert await call(unrelated["read_task_result"], result_ref=reference) == denied
 
+    body = "任务证据" * 8000
+    for index in range(3):
+        ordinary = {"client_message_id": f"news-{index}", "topic": "facts", "content": body}
+        assert (await member.post(source + "/publish", json=ordinary)).is_success
+    after = int(messages[0]["sequence"])
+    preview = await call(unrelated["read_task_inbox"], after=after)
+    assert preview[0]["content"] == body[:600] and preview[0]["truncated"]
+    assert 0 < len(preview) < 3
+    more = await call(unrelated["read_task_inbox"], after=int(preview[-1]["sequence"]))
+    assert len(more) + len(preview) == 3
+    full = await member.get(f"{base}/tasks/{other}/messages", params={"after": after})
+    assert all(item["content"] == body for item in full.json())
+
     revoked = {"enabled": False, "allowed_user_ids": [], "allowed_tools": []}
     assert (await admin.put(path + "/policy", json=revoked)).is_success
     assert (await member.get(api)).status_code == 404

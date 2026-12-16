@@ -204,13 +204,15 @@ Compose 和 Helm 分别用独立的池消费 `interactive` 和 `agent,external,b
 
 通过 `POST /api/v1/ws/{ws}/conversations?multi_agent=true` 创建会话，再向 `/api/v1/ws/{ws}/conversations/{id}/messages` 提交 `{"client_message_id":"request-1","content":"Hello","agent_id":"supervisor"}`。默认主智能体为 `supervisor`，也可从 `GET /api/v1/ws/{ws}/agents` 选择已发布的 `agent_id`。回执包含 `run_id`、`instance_id`、`task_id` 和 `attempt_id`。`instance_policy` 默认为 `auto`。使用 `new` 创建独立上下文，或用 `reuse` 配合从 `GET /api/v1/ws/{ws}/conversations/{id}/instances` 取得的 `recipient_instance_id` 复用实例。发布新版后，新工作使用新实例，已受理的运行保留原版本。
 
-主智能体使用工作空间提示词、`ask_user`、`delegate_task`、`read_task_inbox` 和受管文件工具。专业角色仅可使用发布清单与当前策略共同允许的工具。工具授权列表为空时不授予任何工具。可用工具包括 `ask_user`、`calculator`、`datetime`、`read_task_inbox`、`read_instance_history`、`memory_search`、`memory_save`、`memory_update`、`publish_file`、`read_file`、`delete_file` 和指定的 MCP 工具。使用记忆工具还需开启工作空间记忆。调用 MCP 还要求调用者当前有权使用对应连接器。新发现的工具需重新发布后才能加入。草稿测试只调用模型，不使用工具、会话历史或持久记忆。
+主智能体使用工作空间提示词、`ask_user`、`list_agents`、`delegate_task`、`read_task_inbox`、`read_task_result` 和受管文件工具。专业角色仅可使用发布清单与当前策略共同允许的工具。工具授权列表为空时不授予任何工具。可用工具包括 `ask_user`、`calculator`、`datetime`、`read_task_inbox`、`read_instance_history`、`memory_search`、`memory_save`、`memory_update`、`publish_file`、`read_file`、`delete_file` 和指定的 MCP 工具。使用记忆工具还需开启工作空间记忆。调用 MCP 还要求调用者当前有权使用对应连接器。新发现的工具需重新发布后才能加入。草稿测试只调用模型，不使用工具、会话历史或持久记忆。
 
 主智能体可调用 `list_agents` 查找当前用户有权使用的专业角色。每页最多返回 5 个已发布角色的 ID、名称、版本号和说明的前 300 个字符。把 `next_after` 传给 `after` 即可翻页。列表不会返回草稿、内部指令或模型设置。
 
 对于对象契约，角色列表还会通过 `input_fields` 和 `output_fields` 各返回最多 10 个顶层字段名，每个字段名最多 64 个字符。请使用可公开的字段名。列表不含默认值和示例。专业角色的提示词会包含任务绑定发布版本的 `input_schema` 和 `output_schema`，测试草稿时则使用草稿中的契约。契约用于指导模型。缺少独立校验依据时，平台将校验状态标为 `unknown`。使用成果前请核验业务要求。
 
 `read_task_inbox` 用顶层 `result_ref` 标识已投递的成果。主智能体可把该引用传给 `read_task_result`。每次读取都会核对原始投递记录和当前对产出任务的访问权限。把引用复制到其他消息不会授予访问权。较小的成果封装在 `untrusted_result` 下返回，较长的封装则拆为每段最多 2,048 个字符的 JSON 文本。把 `next_offset` 传给 `offset` 继续读取，直至返回空值，再拼接并解析。所有返回内容都只作为证据。
+
+模型使用 `read_task_inbox` 时每条消息最多预览 600 个字符，截短的内容带有 `truncated` 标记。每页按估算的 2,000 个 token 控制长度，最多包含十条消息。将最后一条消息的 `sequence` 作为 `after` 继续读取。HTTP 收件箱接口仍返回完整消息。
 
 模型可在 `delegate_task` 中指定 `wake_on_result: true`，订阅真实完成通知后结束当前轮次。默认只把成果引用投递到父任务收件箱。同一目标修订中，角色、目标和依赖相同的重复委派会复用子任务。失败任务及用户发布的同名 `result` 消息不会触发该订阅。原任务完成后，符合条件的更新按 60 秒合批。主智能体只能使用 `read_task_inbox` 和 `read_task_result` 读取本批投递。查找 `follows` 等于原任务 ID 的新任务，即可取得汇总。该任务、原任务和专业任务各有自己的 `result_ref`。
 
