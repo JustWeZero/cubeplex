@@ -181,6 +181,10 @@ tool output for a specific result.
 
 This access is read-only: the agent cannot delete artifacts through it.
 
+## Reconnecting to a conversation
+
+With multi-agent execution enabled, the conversation shows the number of active runs and pending approvals above the input. Use `?task_id=…` or `?instance_id=…` on a conversation link to narrow the counts. Removing the filter reloads all runs and approvals you can see. Reopening the page loads the current state. After a connection drops, the page resumes from the last update it applied. If that position has expired or your access changes, it reloads the state you can still see. Live text may skip fragments during a disconnect. The saved reply appears when it is available.
+
 ## Tips
 
 - **Use pinning for active projects.** Pin conversations you return to frequently so they stay visible regardless of how many new chats you start.

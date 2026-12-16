@@ -53,6 +53,8 @@ export interface ArtifactStore {
   getSelectedVersion: (artifactId: string) => number | null
 }
 
+const accessEpoch = new Map<string, number>()
+
 export const useArtifactStore = create<ArtifactStore>((set, get) => ({
   artifacts: {},
   loading: {},
@@ -81,10 +83,11 @@ export const useArtifactStore = create<ArtifactStore>((set, get) => ({
 
   async loadArtifacts(client, conversationId) {
     if (get().loading[conversationId]) return
+    const epoch = accessEpoch.get(conversationId)
     set((s) => ({ loading: { ...s.loading, [conversationId]: true } }))
     try {
       const artifacts = await listArtifacts(client, conversationId)
-      if (artifacts.length === 0) return
+      if (artifacts.length === 0 || epoch !== accessEpoch.get(conversationId)) return
       const map: Record<string, Artifact> = {}
       for (const a of artifacts) {
         map[a.id] = a
@@ -98,7 +101,9 @@ export const useArtifactStore = create<ArtifactStore>((set, get) => ({
     } catch {
       // Artifacts are non-critical; silently ignore load failures
     } finally {
-      set((s) => ({ loading: { ...s.loading, [conversationId]: false } }))
+      if (epoch === accessEpoch.get(conversationId)) {
+        set((s) => ({ loading: { ...s.loading, [conversationId]: false } }))
+      }
     }
   },
 
@@ -112,7 +117,19 @@ export const useArtifactStore = create<ArtifactStore>((set, get) => ({
   clearConversation: (conversationId) =>
     set((state) => {
       const { [conversationId]: _, ...rest } = state.artifacts
-      return { artifacts: rest }
+      accessEpoch.set(conversationId, (accessEpoch.get(conversationId) ?? 0) + 1)
+      const versions = { ...state.versions }
+      const selectedVersion = { ...state.selectedVersion }
+      for (const id of Object.keys(state.artifacts[conversationId] ?? {})) {
+        delete versions[id]
+        delete selectedVersion[id]
+      }
+      return {
+        artifacts: rest,
+        versions,
+        selectedVersion,
+        loading: { ...state.loading, [conversationId]: false },
+      }
     }),
 
   removeArtifact: (conversationId, artifactId) =>
@@ -131,7 +148,9 @@ export const useArtifactStore = create<ArtifactStore>((set, get) => ({
   async loadVersions(client, conversationId, artifactId) {
     if (get().versions[artifactId]) return
     try {
+      const epoch = accessEpoch.get(conversationId)
       const versions = await listArtifactVersions(client, conversationId, artifactId)
+      if (epoch !== accessEpoch.get(conversationId)) return
       set((state) => ({
         versions: { ...state.versions, [artifactId]: versions },
       }))
