@@ -1,7 +1,12 @@
 """Workspace-managed professional roles and isolated previews."""
 
+import asyncio
+from collections.abc import Coroutine
+from contextlib import AsyncExitStack
+from functools import partial
 from typing import Annotated, Any
 
+from cubeloop.errors import ProviderError
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,15 +15,15 @@ from sqlmodel import col, select
 from cubeplex.auth.context import RequestContext
 from cubeplex.auth.dependencies import require_admin, require_member
 from cubeplex.db import get_session
-from cubeplex.llm.builder import build_chain_model
 from cubeplex.llm.resolver import resolve_model_preset
 from cubeplex.llm.snapshot import load_llm_snapshot
 from cubeplex.models import ExecutionAttempt, Role
 from cubeplex.models.agent_role import AgentDefinition, AgentPolicy, AgentRevision
 from cubeplex.prompts.system import BASE_SYSTEM_PROMPT
 from cubeplex.repositories.agent_role import RoleRepository
-from cubeplex.services.llm_oneshot import run_oneshot_llm
+from cubeplex.services.llm_oneshot import OneshotProviderError, run_oneshot_llm
 from cubeplex.streams.conversation_events import append_event
+from cubeplex.workers.model import WorkerModelError, build_worker_model, load_snapshot_and_release
 
 router = APIRouter(prefix="/ws/{workspace_id}/agents", tags=["workspace-agents"])
 Admin = Annotated[RequestContext, Depends(require_admin)]
@@ -206,6 +211,24 @@ async def restore(revision_id: str, ctx: Admin, role: Locked, roles: Roles) -> d
     raise HTTPException(404, "Revision unavailable")
 
 
+async def _while_connected(request: Request, inference: Coroutine[Any, Any, str]) -> str:
+    async def disconnected() -> None:
+        while (await request.receive())["type"] != "http.disconnect":
+            continue
+
+    model = asyncio.create_task(inference)
+    watcher = asyncio.create_task(disconnected())
+    try:
+        await asyncio.wait((model, watcher), return_when=asyncio.FIRST_COMPLETED)
+        if model.done():
+            return model.result()
+        raise HTTPException(499, "Preview client disconnected")
+    finally:
+        watcher.cancel()
+        model.cancel()
+        await asyncio.gather(watcher, model, return_exceptions=True)
+
+
 @router.post("/{agent_id}/test")
 async def preview(
     agent_id: str, body: Preview, ctx: Admin, roles: Roles, request: Request
@@ -213,17 +236,24 @@ async def preview(
     role = await roles.get(agent_id)
     if not role:
         raise HTTPException(404, "Agent unavailable")
-    answer = await run_oneshot_llm(
-        roles.session,
-        ctx.org_id,
-        request.app.state.encryption_backend,
-        load_llm_snapshot=load_llm_snapshot,
-        resolve_preset=resolve_model_preset,
-        build_chain_model=build_chain_model,
-        preset=role.draft["model_id"],
-        system_prompt=BASE_SYSTEM_PROMPT + "\n\n" + role.draft["system_prompt"],
-        user_prompt=body.message,
-        max_output_tokens=4096,
-        operation="agent_preview",
-    )
+    try:
+        async with AsyncExitStack() as stack:
+            inference = run_oneshot_llm(
+                roles.session,
+                ctx.org_id,
+                request.app.state.encryption_backend,
+                load_llm_snapshot=load_snapshot_and_release,
+                resolve_preset=resolve_model_preset,
+                build_chain_model=partial(build_worker_model, stack=stack),
+                preset=role.draft["model_id"],
+                system_prompt=BASE_SYSTEM_PROMPT + "\n\n" + role.draft["system_prompt"],
+                user_prompt=body.message,
+                max_output_tokens=4096,
+                operation="agent_preview",
+            )
+            answer = await _while_connected(request, inference)
+    except WorkerModelError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except (OneshotProviderError, ProviderError) as exc:
+        raise HTTPException(502, "The preview model did not return a complete answer") from exc
     return {"answer": answer}

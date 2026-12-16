@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cubeplex.agents.checkpointer import shared_checkpointer
 from cubeplex.config import config as _config
 from cubeplex.credentials.encryption import EncryptionBackend
+from cubeplex.llm.snapshot import LLMSnapshot, ModelPreset
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +102,9 @@ async def _compact_with_model(
     session: AsyncSession,
     org_id: str,
     encryption_backend: EncryptionBackend,
+    load_snapshot: Callable[[AsyncSession, str, EncryptionBackend], Awaitable[LLMSnapshot]]
+    | None = None,
+    build_model: Callable[[LLMSnapshot, ModelPreset], Any] | None = None,
 ) -> CompactionResult:
     """Same compaction-task model and pruner automatic compaction uses."""
     from cubeplex.llm.builder import build_chain_model
@@ -108,9 +112,9 @@ async def _compact_with_model(
     from cubeplex.llm.snapshot import load_llm_snapshot
     from cubeplex.middleware.compaction import preserve_tool_result_for_compaction
 
-    snap = await load_llm_snapshot(session, org_id, encryption_backend)
+    snap = await (load_snapshot or load_llm_snapshot)(session, org_id, encryption_backend)
     preset = resolve_task_preset(snap, "compaction")
-    model = build_chain_model(snap, preset)
+    model = (build_model or build_chain_model)(snap, preset)
     return await compact_history(
         messages,
         model=model,
