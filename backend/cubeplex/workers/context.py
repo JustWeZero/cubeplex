@@ -25,7 +25,6 @@ from cubeplex.services.conversation_compact import (
 )
 from cubeplex.utils.tokens import approx_tokens_of
 
-
 if TYPE_CHECKING:
     from cubeplex.workers.step import LeasedCheckpointer
 

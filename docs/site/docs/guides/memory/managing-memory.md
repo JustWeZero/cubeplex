@@ -63,7 +63,7 @@ New members automatically benefit from workspace and organization memory. They d
 
 ## Who can manage which memories
 
-Access depends on the memory scope. Within a scope, anyone who can see an item can also archive or update it — there is no separate "creator only" or "admin only" restriction on memory:
+Access depends on the memory scope and your current role.
 
 | Memory scope | Who can view | Who can archive/update |
 |---|---|---|
