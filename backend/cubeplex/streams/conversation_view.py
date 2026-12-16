@@ -123,7 +123,13 @@ class ConversationView:
             )
             # The worker may not have checkpointed the accepted turn yet. Check the
             # full thread so pagination never brings an older turn back into the tail.
-            uncommitted = [row for row in attempts if row.status in {"queued", "running"}]
+            # Delegated assignments belong in the task list, never as user-authored turns.
+            children = {t["task_id"] for t in tasks if t["parent_task_id"]}
+            uncommitted = [
+                row
+                for row in attempts
+                if row.status in {"queued", "running"} and row.task_id not in children
+            ]
             if uncommitted:
                 recorded = set(
                     await session.scalars(

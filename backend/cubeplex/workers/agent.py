@@ -46,8 +46,15 @@ worker_shutdown.connect(shutdown)
 
 
 def run_step(dispatch_id: str, attempt_id: str, expected_generation: int) -> None:
-    from cubeplex.plugins import ensure_registry_bound
     from cubeplex.workers.step import execute_step
+
+    runner().run(
+        consume(DispatchCommand(dispatch_id, attempt_id, expected_generation), execute_step)
+    )
+
+
+def runner() -> asyncio.Runner:
+    from cubeplex.plugins import ensure_registry_bound
 
     ensure_registry_bound()
 
@@ -56,9 +63,14 @@ def run_step(dispatch_id: str, attempt_id: str, expected_generation: int) -> Non
         _runner = asyncio.Runner(
             loop_factory=asyncio.SelectorEventLoop if sys.platform == "win32" else None
         )
-    _runner.run(
-        consume(DispatchCommand(dispatch_id, attempt_id, expected_generation), execute_step)
-    )
+    return _runner
 
 
+def summarize(attempt_id: str) -> None:
+    from cubeplex.workers.context import stage_summary
+
+    runner().run(stage_summary(attempt_id))
+
+
+app.task(name="cubeplex.summarize")(summarize)
 app.task(name="cubeplex.run_step")(run_step)

@@ -1,16 +1,23 @@
 """Apply the same live capability check to eager and deferred tools."""
 
-from collections.abc import Awaitable, Callable
-from contextlib import AsyncExitStack
+import json
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 from typing import Any
 
 import httpx
 from cubeloop.agent.types import AgentTool, AgentToolResult
 from cubeloop.deferred import DeferredToolGroup
+from cubeloop.providers.base import TextContent
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from cubeplex.agents.actions.capabilities.conversation_history import (
+    InstancePage,
+    authorized_instance,
+    instance_page,
+)
 from cubeplex.config import config
 from cubeplex.credentials.encryption import EncryptionBackend
 from cubeplex.db.engine import async_session_maker
@@ -25,7 +32,11 @@ from cubeplex.models import ConversationExecutionAdmission
 from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.repositories.agent_role import RoleRepository
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
+from cubeplex.repositories.memory import MemoryRepository
 from cubeplex.services.agent_capabilities import skill_catalog, tool_identities
+from cubeplex.services.agent_config import is_memory_enabled
+from cubeplex.services.memory import MemoryService
+from cubeplex.tools.builtin.memory import create_memory_tools
 from cubeplex.tools.registry import list_builtin_tools
 from cubeplex.utils.tokens import approx_tokens_of
 
@@ -106,7 +117,40 @@ async def role_inputs(
                 if tool_identities(current).get(name) != identities[name]:
                     raise PermissionError("Connector or tool changed")
 
-    tools = [guarded(t, check) for t in [ask, *list_builtin_tools()] if t.name in allowed]
+    @asynccontextmanager
+    async def memory() -> AsyncIterator[MemoryService]:
+        async with async_session_maker.begin() as db:
+            if not await ExecutionAttemptRepository(db).lock_owned(lease):
+                raise PermissionError("Worker lease lost")
+            await authorized_instance(db, attempt, user_id)
+            if not await is_memory_enabled(db, org, ws):
+                raise PermissionError("Workspace memory disabled")
+            memory_repo = MemoryRepository(
+                db,
+                user_id=user_id,
+                org_id=org,
+                workspace_id=ws,
+                agent_id=attempt.agent_id,
+                auto_commit=False,
+            )
+            yield MemoryService(memory_repo, user_id=user_id, org_id=org, workspace_id=ws)
+
+    async def read_page(tool_call_id: str, args: InstancePage, **kwargs: Any) -> AgentToolResult:
+        async with async_session_maker() as db:
+            result = await instance_page(db, attempt, user_id, args)
+        return AgentToolResult(content=[TextContent(text=json.dumps(result, ensure_ascii=False))])
+
+    history = AgentTool(
+        name="read_instance_history",
+        description="Read older original messages in this instance using next_before_seq.",
+        parameters=InstancePage,
+        execute=read_page,
+    )
+    memories = create_memory_tools(
+        service_factory=memory, conversation_id=attempt.conversation_id, run_id=attempt.run_id
+    )
+    local = [ask, *list_builtin_tools(), history, *memories]
+    tools = [guarded(t, check) for t in local if t.name in allowed and t.name not in identities]
     current = tool_identities(specs)
     permitted = {n for n in allowed if n in identities and current.get(n) == identities[n]}
     if not permitted:

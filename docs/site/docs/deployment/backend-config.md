@@ -214,13 +214,25 @@ Multi-agent admission is off by default. Migrate the database and deploy the API
 
 Compose and Helm dedicate one pool to `interactive` and another to `agent,external,background,maintenance`. Reserve model concurrency separately. Check API readiness at `/health/ready`, dispatcher progress and broker connectivity in `dispatcher`, and Celery responses in `interactive` and `worker` with `docker compose --profile workers ps` or `kubectl get pods`. A healthy worker still needs a database lease to execute.
 
-Create a conversation with `POST /api/v1/ws/{ws}/conversations?multi_agent=true`, then post `{"client_message_id":"request-1","content":"Hello","agent_id":"supervisor"}` to `/api/v1/ws/{ws}/conversations/{id}/messages`. Use `supervisor` for the default role or choose a published `agent_id` from `GET /api/v1/ws/{ws}/agents`. The receipt includes `run_id` and `instance_id`. The default `instance_policy` is `auto`. Use `new` for a separate context or `reuse` with `recipient_instance_id` from `GET /api/v1/ws/{ws}/conversations/{id}/instances`. A new publication requires a fresh instance for new work. Existing runs retain their assigned version.
+Create a conversation with `POST /api/v1/ws/{ws}/conversations?multi_agent=true`, then post `{"client_message_id":"request-1","content":"Hello","agent_id":"supervisor"}` to `/api/v1/ws/{ws}/conversations/{id}/messages`. Use `supervisor` for the default role or choose a published `agent_id` from `GET /api/v1/ws/{ws}/agents`. The receipt includes `run_id`, `instance_id`, `task_id` and `attempt_id`. The default `instance_policy` is `auto`. Use `new` for a separate context or `reuse` with `recipient_instance_id` from `GET /api/v1/ws/{ws}/conversations/{id}/instances`. A new publication requires a fresh instance for new work. Existing runs retain their assigned version.
 
-The supervisor uses the workspace prompt and `ask_user`. A specialist can use `ask_user`, `calculator`, `datetime` and named MCP tools only when both the published tool list and the current policy allow them. An empty tool policy grants no tools. MCP also requires the caller’s current connector access. Publish again to add newly discovered tools. Draft tests call the model without tools, conversation history or persistent memory.
+The supervisor uses the workspace prompt, `ask_user`, `delegate_task` and `read_task_inbox`. A specialist can use `ask_user`, `calculator`, `datetime` and named MCP tools only when both the published tool list and the current policy allow them. An empty tool policy grants no tools. MCP also requires the caller’s current connector access. Publish again to add newly discovered tools. Draft tests call the model without tools, conversation history or persistent memory.
 
 Retry with the same ID, content and routing fields. Changing the target on a retry returns 409. Existing single-agent conversations keep their original behavior.
 
-During outages the API never runs queued work. The default `multi_agent.max_queued_per_workspace` is 32 interactive requests. A full queue rejects new requests with 429. Reads and cancellation remain available. The dispatcher checks the 15-minute deadline when it resumes. To roll back, clear the workspace list and restart the API. Drain or cancel remaining work before stopping the dispatcher and workers. Retain the history and pending deliveries.
+During outages the API never runs queued work. The default `multi_agent.max_queued_per_workspace` is 32 queued or blocked interactive and agent requests. A full queue rejects new requests with 429. Reads and cancellation remain available. The dispatcher checks the 15-minute deadline when it resumes. To roll back, clear the workspace list and restart the API. Drain or cancel remaining work before stopping the dispatcher and workers. Retain the history and pending deliveries.
+
+### Task controls and messages
+
+Use the same workspace allowlist on the API and workers. Read `GET /api/v1/ws/{ws}/tasks/{task_id}` for the current attempt, goal revision, status and available result. Append the paths below to that URL. Send JSON bodies for POST requests.
+
+| Method and path | Fields and behavior |
+| --- | --- |
+| POST `/delegate` | Supply `client_message_id`, `content` and `agent_id`. The child gets a separate instance. Up to three levels of children are allowed. Optional arrays of existing task IDs in the same tree, `start_after` and `submit_after`, gate execution and result submission respectively. |
+| POST `/cancel` or `/retry` | Supply `attempt_id` and `goal_revision`. Cancellation covers descendants. Stopping generation alone leaves delegated work running. A failed task can be retried up to three times using its pinned role version. |
+| POST `/subscribe` | Set `source_task_id` and optionally `topic` and `after`. The default cursor is zero. Use the topic `result` for completed work. |
+| POST `/publish`, `/request` or `/reply` | Supply `client_message_id`, `content` and optionally a timestamp with time zone in `expires_at`. Also supply `topic` for publication, `recipient_task_id` for a direct request or `request_id` for its one reply. Direct messages need no subscription. |
+| GET `/messages?after=0` | Read up to 100 authorized inbox entries. Pass the last `sequence` as `after` to continue. Multiple matching subscriptions produce one entry. Inbox messages alone do not restart failed tasks. |
 
 ## Sandbox
 
