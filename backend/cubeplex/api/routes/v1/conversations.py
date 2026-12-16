@@ -35,6 +35,7 @@ from cubeplex.auth.context import RequestContext
 from cubeplex.auth.dependencies import require_member
 from cubeplex.cache import RedisHandle, redis_dep
 from cubeplex.config import config as _config
+from cubeplex.config import multi_agent_enabled
 from cubeplex.db import get_session
 from cubeplex.db.engine import _build_database_url, async_session_maker
 from cubeplex.models import Conversation
@@ -63,6 +64,7 @@ from cubeplex.services.conversation_execution import (
     DirectExecutionResult,
     ExecutionConflictError,
     ExecutionRevokedError,
+    MessageRoute,
     UserMessageIntent,
 )
 from cubeplex.services.conversation_execution_status import (
@@ -395,6 +397,7 @@ async def create_conversation(
     ctx: Annotated[RequestContext, Depends(require_member)],
     title: str = "",
     draft: bool = False,
+    multi_agent: bool = False,
 ) -> dict[str, object]:
     """Create a new conversation.
 
@@ -409,7 +412,9 @@ async def create_conversation(
         workspace_id=ctx.workspace_id,
         user_id=ctx.user.id,
     )
-    conversation = await repo.create(title=title, draft=draft)
+    if multi_agent and not multi_agent_enabled(ctx.workspace_id):
+        raise HTTPException(status_code=403, detail="Multi-agent conversations disabled")
+    conversation = await repo.create(title=title, draft=draft, multi_agent=multi_agent)
     return _serialize_conversation(conversation)
 
 
@@ -1069,7 +1074,7 @@ class AskUserAnswer(BaseModel):
     answers: dict[str, Any]
 
 
-class SendMessageRequest(BaseModel):
+class SendMessageRequest(MessageRoute):
     """Request body for sending a message."""
 
     model_config = ConfigDict(extra="forbid")
@@ -1087,6 +1092,14 @@ class SendMessageResponse(BaseModel):
     """Response body for starting a new run."""
 
     run_id: str
+
+
+class WorkerMessageResponse(SendMessageResponse):
+    status: str
+    instance_id: str
+    session_id: str
+    attempt_id: str
+    agent_id: str
 
 
 def _build_direct_result_response(result: DirectExecutionResult) -> StreamingResponse:
@@ -1430,6 +1443,16 @@ async def send_message(
             details="Provide content text and/or one or more file attachments",
         )
 
+    route = None
+    if conversation.multi_agent or request_obj.model_fields_set.intersection(
+        MessageRoute.model_fields
+    ):
+        route = MessageRoute.model_validate(
+            request_obj.model_dump(include=set(MessageRoute.model_fields))
+        )
+        if not conversation.multi_agent or request_obj.execution_target_type == "desktop_device":
+            raise HTTPException(status_code=409, detail="Incompatible execution target")
+
     # Auto-join runs BEFORE the install-fallback short-circuit so a topic-only
     # caller can't mutate conversation history via `install ...` without
     # becoming P(conv). The install-fallback path commits messages directly to
@@ -1459,7 +1482,7 @@ async def send_message(
     # A retry replays the stored result and reconciles its stable checkpoint pair instead
     # of repeating the installation.
     _install_cmd = request_obj.content and not request_obj.attachments
-    if _install_cmd and _INSTALL_RE.match(request_obj.content.strip()):
+    if route is None and _install_cmd and _INSTALL_RE.match(request_obj.content.strip()):
         intent = UserMessageIntent(
             content=request_obj.content,
             model_key=request_obj.model_key,
@@ -1685,9 +1708,20 @@ async def send_message(
                 source_id=request_obj.client_message_id,
                 intent=intent,
                 snapshot=_snap,
+                route=route,
                 now=datetime.now(UTC),
             )
             await admission_session.commit()
+            if admitted.attempt is not None:
+                attempt = admitted.attempt
+                return WorkerMessageResponse(
+                    run_id=attempt.run_id,
+                    status=attempt.status,
+                    instance_id=attempt.instance_id,
+                    session_id=attempt.session_id,
+                    attempt_id=attempt.id,
+                    agent_id=attempt.agent_id,
+                )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="Conversation not found") from exc
     except ExecutionConflictError as exc:

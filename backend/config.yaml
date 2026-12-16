@@ -2,6 +2,8 @@
 default:
   env: default
   debug: false
+  multi_agent:
+    workspace_ids: []
 
   # Logging Configuration
   # When `debug: true` the root level is DEBUG, which captures every chatty
