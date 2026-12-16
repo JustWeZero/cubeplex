@@ -33,7 +33,10 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
   const setActiveTopic = useConversationStore((s) => s.setActiveTopic)
   const conversations = useConversationStore((s) => s.conversations)
   const loadArtifacts = useArtifactStore((s) => s.loadArtifacts)
-  const focusArtifactId = useSearchParams().get('artifact')
+  const search = useSearchParams()
+  const focusArtifactId = search.get('artifact')
+  const taskId = search.get('task_id') ?? undefined
+  const instanceId = search.get('instance_id') ?? undefined
   const [status, setStatus] = useState<'loading' | 'ok' | 'notfound' | 'forbidden'>('loading')
   // The conversation whose stored model selection has been synced into the
   // composer. Derived `modelSyncPending` blocks new-turn sends until the open
@@ -42,6 +45,7 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
   // only in the async callback) rather than a boolean toggled in the effect
   // body, which would be a synchronous setState-in-effect.
   const [syncedConvId, setSyncedConvId] = useState<string | null>(null)
+  const execution = useMessageStore((s) => s.executions[conversationId])
   const modelSyncPending = syncedConvId !== conversationId
 
   const client = useMemo(() => {
@@ -75,7 +79,19 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
     // metadata fetch, the artifacts list, and the messages bootstrap.
     // Previously the bootstrap (the largest payload by far) didn't start
     // until <MessageList> mounted in its own useEffect.
-    void useMessageStore.getState().loadMessages(client, conversationId)
+    const stream = new AbortController()
+    void useMessageStore
+      .getState()
+      .watchConversation(client, conversationId, stream.signal, {
+        task_id: taskId,
+        instance_id: instanceId,
+      })
+      .then((result) => {
+        if (!cancelled && result === 'forbidden') {
+          setStatus('forbidden')
+          cancelled = true
+        }
+      })
     loadArtifacts(client, conversationId)
     ;(async () => {
       const res = await client.get(`/api/v1/conversations/${conversationId}`)
@@ -111,6 +127,7 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
     })()
     return () => {
       cancelled = true
+      stream.abort()
       // Leaving this conversation (new chat, another chat, or another
       // workspace page) must not leave the previous chat's rail open.
       usePanelStore.getState().close()
@@ -132,6 +149,8 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
     setViewingConversation,
     setActiveTopic,
     loadArtifacts,
+    taskId,
+    instanceId,
   ])
 
   // Arriving from the artifacts library with `?artifact=<id>` auto-opens that
@@ -184,6 +203,28 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
       <ArtifactGallery conversationId={conversationId} />
       <MessageList conversationId={conversationId} />
       <div className="relative z-10 bg-background px-4">
+        {execution &&
+          (execution.active_runs.length > 0 || execution.pending_approvals.length > 0) && (
+            <div className="max-h-32 overflow-auto py-1 text-sm text-muted-foreground">
+              <p role="status">
+                {t('executionSummary', {
+                  active: execution.active_runs.length,
+                  waiting: execution.pending_approvals.length,
+                })}
+              </p>
+              {execution.active_runs.map(
+                (run) =>
+                  run.text && (
+                    <p
+                      className="line-clamp-2"
+                      key={JSON.stringify([run.session_id, run.run_id, run.attempt_id])}
+                    >
+                      {run.text}
+                    </p>
+                  ),
+              )}
+            </div>
+          )}
         <ConversationTaskProgress conversationId={conversationId} />
         <div className="py-3">
           <InputBar conversationId={conversationId} modelSyncPending={modelSyncPending} />

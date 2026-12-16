@@ -1,3 +1,4 @@
+import { executionQuery, type ExecutionFilter } from './conversationReplay'
 import type { AgentEvent, Message, PendingHitl, TodoItem } from '../types'
 import type {
   BackgroundTaskEventPage,
@@ -38,7 +39,33 @@ export interface HistoryWindowPage {
   has_more: boolean
 }
 
-export interface ConversationBootstrap extends HistoryWindowPage {
+export interface ExecutionRun {
+  text?: string
+  fragment_no?: number
+  session_id: string
+  run_id: string
+  attempt_id: string | null
+  task_id: string | null
+  instance_id: string | null
+  status: string
+}
+
+export interface ExecutionSnapshot {
+  cursor: string
+  roots: ExecutionRun[]
+  active_runs: ExecutionRun[]
+  pending_approvals: Array<{
+    approval_id: string
+    question_id: string
+    session_id: string
+    run_id: string
+    attempt_id: string
+    task_id: string | null
+    version: number
+  }>
+}
+
+export interface ConversationBootstrap extends HistoryWindowPage, Partial<ExecutionSnapshot> {
   /** Latest write_todos state, precomputed from the full history (not just
    *  the tail) so the panel hydrates correctly on long conversations.
    *  ``null`` when no write_todos has ever been observed for this thread. */
@@ -106,12 +133,16 @@ export async function getConversationBootstrap(
   client: ApiClient,
   conversationId: string,
   etag?: string,
+  filter?: ExecutionFilter,
 ): Promise<{ bootstrap: ConversationBootstrap | null; etag: string | null }> {
-  const res = await client.get(`/api/v1/conversations/${conversationId}/bootstrap`, {
-    // The store handles 304 itself; the browser must not substitute a cached body.
-    cache: 'no-store',
-    headers: etag ? { 'If-None-Match': etag } : {},
-  })
+  const res = await client.get(
+    `/api/v1/conversations/${conversationId}/bootstrap${executionQuery(filter)}`,
+    {
+      // The store handles 304 itself; the browser must not substitute a cached body.
+      cache: 'no-store',
+      headers: etag ? { 'If-None-Match': etag } : {},
+    },
+  )
   if (res.status === 304 && etag) return { bootstrap: null, etag }
   if (!res.ok) throw await toApiError(res)
   return {

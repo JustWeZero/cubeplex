@@ -43,6 +43,12 @@ import {
 import type { ApiClient } from '../api'
 import {
   ApiError,
+  ConversationReplay,
+  type ConversationBootstrap,
+  type ExecutionSnapshot,
+  type ExecutionFilter,
+  executionQuery,
+  type ExecutionRun,
   cancelActiveRun,
   cancelSteer,
   getAdmittedRunId,
@@ -221,6 +227,13 @@ function failedPendingSteers(state: MessageStore, conversationId: string): Pendi
 }
 
 export interface MessageStore {
+  executions: Record<string, ExecutionSnapshot | undefined>
+  watchConversation(
+    client: ApiClient,
+    id: string,
+    signal: AbortSignal,
+    filter?: ExecutionFilter,
+  ): Promise<'forbidden' | void>
   messages: Record<string, Message[]>
   /** Per-conversation bootstrap state for the initial history window. */
   loadingMessagesByConv: Record<string, boolean>
@@ -473,7 +486,12 @@ async function waitForConversationIdle(
 ): Promise<boolean> {
   while (get().cancellingConversationIds[conversationId]) {
     try {
-      const { bootstrap } = await getConversationBootstrap(client, conversationId)
+      const { bootstrap } = await getConversationBootstrap(
+        client,
+        conversationId,
+        undefined,
+        executionFilters.get(conversationId),
+      )
       if (
         bootstrap &&
         !bootstrap.active_run &&
@@ -2134,7 +2152,12 @@ async function consumeRunStream(
         return
       }
       try {
-        const response = await getConversationBootstrap(client, conversationId)
+        const response = await getConversationBootstrap(
+          client,
+          conversationId,
+          undefined,
+          executionFilters.get(conversationId),
+        )
         const { bootstrap } = response
         if (
           signal?.aborted ||
@@ -2194,7 +2217,48 @@ async function consumeRunStream(
 /** Per-conversation mark timestamps for stale-clear protection (module-local). */
 const unreadMarkAt: Record<string, number> = {}
 
+const executionFilters = new Map<string, ExecutionFilter>()
+const accessEpoch = new Map<string, number>()
+
+function sameAttempt(
+  a: Pick<ExecutionRun, 'session_id' | 'run_id' | 'attempt_id'>,
+  b: ExecutionRun,
+) {
+  return a.session_id === b.session_id && a.run_id === b.run_id && a.attempt_id === b.attempt_id
+}
+
+function executionSnapshot(
+  bootstrap: ConversationBootstrap,
+  prior?: ExecutionSnapshot,
+): ExecutionSnapshot | undefined {
+  const { cursor, roots, active_runs, pending_approvals } = bootstrap
+  if (cursor == null) return
+  if (
+    !roots ||
+    !active_runs ||
+    !pending_approvals ||
+    typeof cursor !== 'string' ||
+    !/^(0|[1-9]\d*)$/.test(cursor)
+  )
+    throw Error('Invalid execution snapshot')
+  const runs = active_runs.map((run) => {
+    const prev = prior?.active_runs.find((other) => sameAttempt(run, other))
+    if (prev?.fragment_no && prev.fragment_no > (run.fragment_no ?? 0) && !run.text) {
+      return { ...run, text: prev.text, fragment_no: prev.fragment_no }
+    }
+    return run
+  })
+  return { cursor, roots, active_runs: runs, pending_approvals }
+}
+
+function withoutKey<T>(map: Record<string, T>, id: string) {
+  const copy = { ...map }
+  delete copy[id]
+  return copy
+}
+
 export const useMessageStore = create<MessageStore>((set, get) => ({
+  executions: {},
   messages: {},
   loadingMessagesByConv: {},
   bootstrapEtags: {},
@@ -2548,6 +2612,118 @@ export const useMessageStore = create<MessageStore>((set, get) => ({
     }))
   },
 
+  async watchConversation(client, id, signal, filter): Promise<'forbidden' | void> {
+    const user = useAuthStore.getState().user?.id
+    if (signal.aborted) return
+    const scope = executionQuery(filter)
+    const changed = executionQuery(executionFilters.get(id)) !== scope
+    if (changed) {
+      if (filter && scope) executionFilters.set(id, filter)
+      else executionFilters.delete(id)
+      accessEpoch.set(id, (accessEpoch.get(id) ?? 0) + 1)
+      set((s) => ({ executions: withoutKey(s.executions, id) }))
+    }
+    const stale = () =>
+      signal.aborted ||
+      user !== useAuthStore.getState().user?.id ||
+      executionQuery(executionFilters.get(id)) !== scope
+    const invalidate = () => {
+      accessEpoch.set(id, (accessEpoch.get(id) ?? 0) + 1)
+      if (get().streamingConversationId === id) get().clearStream()
+      useArtifactStore.getState().clearConversation(id)
+      useCitationStore.getState().clearConversation(id)
+      usePanelStore.getState().close()
+      set((s) => ({
+        executions: withoutKey(s.executions, id),
+        messages: withoutKey(s.messages, id),
+        pendingSteers: withoutKey(s.pendingSteers, id),
+        backgroundTasks: withoutKey(s.backgroundTasks, id),
+        backgroundEvents: withoutKey(s.backgroundEvents, id),
+        errors: withoutKey(s.errors, id),
+        todosByConversation: withoutKey(s.todosByConversation, id),
+        hasMoreByConv: withoutKey(s.hasMoreByConv, id),
+        oldestSeqByConv: withoutKey(s.oldestSeqByConv, id),
+        ...(s.streamingConversationId
+          ? {}
+          : { toolResultMap: {}, streamAgents: {}, pendingAsk: null, pendingConfirmMap: {} }),
+      }))
+    }
+    let replay: ConversationReplay | undefined
+    let attempt = 0
+    let initial = true
+    while (!stale()) {
+      try {
+        if (!replay) {
+          await get().loadMessages(client, id, { throwOnError: true, force: changed || !initial })
+          if (!initial && !stale()) void useArtifactStore.getState().loadArtifacts(client, id)
+          const snapshot = get().executions[id]
+          if (!snapshot || stale()) return
+          replay = new ConversationReplay(id, snapshot.cursor, filter)
+          initial = false
+        }
+        const outcome = await replay.read(
+          client,
+          signal,
+          async (event) => {
+            if (stale()) return
+            const baseline = get().executions[id]
+            if (baseline && BigInt(baseline.cursor) >= BigInt(event.sequence)) return
+            // Reuse the authorized history projection. One read may cover multiple events.
+            const { bootstrap } = await getConversationBootstrap(client, id, undefined, filter)
+            if (stale()) return
+            if (!bootstrap) throw Error('Missing execution snapshot')
+            const next = executionSnapshot(bootstrap, get().executions[id])
+            if (!next || BigInt(next.cursor) < BigInt(event.sequence)) throw Error('Stale snapshot')
+            const normalized = normalizeMessages(bootstrap.messages, id)
+            const tail = bootstrap.has_more
+              ? await fillHistoryGap(client, id, get().messages[id] ?? [], normalized)
+              : normalized
+            if (stale()) return
+            const current = get().executions[id]
+            if (current && BigInt(current.cursor) > BigInt(next.cursor)) return
+            const messages = bootstrap.has_more
+              ? mergeHistoryTail(get().messages[id] ?? [], tail)
+              : tail
+            hydrateCitationsFromHistory(id, tail)
+            set((s) => ({
+              executions: { ...s.executions, [id]: next },
+              ...(s.streamingConversationId === id
+                ? {}
+                : { messages: { ...s.messages, [id]: messages } }),
+            }))
+            attempt = 0
+          },
+          (fragment) => {
+            if (stale()) return
+            const snapshot = get().executions[id]
+            if (!snapshot) return
+            const run = snapshot.active_runs.find((item) => sameAttempt(fragment, item))
+            if (!run || fragment.fragment_no !== (run.fragment_no ?? 0) + 1) return
+            const updated = {
+              ...run,
+              text: (run.text ?? '') + fragment.text,
+              fragment_no: fragment.fragment_no,
+            }
+            const active_runs = snapshot.active_runs.map((item) => (item === run ? updated : item))
+            set((s) => ({ executions: { ...s.executions, [id]: { ...snapshot, active_runs } } }))
+          },
+        )
+        if (stale()) return
+        if (outcome !== 'disconnected') {
+          invalidate()
+          replay = undefined
+          continue
+        }
+      } catch (err) {
+        if (stale()) return
+        if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
+          invalidate()
+          return 'forbidden'
+        }
+      }
+      await waitForReconnect(++attempt, signal, stale).catch(() => undefined)
+    }
+  },
   async loadMessages(
     client: ApiClient,
     conversationId: string,
@@ -2561,6 +2737,8 @@ export const useMessageStore = create<MessageStore>((set, get) => ({
       prefetchedBootstrap?: Awaited<ReturnType<typeof getConversationBootstrap>>
     },
   ) {
+    const user = useAuthStore.getState().user?.id
+    const epoch = accessEpoch.get(conversationId)
     const force = options?.force === true
     const conditional = options?.conditional === true && !force
     const restricted = Boolean(
@@ -2571,6 +2749,8 @@ export const useMessageStore = create<MessageStore>((set, get) => ({
     const state = get()
     if (!force && state.isStreaming && state.streamingConversationId === conversationId) return
     const shouldSkipForConcurrentStream = (s: MessageStore): boolean => {
+      if (accessEpoch.get(conversationId) !== epoch || useAuthStore.getState().user?.id !== user)
+        return true
       if (
         options?.preserveOtherConversationStream &&
         s.streamingConversationId !== null &&
@@ -2584,11 +2764,13 @@ export const useMessageStore = create<MessageStore>((set, get) => ({
       return false
     }
     if (shouldSkipForConcurrentStream(state)) return
+    const filter = executionFilters.get(conversationId)
     const requestKey = JSON.stringify([
       useAuthStore.getState().user?.id,
       client.baseUrl,
       client.workspaceId,
       conversationId,
+      executionQuery(filter),
     ])
     // The page-level effect and <MessageList>'s own effect both fire on mount
     // — dedupe so the (heavy) bootstrap fetch runs once per conversation open.
@@ -2615,7 +2797,7 @@ export const useMessageStore = create<MessageStore>((set, get) => ({
             : undefined
         const response =
           options?.prefetchedBootstrap ??
-          (await getConversationBootstrap(client, conversationId, etag))
+          (await getConversationBootstrap(client, conversationId, etag, filter))
         const { bootstrap } = response
         if (bootstrap === null) return
         const current = get()
@@ -2623,6 +2805,9 @@ export const useMessageStore = create<MessageStore>((set, get) => ({
         if (!force && current.isStreaming && current.streamingConversationId === conversationId)
           return
 
+        const prior = current.executions[conversationId]
+        const snapshot = executionSnapshot(bootstrap, prior)
+        if (prior && snapshot && BigInt(snapshot.cursor) < BigInt(prior.cursor)) return
         let messages = normalizeMessages(bootstrap.messages ?? [], conversationId)
         if (bootstrap.active_run?.user_message) {
           messages = trimHistoryForActiveRun(
@@ -2858,6 +3043,8 @@ export const useMessageStore = create<MessageStore>((set, get) => ({
         let preservedPendingAdmission = false
         set((s) => {
           if (shouldSkipForConcurrentStream(s)) return {}
+          const latest = s.executions[conversationId]
+          if (latest && snapshot && BigInt(latest.cursor) > BigInt(snapshot.cursor)) return {}
           didApplyBootstrapState = true
           const awaitingPendingCancelRunId =
             Boolean(s.cancellingConversationIds[conversationId]) &&
@@ -2902,6 +3089,7 @@ export const useMessageStore = create<MessageStore>((set, get) => ({
             conversationId,
           )
           return {
+            executions: { ...s.executions, [conversationId]: snapshot },
             bootstrapEtags: { ...s.bootstrapEtags, [requestKey]: response.etag },
             messages: {
               ...s.messages,
@@ -3103,7 +3291,9 @@ export const useMessageStore = create<MessageStore>((set, get) => ({
     }))
     const promise = (async () => {
       try {
+        const epoch = accessEpoch.get(conversationId)
         const page = await getHistoryWindow(client, conversationId, { beforeSeq: cursor })
+        if (epoch !== accessEpoch.get(conversationId)) return
         const older = normalizeMessages(page.messages, conversationId)
         hydrateCitationsFromHistory(conversationId, older)
         set((s) => ({
@@ -4169,6 +4359,13 @@ function rebindUnreadForUser(userId: string | null, prevUserId: string | null): 
   // abort in-flight SSE so a late terminalization cannot mark under the next user.
   if (prevUserId !== null && prevUserId !== userId) {
     useMessageStore.getState().clearStream()
+    executionFilters.clear()
+    for (const id of Object.keys(useMessageStore.getState().executions)) {
+      accessEpoch.set(id, (accessEpoch.get(id) ?? 0) + 1)
+      useArtifactStore.getState().clearConversation(id)
+      useCitationStore.getState().clearConversation(id)
+    }
+    useMessageStore.setState({ executions: {}, messages: {}, bootstrapEtags: {} })
   }
   boundUserId = userId
   if (!userId) {
