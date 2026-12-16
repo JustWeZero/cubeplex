@@ -1,6 +1,7 @@
 """Data models."""
 
 from cubeplex.models.agent_config import AgentConfig
+from cubeplex.models.agent_inbox import AgentDelivery, AgentMessage, AgentSubscription
 from cubeplex.models.agent_role import AgentDefinition, AgentInstance, AgentPolicy, AgentRevision
 from cubeplex.models.agent_task import AgentTask
 from cubeplex.models.api_key import ApiKey
@@ -97,6 +98,9 @@ __all__ = [
     "ConversationChunk",
     "ConversationEvent",
     "ConversationExecutionAdmission",
+    "AgentSubscription",
+    "AgentMessage",
+    "AgentDelivery",
     "AgentTask",
     "ExecutionAttempt",
     "ExecutionDispatch",
