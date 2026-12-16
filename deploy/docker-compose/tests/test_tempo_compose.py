@@ -86,3 +86,17 @@ def test_base_compose_has_no_tempo_or_tracing_env() -> None:
     backend_env = _service_env(services["backend"])
     tracing_keys = [k for k in backend_env if k.startswith("CUBEPLEX_TRACING__")]
     assert tracing_keys == []
+
+
+def test_workers_are_opt_in_and_isolate_interactive(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("COMPOSE_PROFILES", raising=False)
+    services = _compose_config("compose.yaml")["services"]
+    assert not {"dispatcher", "worker", "interactive"}.intersection(services)
+    monkeypatch.setenv("COMPOSE_PROFILES", "workers")
+    services = _compose_config("compose.yaml")["services"]
+    for role in ("dispatcher", "worker", "interactive"):
+        service = services[role]
+        assert service["image"] == services["backend"]["image"]
+        assert service["healthcheck"]["test"] != services["backend"]["healthcheck"]["test"]
+    assert "interactive" in services["interactive"]["command"]
+    assert "agent,external,background,maintenance" in services["worker"]["command"]

@@ -125,6 +125,12 @@ def test_backend_defaults_configure_long_drain_and_rolling_surge(tmp_path: Path)
     deploy = _deployment(docs, "backend")
     cfg = _backend_config(docs)
 
+    assert not any(
+        doc["metadata"].get("labels", {}).get("app.kubernetes.io/component")
+        in {"dispatcher", "worker", "interactive"}
+        for doc in docs
+        if doc.get("kind") == "Deployment"
+    )
     strategy = deploy["spec"]["strategy"]
     assert strategy["type"] == "RollingUpdate"
     assert strategy["rollingUpdate"]["maxUnavailable"] == 0
@@ -180,3 +186,22 @@ def test_frontend_defaults_configure_zero_downtime_rolling_update(tmp_path: Path
 
     container = deploy["spec"]["template"]["spec"]["containers"][0]
     assert container["lifecycle"]["preStop"]["exec"]["command"] == ["sh", "-c", "sleep 5"]
+
+
+def test_worker_pools_share_the_api_image_and_isolate_interactive(tmp_path: Path) -> None:
+    docs = _helm_template(tmp_path, {"workers": {"enabled": True, "brokerSecret": "broker"}})
+    api = _deployment(docs, "backend")["spec"]["template"]["spec"]["containers"][0]
+    for role, queue in (
+        ("dispatcher", None),
+        ("interactive", "interactive"),
+        ("worker", "agent,external,background,maintenance"),
+    ):
+        pod = _deployment(docs, role)["spec"]["template"]["spec"]
+        container = pod["containers"][0]
+        assert container["image"] == api["image"]
+        assert "exec" in container["readinessProbe"]
+        assert pod["terminationGracePeriodSeconds"] > 900
+        if queue:
+            assert container["args"][container["args"].index("-Q") + 1] == queue
+        else:
+            assert "cubeplex.services.execution_dispatch" in container["args"]

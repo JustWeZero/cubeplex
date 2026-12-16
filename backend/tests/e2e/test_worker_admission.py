@@ -1,5 +1,8 @@
 """A retried worker message cannot change its target or restart locally."""
 
+import asyncio
+
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -27,3 +30,31 @@ def test_worker_message_binds_once(client: TestClient, monkeypatch: pytest.Monke
     ):
         assert client.post(path, json={**body, field: value}).status_code == 409
     assert client.post(path, json={**body, "actor_user_id": "other"}).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_worker_outage_bounds_new_work_but_allows_retries_and_reads(
+    member_client: tuple[httpx.AsyncClient, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, workspace = member_client
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [workspace])
+    monkeypatch.setitem(config.multi_agent, "max_queued_per_workspace", 1)
+    base = f"/api/v1/ws/{workspace}/conversations"
+    paths = []
+    for _ in range(2):
+        created = await client.post(base, params={"multi_agent": True})
+        paths.append(f"{base}/{created.json()['id']}")
+    bodies = [{"client_message_id": str(i), "content": "hello"} for i in range(2)]
+    responses = await asyncio.gather(
+        *(
+            client.post(f"{path}/messages", json=body)
+            for path, body in zip(paths, bodies, strict=True)
+        )
+    )
+    assert sorted(response.status_code for response in responses) == [200, 429]
+    winner = next(i for i, response in enumerate(responses) if response.status_code == 200)
+    retry = await client.post(f"{paths[winner]}/messages", json=bodies[winner])
+    assert retry.json() == responses[winner].json()
+    assert (await client.get(f"{paths[winner]}/bootstrap")).status_code == 200
+    stop = await client.post(f"{paths[winner]}/cancel", json={"run_id": retry.json()["run_id"]})
+    assert stop.status_code == 202

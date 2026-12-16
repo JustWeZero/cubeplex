@@ -4,6 +4,7 @@ default:
   debug: false
   multi_agent:
     workspace_ids: []
+    max_queued_per_workspace: 32
 
   # Logging Configuration
   # When `debug: true` the root level is DEBUG, which captures every chatty
