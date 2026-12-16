@@ -99,6 +99,12 @@ settings are required based on `sandbox.provider`:
   in a local directory on the backend process without container isolation); no
   external endpoint or API key is required.
 
+To turn on `sandbox.volume.enabled`, keep `dynaconf_merge: true` in the mounted
+`config.production.local.yaml` and set `sandbox: {enabled: true, volume: {enabled: true}}`
+under `production`. Setting
+`CUBEPLEX_SANDBOX__VOLUME__ENABLED` directly can hide the required
+`sandbox.enabled` value and prevent startup.
+
 ---
 
 ## Deployment & API

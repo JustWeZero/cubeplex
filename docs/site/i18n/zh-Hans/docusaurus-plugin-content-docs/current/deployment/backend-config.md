@@ -91,6 +91,11 @@ production:
 - **`local`：** 仅用于本地开发与测试（直接在后端进程所在目录中执行命令，
   无容器隔离）；不需要外部地址或 API key。
 
+要开启 `sandbox.volume.enabled`，请在挂载的 `config.production.local.yaml` 中保留
+`dynaconf_merge: true`，在 `production` 下设置 `sandbox: {enabled: true, volume: {enabled: true}}`。
+直接设置 `CUBEPLEX_SANDBOX__VOLUME__ENABLED` 可能会覆盖必需的 `sandbox.enabled`，
+导致后端无法启动。
+
 ---
 
 ## 部署与 API
