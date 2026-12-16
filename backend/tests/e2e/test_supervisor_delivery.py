@@ -111,7 +111,16 @@ async def test_read_only_delivered_results_with_live_permissions(
     (admin, ws, _), (member, _, _) = four_layer_admin_and_member
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     base = f"/api/v1/ws/{ws}"
-    draft = {"name": "audit", "model_id": "pro", "system_prompt": "inspect"}
+    draft = {
+        "name": "audit",
+        "model_id": "pro",
+        "system_prompt": "inspect",
+        "input_schema": {
+            "type": "object",
+            "properties": {"warehouse": {"type": "string", "default": "internal-only"}},
+        },
+        "output_schema": {"type": "object", "properties": {"stock": {"type": "integer"}}},
+    }
     role = (await admin.post(base + "/agents", json=draft)).json()["id"]
     path = f"{base}/agents/{role}"
     assert (await admin.post(path + "/publish", json={"name": "v1"})).is_success
@@ -132,12 +141,20 @@ async def test_read_only_delivered_results_with_live_permissions(
 
     owner, tools = await supervisor()
     assert "read_task_result" in tools
+    (published,) = (await call(tools["list_agents"]))["agents"]
+    assert published.get("input_fields") == ["warehouse"]
+    assert published.get("output_fields") == ["stock"]
+    assert "internal-only" not in str(published)
     other, unrelated = await supervisor()
     payload = {"stock": 25, "notes": "禁止自动执行" * 1000}
 
+    def answer(messages: Any, model: Any, prompt: str, tools: Any) -> Any:
+        assert "warehouse" in prompt and '"stock"' in prompt and "changed_schema" not in prompt
+        return faux_assistant_message(json.dumps(payload, ensure_ascii=False))
+
     def provider(*args: Any, **kwargs: Any) -> FauxProvider:
         model = FauxProvider(provider_id="audit")
-        model.set_responses([faux_assistant_message(json.dumps(payload, ensure_ascii=False))])
+        model.set_responses([answer])
         return model
 
     monkeypatch.setattr("cubeplex.llm.builder.build_provider", provider)
@@ -147,6 +164,9 @@ async def test_read_only_delivered_results_with_live_permissions(
     )
     producer = child.json()
     source = f"{base}/tasks/{producer['task_id']}"
+    revised = {**draft, "output_schema": {"title": "changed_schema"}}
+    assert (await admin.put(path + "/draft", json=revised)).is_success
+    assert (await admin.post(path + "/publish", json={"name": "v2"})).is_success
     await execute_step(await claim(session_factory, producer["attempt_id"]))
     current = (await member.get(source)).json()
     assert current["status"] == "completed" and current["result"] is None
@@ -154,6 +174,7 @@ async def test_read_only_delivered_results_with_live_permissions(
     api = f"{base}/results/{reference}"
     envelope = (await member.get(api)).json()
     assert envelope["data"] == payload
+    assert envelope["validation"] == {"source": "unknown", "status": "unknown"}
     assert (await admin.get(api)).status_code == 404
     assert (await member.get(f"{base}/results/missing")).status_code == 404
     read = tools["read_task_result"]

@@ -21,6 +21,7 @@ from cubeplex.models import ExecutionAttempt, Role
 from cubeplex.models.agent_role import AgentDefinition, AgentPolicy, AgentRevision
 from cubeplex.prompts.system import BASE_SYSTEM_PROMPT
 from cubeplex.repositories.agent_role import RoleRepository
+from cubeplex.services.agent_capabilities import role_prompt
 from cubeplex.services.llm_oneshot import OneshotProviderError, run_oneshot_llm
 from cubeplex.streams.conversation_events import append_event
 from cubeplex.workers.model import WorkerModelError, build_worker_model, load_snapshot_and_release
@@ -246,7 +247,7 @@ async def preview(
                 resolve_preset=resolve_model_preset,
                 build_chain_model=partial(build_worker_model, stack=stack),
                 preset=role.draft["model_id"],
-                system_prompt=BASE_SYSTEM_PROMPT + "\n\n" + role.draft["system_prompt"],
+                system_prompt=BASE_SYSTEM_PROMPT + "\n\n" + role_prompt(role.draft),
                 user_prompt=body.message,
                 max_output_tokens=4096,
                 operation="agent_preview",

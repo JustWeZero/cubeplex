@@ -21,6 +21,8 @@ class RoleRepository(ScopedRepository[AgentDefinition]):
                 col(AgentRevision.version),
                 snapshot["name"].as_string().label("name"),
                 func.left(snapshot["description"].as_string(), 300).label("description"),
+                snapshot["input_schema"]["properties"].label("input_fields"),
+                snapshot["output_schema"]["properties"].label("output_fields"),
             )
             .join(AgentRevision, col(AgentRevision.id) == AgentDefinition.active_revision_id)
             .join(AgentPolicy, col(AgentPolicy.agent_id) == AgentDefinition.id)
@@ -39,7 +41,16 @@ class RoleRepository(ScopedRepository[AgentDefinition]):
             .order_by(col(AgentDefinition.id))
             .limit(limit)
         )
-        return [dict(row) for row in rows.mappings()]
+        published = []
+        for row in rows.mappings():
+            item = dict(row)
+            # Do not disclose schema defaults, examples or instructions in discovery.
+            for key in ("input_fields", "output_fields"):
+                properties = item.pop(key)
+                if isinstance(properties, dict):
+                    item[key] = [name for name in properties if len(name) <= 64][:10]
+            published.append(item)
+        return published
 
     async def locked(self, agent_id: str) -> AgentDefinition | None:
         stmt = self._scoped_select().where(col(AgentDefinition.id) == agent_id).with_for_update()

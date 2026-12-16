@@ -35,6 +35,7 @@ from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, 
 from cubeplex.repositories.memory import MemoryRepository
 from cubeplex.services.agent_capabilities import (
     INSTANCE_SANDBOX_TOOLS,
+    role_prompt,
     skill_catalog,
     tool_identities,
 )
@@ -95,7 +96,7 @@ async def role_inputs(
         revision = await repo.revision(attempt.agent_id, attempt.intent["revision_id"])
         snapshot = revision.snapshot
         allowed = set(snapshot["tools"]) & await live_tools(db, attempt, user_id)
-        prompt = snapshot["system_prompt"]
+        prompt = role_prompt(snapshot)
         skills = snapshot["skill_versions"]
         identities = snapshot["mcp_identities"]
         specs = (
