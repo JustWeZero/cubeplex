@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import select
 
 from cubeplex.agents.actions.context import ScopeContext
 from cubeplex.agents.actions.types import ActionNotFound, AgentCapability, AgentOperation
@@ -198,7 +199,11 @@ async def authorized_instance(
 ) -> AgentInstance:
     """The target comes from the admitted run, never a model-supplied thread ID."""
     org, ws = attempt.org_id, attempt.workspace_id
-    instance = await session.get(AgentInstance, attempt.instance_id, populate_existing=True)
+    instance = await session.scalar(
+        select(AgentInstance)
+        .filter_by(id=attempt.instance_id, org_id=org, workspace_id=ws)
+        .execution_options(populate_existing=True)
+    )
     membership = await session.get(Membership, (user_id, ws), populate_existing=True)
     if (
         not instance

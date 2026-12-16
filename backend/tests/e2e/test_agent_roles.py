@@ -214,3 +214,48 @@ async def test_worker_runs_pinned_roles_after_republish(
     history = (await member.get(conv + "/bootstrap")).json()
     assert len(history["messages"]) == 4
     assert all(root["status"] == "completed" for root in history["roots"])
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_revoked_branch(
+    four_layer_admin_and_member: Clients, monkeypatch: pytest.MonkeyPatch, cancel: bool
+) -> None:
+    from cubeplex.config import config
+
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    role = (
+        await admin.post(
+            base + "/agents", json={"name": "review", "model_id": "pro", "system_prompt": "check"}
+        )
+    ).json()
+    path = base + "/agents/" + role["id"]
+    await admin.post(path + "/publish", json={"name": "v1"})
+    cid = (await member.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    body = {"content": "coordinate", "client_message_id": "root"}
+    root = (await member.post(f"{base}/conversations/{cid}/messages", json=body)).json()
+    tasks = base + "/tasks/"
+    hidden = (
+        await member.post(
+            tasks + root["task_id"] + "/delegate", json={**body, "agent_id": role["id"]}
+        )
+    ).json()
+    visible = (
+        await member.post(
+            tasks + hidden["task_id"] + "/delegate", json={**body, "agent_id": "supervisor"}
+        )
+    ).json()
+    await admin.put(
+        path + "/policy", json={"enabled": False, "allowed_user_ids": [], "allowed_tools": []}
+    )
+    assert (await member.get(tasks + hidden["task_id"])).status_code == 404
+    if cancel:
+        stopped = await member.post(
+            tasks + root["task_id"] + "/cancel",
+            json={"attempt_id": root["attempt_id"], "goal_revision": 1},
+        )
+        assert stopped.status_code == 200
+        assert (await member.get(tasks + visible["task_id"])).json()["status"] == "cancelled"
+    else:
+        assert (await member.get(tasks + visible["task_id"])).json()["parent_task_id"] is None

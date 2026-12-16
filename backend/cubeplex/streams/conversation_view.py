@@ -137,11 +137,7 @@ class ConversationView:
                 tasks = [task for task in tasks if task["root_task_id"] == root_task_id]
             visible = {task["task_id"] for task in tasks}
             for task in tasks:
-                for field in ("start_after", "submit_after"):
-                    task[field] = [key for key in task[field] if key in visible]
-                for field in ("parent_task_id", "follows", "root_task_id"):
-                    if task[field] not in visible:
-                        task[field] = None
+                project_links(task, visible)
             relations = await links(session, tasks)
             roots = [
                 {
@@ -324,3 +320,11 @@ def _identity(event: ConversationEvent) -> dict[str, str | None]:
         "task_id": event.task_id,
         "instance_id": event.instance_id,
     }
+
+
+def project_links(task: dict[str, Any], visible: set[str]) -> None:
+    for field in ("start_after", "submit_after"):
+        task[field] = [key for key in task[field] if key in visible]
+    for field in ("parent_task_id", "follows", "root_task_id"):
+        if task[field] not in visible:
+            task[field] = None

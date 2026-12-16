@@ -13,7 +13,7 @@ from cubeplex.llm.snapshot import load_llm_snapshot
 from cubeplex.services.agent_adapters.registry import ExternalRequest, Operations, admit
 from cubeplex.services.orchestration.delegation import Delegate, handoff
 from cubeplex.services.orchestration.inbox import inbox, publish, subscribe
-from cubeplex.services.orchestration.tasks import TaskScope, describe
+from cubeplex.services.orchestration.tasks import TaskScope
 
 router = APIRouter(prefix="/ws/{workspace_id}/tasks", tags=["tasks"])
 router.include_router(inbound_router)
@@ -29,7 +29,8 @@ class Control(BaseModel):
 @router.get("/{task_id}")
 async def read_task(task_id: str, ctx: Member) -> dict[str, Any]:
     async with db.async_session_maker() as session:
-        return describe(*await TaskScope(session, ctx).load(task_id))
+        scope = TaskScope(session, ctx)
+        return await scope.project(*await scope.load(task_id))
 
 
 @router.post("/{task_id}/cancel")
@@ -40,7 +41,7 @@ async def cancel_task(task_id: str, body: Control, ctx: Member) -> dict[str, Any
         if task.goal_revision != body.goal_revision or attempt.id != body.attempt_id:
             raise HTTPException(409)
         await scope.cancel(task, attempt)
-        return describe(task, attempt)
+        return await scope.project(task, attempt)
 
 
 @router.post("/{task_id}/delegate")
@@ -81,7 +82,7 @@ async def retry_task(task_id: str, body: Control, ctx: Member) -> dict[str, Any]
         task, attempt = await scope.load(task_id)
         if task.goal_revision != body.goal_revision:
             raise HTTPException(409)
-        return describe(
+        return await scope.project(
             task, await scope.restart(task, attempt, body.attempt_id, body.goal_revision)
         )
 
@@ -177,4 +178,4 @@ async def revise_task(task_id: str, body: Revision, ctx: Member) -> dict[str, An
         current = await scope.restart(
             task, attempt, body.attempt_id, body.goal_revision, body.content
         )
-        return describe(task, current)
+        return await scope.project(task, current)

@@ -12,7 +12,7 @@ from cubeplex.services.conversation_execution import (
     UserMessageIntent,
     WorkerQueueFullError,
 )
-from cubeplex.services.orchestration.tasks import TaskScope, describe
+from cubeplex.services.orchestration.tasks import TaskScope
 
 
 class Assignment(BaseModel):
@@ -102,4 +102,4 @@ async def handoff(
         or set(body.submit_after) != set(task.submit_after)
     ):
         raise HTTPException(409)
-    return describe(task, attempt)
+    return await scope.project(task, attempt)

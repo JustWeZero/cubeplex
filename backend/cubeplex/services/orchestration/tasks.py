@@ -15,7 +15,7 @@ from cubeplex.models import (
     ExecutionAttempt,
 )
 from cubeplex.services.conversation_execution import ConversationExecutionService
-from cubeplex.streams.conversation_view import ConversationView
+from cubeplex.streams.conversation_view import ConversationView, project_links
 
 
 def describe(task: AgentTask, attempt: ExecutionAttempt) -> dict[str, Any]:
@@ -98,6 +98,17 @@ class TaskScope:
             raise HTTPException(404)
         return task, attempt
 
+    async def project(self, task: AgentTask, attempt: ExecutionAttempt) -> dict[str, Any]:
+        item = describe(task, attempt)
+        view = ConversationView(task.conversation_id, self.ctx)
+        ids = await self.db.scalars(
+            view.attempts()
+            .join(AgentTask, col(ExecutionAttempt.id) == AgentTask.attempt_id)
+            .with_only_columns(col(AgentTask.id))
+        )
+        project_links(item, set(ids))
+        return item
+
     async def cancel(self, task: AgentTask, attempt: ExecutionAttempt) -> None:
         if task.cancelled:
             return
@@ -109,14 +120,23 @@ class TaskScope:
                 now=datetime.now(UTC),
             )
             task.cancelled = True
-        children = await self.db.scalars(
-            select(AgentTask.id).where(
+        # Stopping a descendant needs ownership, never permission to read its role.
+        children = await self.db.execute(
+            select(AgentTask, ExecutionAttempt)
+            .join(ExecutionAttempt, col(ExecutionAttempt.id) == AgentTask.attempt_id)
+            .where(
+                AgentTask.org_id == self.ctx.org_id,
+                AgentTask.workspace_id == self.ctx.workspace_id,
+                AgentTask.actor_user_id == self.ctx.user.id,
+                ExecutionAttempt.org_id == self.ctx.org_id,
+                ExecutionAttempt.workspace_id == self.ctx.workspace_id,
+                ExecutionAttempt.conversation_id == task.conversation_id,
                 AgentTask.parent_task_id == task.id,
                 AgentTask.conversation_id == task.conversation_id,
             )
         )
-        for child in children:
-            await self.cancel(*await self.load(child))
+        for child, run in children:
+            await self.cancel(child, run)
 
     async def restart(
         self,
