@@ -147,6 +147,8 @@ async def subscribe(
     )
     if topic:
         query = query.where(AgentMessage.topic == topic)
+    if topic == "result":
+        query = query.where(col(AgentMessage.client_message_id).startswith("result:"))
     for message in await db.scalars(query.order_by(col(AgentMessage.sequence))):
         await deliver(db, source, message, target_id, wake=True)
     return row.id
@@ -245,11 +247,13 @@ async def publish(
     if recipient:
         recipients = {recipient}
     else:
+        # A user message named "result" is an ordinary update, never a completion.
+        topics = ("",) if topic == "result" and not key.startswith("result:") else ("", topic)
         recipients = set(
             await db.scalars(
                 select(AgentSubscription.recipient_task_id).where(
                     AgentSubscription.source_task_id == source.id,
-                    col(AgentSubscription.topic).in_(("", topic)),
+                    col(AgentSubscription.topic).in_(topics),
                 )
             )
         )

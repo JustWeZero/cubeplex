@@ -17,7 +17,7 @@ from cubeplex.models import AgentTask, User
 from cubeplex.repositories.agent_role import RoleRepository
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
 from cubeplex.services.orchestration.delegation import Assignment, Delegate, handoff
-from cubeplex.services.orchestration.inbox import inbox
+from cubeplex.services.orchestration.inbox import inbox, subscribe
 from cubeplex.services.orchestration.results import authorized_result
 from cubeplex.services.orchestration.tasks import TaskScope
 
@@ -37,6 +37,12 @@ class ReadResult(BaseModel):
     offset: int = Field(default=0, ge=0)
 
 
+class DelegateTask(Assignment):
+    wake_on_result: bool = Field(
+        default=False, strict=True, description="Resume for a read-only summary after completion."
+    )
+
+
 async def owned(
     db: AsyncSession, lease: ExecutionLease, *, tool: str | None = None
 ) -> tuple[TaskScope, AgentTask]:
@@ -46,7 +52,10 @@ async def owned(
     task = await db.get(AgentTask, attempt.task_id)
     if not task or task.attempt_id != attempt.id or task.cancelled:
         raise PermissionError("Task is no longer current")
-    if attempt.agent_id != "supervisor":
+    if attempt.agent_id == "supervisor":
+        if attempt.intent.get("inbox_for") and tool not in {"read_task_inbox", "read_task_result"}:
+            raise PermissionError("Automatic follow-ups can only read delivered evidence")
+    else:
         roles = RoleRepository(db, org_id=task.org_id, workspace_id=task.workspace_id)
         revision = await roles.revision(attempt.agent_id, attempt.intent["revision_id"])
         policy = await roles.policy(attempt.agent_id)
@@ -70,14 +79,20 @@ def collaboration_tools(lease: ExecutionLease, snapshot: LLMSnapshot) -> list[Ag
         page = {"agents": rows[:5], "next_after": rows[4]["agent_id"] if len(rows) > 5 else None}
         return AgentToolResult(content=[TextContent(text=json.dumps(page, ensure_ascii=False))])
 
-    async def delegate(tool_call_id: str, args: Assignment, **kwargs: Any) -> AgentToolResult:
+    async def delegate(tool_call_id: str, args: DelegateTask, **kwargs: Any) -> AgentToolResult:
         async with async_session_maker.begin() as db:
             scope, task = await owned(db, lease)
-            body = Delegate(
-                client_message_id=sha256(tool_call_id.encode()).hexdigest(), **args.model_dump()
-            )
+            # Model retries can assign new tool call IDs to the same work.
+            job = args.model_dump(exclude={"wake_on_result"})
+            for gate in ("start_after", "submit_after"):
+                job[gate] = sorted(set(job[gate]))
+            key = json.dumps([task.goal_revision, job], sort_keys=True).encode()
+            body = Delegate(client_message_id=sha256(key).hexdigest(), **job)
             child = await handoff(scope, task.id, body, snapshot)
-        return AgentToolResult(content=[TextContent(text=json.dumps(child))])
+            if args.wake_on_result:
+                await subscribe(scope, task.id, child["task_id"], "result", 0)
+        receipt = {key: child[key] for key in ("task_id", "agent_id", "status")}
+        return AgentToolResult(content=[TextContent(text=json.dumps(receipt))])
 
     return [
         AgentTool(
@@ -91,8 +106,12 @@ def collaboration_tools(lease: ExecutionLease, snapshot: LLMSnapshot) -> list[Ag
         ),
         AgentTool(
             name="delegate_task",
-            description="Delegate an authorized goal to an agent ID in a new instance. The child runs independently. Do not wait or poll for completion.",
-            parameters=Assignment,
+            description=(
+                "Delegate one authorized goal to an agent_id from list_agents. Set "
+                "wake_on_result=true when you need the result to summarize for the user. "
+                "The child runs independently. End this turn without waiting or polling."
+            ),
+            parameters=DelegateTask,
             execute=delegate,
         ),
         inbox_tool(lease),

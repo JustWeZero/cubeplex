@@ -1,6 +1,7 @@
 """Test the actual tools available to an executing supervisor and the caller's result API."""
 
 import json
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -19,12 +20,13 @@ Clients = tuple[tuple[httpx.AsyncClient, str, str], tuple[httpx.AsyncClient, str
 Sessions = async_sessionmaker[AsyncSession]
 
 
-async def claim(sessions: Sessions, attempt_id: str) -> ExecutionLease:
+async def claim(sessions: Sessions, attempt_id: str, *, batch: bool = False) -> ExecutionLease:
     async with sessions.begin() as db:
         attempt = await db.get(ExecutionAttempt, attempt_id)
         assert attempt
         attempt.queue = uuid4().hex
-        repo = ExecutionAttemptRepository(db)
+        now = datetime.now(UTC) + timedelta(seconds=61 if batch else 0)
+        repo = ExecutionAttemptRepository(db, clock=lambda: now)
         command = await repo.reserve(attempt.queue)
         assert command
         lease = await repo.claim(command)
@@ -189,3 +191,72 @@ async def test_read_only_delivered_results_with_live_permissions(
     assert await call(read, result_ref=reference, offset=2048) == denied
     assert await call(tools["read_task_inbox"]) == []
     assert (await call(tools["list_agents"]))["agents"] == []
+
+
+async def test_only_opted_in_results_wake_the_supervisor_once(
+    member_client: tuple[httpx.AsyncClient, str],
+    session_factory: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, ws = member_client
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    cid = (await client.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    path = f"{base}/conversations/{cid}"
+    root = (
+        await client.post(path + "/messages", json={"content": "compare", "client_message_id": cid})
+    ).json()
+    lease = await claim(session_factory, root["attempt_id"])
+    tools = await tools_for(session_factory, client, lease)
+    delegate = tools["delegate_task"]
+    assert "wake_on_result" in delegate.parameters.model_fields
+    assignment = {"content": "stock", "agent_id": "supervisor", "wake_on_result": True}
+    child = await call(delegate, **assignment)
+    assert await call(delegate, **assignment) == child
+    assert "result" not in child
+    passive = await call(delegate, content="passive", agent_id="supervisor")
+    failed = await call(delegate, **{**assignment, "content": "fail"})
+
+    async def finish(child_id: str, success: bool = True) -> dict[str, Any]:
+        task = f"{base}/tasks/{child_id}"
+        attempt_id = (await client.get(task)).json()["attempt_id"]
+        owned = await claim(session_factory, attempt_id)
+        async with session_factory.begin() as db:
+            repo = ExecutionAttemptRepository(db)
+            assert await repo.start(owned)
+            assert await repo.finish(owned, "completed" if success else "failed")
+        return dict((await client.get(task)).json())
+
+    async def follows() -> list[dict[str, Any]]:
+        snapshot = (await client.get(path + "/bootstrap")).json()
+        return [row for row in snapshot["tasks"] if row["follows"]]
+
+    async with session_factory.begin() as db:
+        assert await ExecutionAttemptRepository(db).finish(lease, "completed")
+    with pytest.raises(PermissionError):
+        await call(delegate, **assignment)
+    other = await finish(passive["task_id"])
+    broken = await finish(failed["task_id"], False)
+    assert not broken["result_ref"] and not await follows()
+    spoof = {"client_message_id": "fake", "topic": "result", "content": "pretend"}
+    assert (await client.post(f"{base}/tasks/{child['task_id']}/publish", json=spoof)).is_success
+    assert not await follows()
+    completed = await finish(child["task_id"])
+    (follow,) = await follows()
+    assert follow["follows"] == root["task_id"] and follow["instance_id"] == root["instance_id"]
+    resumed = await claim(session_factory, follow["attempt_id"], batch=True)
+    active = await tools_for(session_factory, client, resumed)
+    (message,) = await call(active["read_task_inbox"])
+    assert message["result_ref"] == completed["result_ref"]
+    reader = active["read_task_result"]
+    valid = await call(reader, result_ref=completed["result_ref"])
+    assert (
+        valid["untrusted_result"]
+        == (await client.get(f"{base}/results/{completed['result_ref']}")).json()
+    )
+    assert await call(reader, result_ref=other["result_ref"]) == {"error": "Result unavailable"}
+    with pytest.raises(PermissionError):
+        await call(active["delegate_task"], **assignment)
+    async with session_factory.begin() as db:
+        assert await ExecutionAttemptRepository(db).finish(resumed, "completed")
+    assert [row["status"] for row in await follows()] == ["completed"]

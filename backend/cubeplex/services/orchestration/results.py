@@ -42,6 +42,23 @@ async def authorized_result(
         )
     )
     if reader:
+        recipient = reader.id
+        if reader.follows:
+            run = await scope.db.get(ExecutionAttempt, reader.attempt_id)
+            if run and run.intent.get("inbox_for"):
+                parent, original = await scope.load(reader.follows)
+                if (
+                    parent.id != run.intent["inbox_for"]
+                    or parent.cancelled
+                    or parent.goal_revision != run.intent["inbox_revision"]
+                    or original.instance_id != run.instance_id
+                    or original.status != "completed"
+                ):
+                    raise HTTPException(404)
+                recipient = parent.id
+                query = query.where(
+                    AgentDelivery.checkpoint_attempt_id == run.intent.get("inbox_batch", run.id)
+                )
         # Only the harness can issue result:<attempt>. Public publications use client:<id>.
         query = (
             query.join(AgentMessage, col(AgentMessage.source_task_id) == AgentTask.id)
@@ -50,7 +67,7 @@ async def authorized_result(
                 AgentTask.conversation_id == reader.conversation_id,
                 AgentDelivery.org_id == ctx.org_id,
                 AgentDelivery.workspace_id == ctx.workspace_id,
-                AgentDelivery.recipient_task_id == reader.id,
+                AgentDelivery.recipient_task_id == recipient,
                 AgentMessage.org_id == ctx.org_id,
                 AgentMessage.workspace_id == ctx.workspace_id,
                 AgentMessage.source_revision == AgentResult.goal_revision,
