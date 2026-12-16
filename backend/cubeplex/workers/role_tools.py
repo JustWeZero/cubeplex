@@ -40,6 +40,7 @@ from cubeplex.services.agent_capabilities import (
 )
 from cubeplex.services.agent_config import is_memory_enabled
 from cubeplex.services.memory import MemoryService
+from cubeplex.tools.builtin.load_skill import LoadSkillInput
 from cubeplex.tools.builtin.memory import create_memory_tools
 from cubeplex.tools.registry import list_builtin_tools
 from cubeplex.utils.tokens import approx_tokens_of
@@ -95,11 +96,7 @@ async def role_inputs(
         snapshot = revision.snapshot
         allowed = set(snapshot["tools"]) & await live_tools(db, attempt, user_id)
         prompt = snapshot["system_prompt"]
-        catalog = skill_catalog(db)
-        for name, version in snapshot["skill_versions"].items():
-            skill = await catalog.find_enabled_by_name(ws, org_id=org, name=name)
-            if skill and skill.skill_version_id == version:
-                prompt += "\n\n" + await catalog.fetch_skill_md(version)
+        skills = snapshot["skill_versions"]
         identities = snapshot["mcp_identities"]
         specs = (
             await effective_connector_service(db, org).list_runtime_specs(ws, user_id)
@@ -147,6 +144,18 @@ async def role_inputs(
             result = await instance_page(db, attempt, user_id, args)
         return AgentToolResult(content=[TextContent(text=json.dumps(result, ensure_ascii=False))])
 
+    async def load_skill(tool_call_id: str, args: LoadSkillInput, **kwargs: Any) -> AgentToolResult:
+        name = args.skill_name
+        if name not in skills:
+            raise PermissionError("Unpublished skill")
+        async with async_session_maker() as db:
+            catalog = skill_catalog(db)
+            current = await catalog.find_enabled_by_name(ws, org_id=org, name=name)
+            if not current or current.skill_version_id != skills[name]:
+                raise PermissionError("Skill disabled or changed")
+            content = await catalog.fetch_skill_md(current.skill_version_id)
+        return AgentToolResult(content=[TextContent(text=content)])
+
     history = AgentTool(
         name="read_instance_history",
         description="Read older original messages in this instance using next_before_seq.",
@@ -159,6 +168,16 @@ async def role_inputs(
     from cubeplex.workers.collaboration import inbox_tool
 
     local = [ask, inbox_tool(lease), *file_tools(lease), *list_builtin_tools(), history, *memories]
+    if skills:
+        local.append(
+            AgentTool(
+                name="load_skill",
+                description="Load instructions for one published skill: "
+                + ", ".join(sorted(skills)),
+                parameters=LoadSkillInput,
+                execute=load_skill,
+            )
+        )
     if INSTANCE_SANDBOX_TOOLS & allowed:
         from cubeplex.workers.instance_sandbox import instance_tools
 

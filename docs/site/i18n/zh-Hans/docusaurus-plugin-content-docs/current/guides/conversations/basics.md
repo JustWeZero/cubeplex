@@ -175,7 +175,7 @@ Worker 提问时，刷新后仍可看到问题表单。点击**提交**将答复
 
 在多智能体对话中，已完成的任务带有 `result_ref`。以下接口均以 `/api/v1/ws/{workspace_id}` 为前缀。通过 `GET /results/{result_ref}` 可读取文本或 JSON、产出方、校验状态和文件引用。任务更新可内联不超过 4 KiB 的相同成果，收件箱只收引用。校验状态为 `unknown` 表示产出方未提供可确认的校验依据。
 
-为专业角色发布并授权所需工具。`publish_file` 接收名称、UTF-8 文本（最多 1,000,000 个字符）和预期版本。新建时用 0。同一根任务下的任务可以共享版本。遇到冲突时，用返回的文件 ID 和 `previous_version` 调用 `read_file`，读取后再重试。`delete_file` 会记录删除操作并保留历史版本。
+为专业角色发布并授权所需工具。如需按需读取已发布技能，请将 `load_skill` 加入角色工具并在角色策略中授权。Worker 会先检查发布时绑定的技能版本是否仍已启用，再通过工具结果返回技能说明。`publish_file` 接收名称、UTF-8 文本（最多 1,000,000 个字符）和预期版本。新建时用 0。同一根任务下的任务可以共享版本。遇到冲突时，用返回的文件 ID 和 `previous_version` 调用 `read_file`，读取后再重试。`delete_file` 会记录删除操作并保留历史版本。
 
 通过 `GET /managed-files/{file_id}/versions/{version}` 下载指定版本，每次请求都会重新检查权限。使用 `GET /file-operations?task_id=…` 或 `GET /file-operations?file_id=…` 查询变更、冲突、失败和受管适配器记录的外发操作。日志默认返回 100 条，支持 `offset` 和 `limit`（1–200）。普通读取和外部 MCP 工具直接执行的变更不在此日志内。
 

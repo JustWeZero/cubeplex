@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -110,7 +111,10 @@ async def test_instance_pins_revision_and_respects_policy(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("with_skill", [False, True])
 async def test_worker_runs_pinned_roles_after_republish(
+    with_skill: bool,
+    tmp_path: Path,
     four_layer_admin_and_member: Clients,
     monkeypatch: pytest.MonkeyPatch,
     session_factory: async_sessionmaker[AsyncSession],
@@ -127,15 +131,27 @@ async def test_worker_runs_pinned_roles_after_republish(
     base = f"/api/v1/ws/{ws}"
     cid = (await member.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
     conv = base + "/conversations/" + cid
+    from uuid import uuid4
+
+    from cubeloop.providers.faux import faux_tool_call
+
     seen = []
+    name = "review-" + uuid4().hex[:10]
+    loaded = []
 
     def reply(messages: Any, model: Any, prompt: str, tools: Any) -> Any:
         seen.append((model.id, prompt.splitlines()[-1], [tool.name for tool in tools or []]))
+        if with_skill and tools and model.id == "first":
+            if not any("skill-secret" in str(m) for m in messages):
+                return faux_assistant_message(
+                    faux_tool_call("load_skill", {"skill_name": name}), stop_reason="tool_use"
+                )
+            loaded.append(True)
         return faux_assistant_message([faux_text("done")], stop_reason="stop")
 
     def provider(*args: Any, **kwargs: Any) -> FauxProvider:
         result = FauxProvider(provider_id="roles")
-        result.set_responses([reply])
+        result.set_responses([reply, reply])
         return result
 
     monkeypatch.setattr("cubeplex.llm.builder.build_provider", provider)
@@ -148,6 +164,43 @@ async def test_worker_runs_pinned_roles_after_republish(
     async with session_factory() as db:
         workspace = await db.get(Workspace, ws)
         assert workspace
+        if with_skill:
+            from cubeplex.repositories.skill import (
+                OrgSkillInstallRepository,
+                SkillRepository,
+                SkillVersionRepository,
+                WorkspaceSkillBindingRepository,
+            )
+
+            skill = await SkillRepository(db).create_preinstalled(
+                name=name, description="d", keywords=[], current_version="1.0.0"
+            )
+            version = await SkillVersionRepository(db).create(
+                skill_id=skill.id,
+                version="1.0.0",
+                description="d",
+                keywords=[],
+                raw_metadata={},
+                storage_prefix=name,
+                entry_file="SKILL.md",
+                uploaded_by_user_id=None,
+                content_hash="",
+            )
+            install = await OrgSkillInstallRepository(db).upsert(
+                org_id=workspace.org_id,
+                skill_id=skill.id,
+                installed_version="1.0.0",
+                installed_by_user_id=four_layer_admin_and_member[0][2],
+            )
+            await WorkspaceSkillBindingRepository(
+                db, org_id=workspace.org_id, workspace_id=ws
+            ).enable(install.id)
+            await db.commit()
+            monkeypatch.setitem(config.skills, "cache_root", str(tmp_path))
+            folder = tmp_path / version.id
+            folder.mkdir()
+            (folder / ".extracted").touch()
+            (folder / "SKILL.md").write_text("skill-secret")
         async with persisted_admission_models(db, workspace.org_id):
             settings = await db.scalar(
                 select(OrgSettings).where(
@@ -169,13 +222,18 @@ async def test_worker_runs_pinned_roles_after_republish(
                     "name": key,
                     "model_id": key,
                     "system_prompt": "pinned " + key,
-                    "tools": ["calculator"],
+                    "tools": ["calculator", "load_skill"] if with_skill else ["calculator"],
+                    "skills": [name] if with_skill and key == "first" else [],
                 }
                 role = (await admin.post(base + "/agents", json=draft)).json()
                 path = base + "/agents/" + role["id"]
                 await admin.put(
                     path + "/policy",
-                    json={"enabled": True, "allowed_user_ids": [], "allowed_tools": ["calculator"]},
+                    json={
+                        "enabled": True,
+                        "allowed_user_ids": [],
+                        "allowed_tools": ["calculator", "load_skill"],
+                    },
                 )
                 assert (await admin.post(path + "/test", json={"message": "preview"})).json() == {
                     "answer": "done"
@@ -205,6 +263,10 @@ async def test_worker_runs_pinned_roles_after_republish(
                     lease = await repo.claim(command)
                     assert lease
                 await execute_step(lease)
+    if with_skill:
+        assert all("skill-secret" not in prompt for _, prompt, _ in seen)
+        assert loaded
+        return
     assert seen == [
         ("first", "pinned first", []),
         ("first", "pinned first", ["calculator"]),
