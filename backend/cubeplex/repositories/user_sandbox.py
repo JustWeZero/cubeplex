@@ -19,7 +19,7 @@ def _validate_scope_and_user_id(scope_type: str, user_id: str | None) -> None:
     if scope_type == "workspace":
         if user_id is not None:
             raise ValueError("scope_type='workspace' requires user_id=None")
-    elif scope_type in ("user", "conversation", "topic"):
+    elif scope_type in ("user", "conversation", "topic", "instance"):
         if user_id is None:
             raise ValueError(f"scope_type={scope_type!r} requires a non-null user_id")
     else:

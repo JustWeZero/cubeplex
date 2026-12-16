@@ -14,7 +14,7 @@ class UserSandbox(CubeplexBase, OrgScopedMixin, table=True):
     """Tracks sandbox instances bound to (org, workspace, scope_type, scope_id).
 
     The scope tuple is polymorphic: ``scope_type`` is one of ``'workspace'``,
-    ``'user'``, ``'conversation'``, or ``'topic'`` and ``scope_id`` references
+    ``'user'``, ``'conversation'``, ``'topic'``, or ``'instance'`` and ``scope_id`` references
     the corresponding row. ``user_id`` is ``None`` when
     ``scope_type == 'workspace'``. At most one row per scope key may be active
     (``status IN ('provisioning','running')``).

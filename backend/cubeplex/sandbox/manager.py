@@ -127,6 +127,9 @@ def build_sandbox_pvc_name(prefix: str, workspace_id: str, scope_type: str, scop
     if scope_type == "user":
         return build_user_pvc_name(prefix, workspace_id, scope_id)
     raw = f"ws-{workspace_id}-{scope_type}-{scope_id}"
+    if scope_type == "instance":
+        # Public IDs are case-sensitive, PVC names are lowercase.
+        raw = "instance-" + hashlib.sha256(raw.encode()).hexdigest()[:32]
     return f"{prefix}-{_sanitize_pvc_suffix(raw, prefix)}"
 
 
@@ -489,6 +492,8 @@ class SandboxManager:
     ) -> tuple[list[ResolvedEnv], EgressSignature, bool]:
         """Resolve env entries, decrypt plains, and drop secrets if unproxied."""
         effective_user_id = None if scope_type == "workspace" or user_id is None else user_id
+        if scope_type == "instance":
+            return [], (), False
         resolver = SandboxEnvResolver(SandboxEnvRepository(session, org_id=org_id))
         resolved = await resolver.resolve(workspace_id=workspace_id, user_id=effective_user_id)
         await self._decrypt_env_values(session, org_id=org_id, resolved=resolved)
@@ -634,10 +639,22 @@ class SandboxManager:
         workspace_id: str,
     ) -> SandboxAttachment:
         """Get the active sandbox for this scope, or create/revive one."""
+        if scope_type == "instance" and (
+            not config.get("sandbox.enabled", True)
+            or self.default_provider.name not in {"opensandbox", "cubepod"}
+        ):
+            raise SandboxError("Agent instances require an isolated sandbox provider")
         effective_user_id: str | None = None if scope_type == "workspace" else user_id
         async with self._session_factory() as session:
             repo = UserSandboxRepository(session, org_id=org_id, workspace_id=workspace_id)
             record = await repo.get_active_by_scope(scope_type=scope_type, scope_id=scope_id)
+
+            if (
+                scope_type == "instance"
+                and record
+                and self._provider_for_record(record).name not in {"opensandbox", "cubepod"}
+            ):
+                raise SandboxError("Existing sandbox provider does not isolate instances")
 
             if record and record.status in ("pausing", "resuming"):
                 try:

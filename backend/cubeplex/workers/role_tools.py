@@ -33,7 +33,11 @@ from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.repositories.agent_role import RoleRepository
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
 from cubeplex.repositories.memory import MemoryRepository
-from cubeplex.services.agent_capabilities import skill_catalog, tool_identities
+from cubeplex.services.agent_capabilities import (
+    INSTANCE_SANDBOX_TOOLS,
+    skill_catalog,
+    tool_identities,
+)
 from cubeplex.services.agent_config import is_memory_enabled
 from cubeplex.services.memory import MemoryService
 from cubeplex.tools.builtin.memory import create_memory_tools
@@ -109,6 +113,8 @@ async def role_inputs(
         async with async_session_maker() as session:
             if not await ExecutionAttemptRepository(session).lock_owned(lease):
                 raise PermissionError("Worker lease lost")
+            if name in INSTANCE_SANDBOX_TOOLS:
+                await authorized_instance(session, attempt, user_id)
             if name not in await live_tools(session, attempt, user_id):
                 raise PermissionError("Tool access revoked")
             if name in identities:
@@ -151,6 +157,10 @@ async def role_inputs(
         service_factory=memory, conversation_id=attempt.conversation_id, run_id=attempt.run_id
     )
     local = [ask, *file_tools(lease), *list_builtin_tools(), history, *memories]
+    if INSTANCE_SANDBOX_TOOLS & allowed:
+        from cubeplex.workers.instance_sandbox import instance_tools
+
+        local.extend(await instance_tools(stack, attempt, user_id, backend))
     tools = [guarded(t, check) for t in local if t.name in allowed and t.name not in identities]
     current = tool_identities(specs)
     permitted = {n for n in allowed if n in identities and current.get(n) == identities[n]}
