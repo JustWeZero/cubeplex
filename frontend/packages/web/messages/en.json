@@ -2046,6 +2046,29 @@
   "workspacesPage": {
     "title": "Workspaces"
   },
+  "executionTasks": {
+    "following": "Follow-up to {goal}",
+    "dependencies": "Dependencies",
+    "independent": "Independent",
+    "startAfter": "Wait before starting",
+    "submitAfter": "Wait before submitting",
+    "follow": "Follow up",
+    "delegate": "Delegate",
+    "cancel": "Cancel task",
+    "retry": "Retry",
+    "submit": "Send",
+    "parent": "From {goal}",
+    "failedAction": "Could not update this task. Check its status and try again.",
+    "queued": "Queued",
+    "running": "Running",
+    "waiting": "Waiting for input",
+    "completed": "Completed",
+    "failed": "Failed",
+    "cancelled": "Cancelled",
+    "reconciling": "Checking outcome",
+    "blocked": "Blocked",
+    "preparing": "Preparing"
+  },
   "conversationPage": {
     "notFoundTitle": "Conversation not found",
     "notFoundBody": "It may have been deleted, or it belongs to a different workspace.",

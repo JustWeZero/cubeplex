@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import ClassVar
 
-from sqlalchemy import BigInteger, DateTime, UniqueConstraint
+from sqlalchemy import BigInteger, Column, DateTime, UniqueConstraint
 from sqlmodel import Field
 
 from cubeplex.models.mixins import CubeplexBase, OrgScopedMixin, org_scope_index
@@ -30,7 +30,7 @@ class AgentMessage(CubeplexBase, OrgScopedMixin, table=True):
     content: str
     recipient_task_id: str | None = Field(default=None, max_length=20)
     request_id: str | None = Field(default=None, unique=True, max_length=20)
-    expires_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    expires_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True),nullable=True))
 
 
 class AgentSubscription(CubeplexBase, OrgScopedMixin, table=True):

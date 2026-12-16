@@ -18,6 +18,7 @@ const snapshot = (cursor: string, waiting = false) =>
   Response.json({
     cursor,
     roots: [run],
+    tasks: [{ ...run, goal: waiting ? 'updated' : 'original', goal_revision: 1 }],
     active_runs: [run],
     pending_approvals: waiting ? [{ ...run, approval_id: 'a', question_id: 'q', version: 1 }] : [],
     messages: [{ id: 'm', role: 'assistant', content: 'hello', seq: 1 }],
@@ -33,6 +34,7 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 it('replaces expired snapshots and drops cached messages and approvals on revocation', async () => {
+  let restored: import('../../src/api/runStreams').ExecutionSnapshot | undefined
   fetch
     .mockResolvedValueOnce(snapshot('100'))
     .mockResolvedValueOnce(new Response(null, { status: 409 }))
@@ -41,12 +43,14 @@ it('replaces expired snapshots and drops cached messages and approvals on revoca
     .mockImplementationOnce(async (_, init) => {
       expect(new Headers(init?.headers).get('Last-Event-ID')).toBe('102')
       expect(useMessageStore.getState().executions.c?.pending_approvals[0].approval_id).toBe('a')
+      restored = useMessageStore.getState().executions.c
       return new Response('data: {"type":"access_revoked"}\n\n')
     })
     .mockResolvedValueOnce(new Response(null, { status: 403 }))
   const result = await useMessageStore
     .getState()
     .watchConversation(client, 'c', controller().signal)
+  expect(restored?.tasks?.[0].goal).toBe('updated')
   expect(result).toBe('forbidden')
   expect(fetch).toHaveBeenCalledTimes(6)
   expect(useMessageStore.getState().executions.c).toBeUndefined()

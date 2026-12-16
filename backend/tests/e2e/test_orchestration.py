@@ -107,3 +107,48 @@ async def test_dependencies_and_retry(
     await finish(retry, "completed")
     assert (await current(c))["status"] == "completed"
     assert (await current(b))["status"] == "queued"
+
+
+def test_authorized_inbox(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [DEFAULT_WS_ID])
+    base = f"/api/v1/ws/{DEFAULT_WS_ID}"
+    cid = client.post(f"{base}/conversations", params={"multi_agent": True}).json()["id"]
+
+    def create(key: str) -> str:
+        row = client.post(
+            f"{base}/conversations/{cid}/messages",
+            json={"content": key, "client_message_id": cid + key, "instance_policy": "new"},
+        ).json()
+        return str(row["task_id"])
+
+    sender = create("producer")
+    receiver = create("consumer")
+    source = f"{base}/tasks/{sender}"
+    target = f"{base}/tasks/{receiver}"
+    publication = {"client_message_id": "one", "topic": "facts", "content": "finding"}
+    first = client.post(source + "/publish", json=publication)
+    assert first.status_code == 200, first.text
+    for topic in ("facts", None):
+        assert (
+            client.post(
+                target + "/subscribe", json={"source_task_id": sender, "topic": topic, "after": 0}
+            ).status_code
+            == 200
+        )
+    assert client.post(source + "/publish", json=publication).json() == first.json()
+    inbox = client.get(target + "/messages").json()
+    assert [m["content"] for m in inbox] == ["finding"]
+    request = client.post(
+        target + "/request",
+        json={"client_message_id": "ask", "recipient_task_id": sender, "content": "why?"},
+    )
+    assert request.status_code == 200, request.text
+    url = source + "/reply"
+    response = {
+        "client_message_id": "response",
+        "request_id": request.json()["message_id"],
+        "content": "because",
+    }
+    assert client.post(url, json=response).status_code == 200
+    assert client.post(url, json={**response, "client_message_id": "twice"}).status_code == 409
+    assert [m["content"] for m in client.get(target + "/messages").json()] == ["finding", "because"]

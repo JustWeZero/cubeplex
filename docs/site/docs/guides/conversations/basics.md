@@ -32,6 +32,15 @@ Choose **Submit** to queue your reply for the same run or **Cancel** to stop it.
 
 **New Chat** opens a regular conversation. Existing conversations keep their mode.
 
+### Manage tasks in a conversation
+
+Each task above the message box shows its goal, role, status and available result. You can keep chatting while tasks run. When several tasks ask for input, reply inside the matching task. You can reopen the conversation and answer them in any order.
+
+- **Follow up** sends a separate task to the same instance. It keeps the original task running.
+- **Delegate** creates a child task for a specialist in a new instance. Under **Dependencies**, choose tasks from the same branch of work. **Wait before starting** delays execution until the selected result is ready. **Wait before submitting** allows preparation but holds the final result.
+- **Cancel task** also cancels unfinished tasks delegated from it. Separate follow-ups and other branches continue.
+- **Retry** starts a new attempt for a failed task. The task keeps its original role version and allows up to three retries.
+
 ### Choose a specialist and instance
 
 Use the selector above the message box in a multi-agent conversation. Keep **Supervisor** for general requests or choose a published specialist you can use. The specialist uses its published model.
