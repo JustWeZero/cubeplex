@@ -43,3 +43,4 @@ class FileOperation(CubeplexBase, OrgScopedMixin, table=True):
     version: int | None = None
     object_key: str | None = None
     outcome: str = Field(max_length=16)
+    recipient_id: str | None = Field(default=None, max_length=128)

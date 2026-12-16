@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlmodel import col
 
 from cubeplex.config import config
-from cubeplex.models import ConversationExecutionAdmission
+from cubeplex.models import ConversationEvent, ConversationExecutionAdmission
 from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
 
@@ -180,6 +180,14 @@ async def test_worker_checkpoint(
         result = (await client.get(f"{api}/results/{ref}")).json()
         assert result["data"] == "worker reply"
         assert result["producer"]["attempt_id"] == task["attempt_id"]
+        async with session_factory() as db:
+            events = await db.scalars(
+                select(ConversationEvent).where(
+                    col(ConversationEvent.attempt_id) == task["attempt_id"],
+                    col(ConversationEvent.event_type) == "task_updated",
+                )
+            )
+            assert [e.data["result"] for e in events if e.data.get("result_ref") == ref] == [result]
         if mode == "files":
             first, second = result["artifacts"]
             file = first["file_id"]
