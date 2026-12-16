@@ -1,4 +1,5 @@
 import json
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -20,3 +21,27 @@ async def document(
         if not isinstance(value, dict):
             raise ValueError("Expected object")
         return value
+
+
+@dataclass
+class Run:
+    text: str
+    operation: str
+    session: str | None = None
+    remote_id: str | None = None
+    attachment: bytes | None = None
+    variable: str = "query"
+
+    actor: str | None = None
+
+
+class Rejected(Exception):
+    pass
+
+
+def identifier(value: object) -> str:
+    import re
+
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", value):
+        raise ValueError("Invalid remote identifier")
+    return value

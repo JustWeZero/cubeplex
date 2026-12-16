@@ -1,7 +1,10 @@
+import json
+
 import httpx
 import pytest
 
-from cubeplex.services.agent_adapters import probe
+from cubeplex.services.agent_adapters import a2a, dify, hermes, probe
+from cubeplex.services.agent_adapters.wire import Rejected, Run
 
 
 @pytest.mark.parametrize(
@@ -47,3 +50,64 @@ async def test_read_only_discovery(kind: str, path: str, card: dict[str, object]
         assert await probe(client, kind)
         card.clear()
         assert not await probe(client, kind)
+
+
+async def test_chat_end_required_before_publishing_text() -> None:
+    run = Run("question", "public-id", "old")
+    data = 'data: {"event":"message","task_id":"task","answer":"hello"}\n\n'
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/chat-messages"
+        assert json.loads(request.content) == {
+            "query": "question",
+            "inputs": {},
+            "response_mode": "streaming",
+            "user": "public-id",
+            "conversation_id": "old",
+        }
+        return httpx.Response(200, text=data)
+
+    async with httpx.AsyncClient(
+        base_url="https://service/v1", transport=httpx.MockTransport(respond)
+    ) as client:
+        with pytest.raises(ValueError):
+            await dify.execute(client, "chatflow", run)
+        assert run.remote_id == "task"
+        data += 'data: {"event":"message_end","conversation_id":"new"}\n\n'
+        assert await dify.execute(client, "agent", run) == "hello"
+        assert run.session == "new"
+
+
+async def test_hermes_independent_run_and_status() -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            assert request.url.path == "/v1/runs"
+            assert json.loads(request.content) == {"input": "go", "session_id": "session"}
+            return httpx.Response(202, json={"run_id": "run-1"})
+        assert request.url.path == "/v1/runs/run-1"
+        return httpx.Response(
+            200, json={"run_id": "run-1", "status": "completed", "output": "done"}
+        )
+
+    async with httpx.AsyncClient(
+        base_url="https://service", transport=httpx.MockTransport(respond)
+    ) as client:
+        assert await hermes.execute(client, Run("go", "op", "session")) == "done"
+
+
+async def test_a2a_refusal_with_explicit_inline_attachment() -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/message:send"
+        assert json.loads(request.content)["message"]["parts"] == [
+            {"text": "go"},
+            {"raw": "YWJj", "mediaType": "text/plain"},
+        ]
+        return httpx.Response(
+            200, json={"task": {"id": "t1", "status": {"state": "TASK_STATE_REJECTED"}}}
+        )
+
+    async with httpx.AsyncClient(
+        base_url="https://service", transport=httpx.MockTransport(respond)
+    ) as client:
+        with pytest.raises(Rejected):
+            await a2a.execute(client, Run("go", "op", attachment=b"abc"))
