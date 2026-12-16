@@ -29,4 +29,5 @@ class AgentTask(CubeplexBase, OrgScopedMixin, table=True):
         default_factory=dict, sa_column=Column(JSON, nullable=False)
     )
     result: str | None = None
+    result_ref: str | None = Field(default=None, max_length=20)
     cancelled: bool = False
