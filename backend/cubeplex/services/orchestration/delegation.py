@@ -1,0 +1,91 @@
+"""Commit a child admission before the parent loses its right to hand off."""
+
+from datetime import UTC, datetime
+from typing import Any
+
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+
+from cubeplex.llm.snapshot import LLMSnapshot
+from cubeplex.services.conversation_execution import (
+    MessageRoute,
+    UserMessageIntent,
+    WorkerQueueFullError,
+)
+from cubeplex.services.orchestration.tasks import TaskScope, describe
+
+
+class Assignment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    start_after: list[str] = Field(default_factory=list, max_length=32)
+    submit_after: list[str] = Field(default_factory=list, max_length=32)
+    agent_id: str = Field(min_length=1, max_length=20)
+    content: str = Field(min_length=1, max_length=32000)
+
+
+class Delegate(Assignment):
+    client_message_id: str = Field(min_length=1, max_length=128)
+
+
+async def handoff(
+    scope: TaskScope, task_id: str, body: Delegate, snapshot: LLMSnapshot
+) -> dict[str, Any]:
+    session = scope.db
+    ctx = scope.ctx
+    parent, source = await scope.load(task_id)
+    if (
+        parent.depth >= 3
+        or parent.cancelled
+        or source.status not in {"queued", "running", "waiting"}
+    ):
+        raise HTTPException(409)
+    try:
+        admitted = await scope.execution.admit_user_message(
+            conversation_id=parent.conversation_id,
+            actor_user_id=ctx.user.id,
+            namespace="web",
+            source_id=f"delegate:{task_id}:{body.client_message_id}",
+            intent=UserMessageIntent(content=body.content),
+            snapshot=snapshot,
+            route=MessageRoute(agent_id=body.agent_id, instance_policy="new"),
+            now=datetime.now(UTC),
+        )
+    except WorkerQueueFullError as exc:
+        raise HTTPException(429) from exc
+    except LookupError as exc:
+        raise HTTPException(404) from exc
+    except ValueError as exc:
+        raise HTTPException(409) from exc
+    attempt = admitted.attempt
+    assert attempt and attempt.task_id
+    task, _ = await scope.load(attempt.task_id)
+    if admitted.created:
+        task.parent_task_id = parent.id
+        task.root_task_id = parent.root_task_id
+        task.depth = parent.depth + 1
+        attempt.queue = "agent"
+        from cubeplex.services.orchestration.dependencies import changed, ready
+
+        for keys, gates in (
+            (body.start_after, task.start_after),
+            (body.submit_after, task.submit_after),
+        ):
+            for key in keys:
+                dep, _ = await scope.load(key)
+                if dep.root_task_id != parent.root_task_id or dep.id == task.id:
+                    raise HTTPException(409)
+                gates[key] = dep.goal_revision
+        from sqlalchemy.orm.attributes import flag_modified
+
+        flag_modified(task, "start_after")
+        flag_modified(task, "submit_after")
+        if not await ready(session, task, task.start_after):
+            attempt.status = "blocked"
+        await changed(session, task, attempt)
+    elif (
+        task.parent_task_id != parent.id
+        or set(body.start_after) != set(task.start_after)
+        or set(body.submit_after) != set(task.submit_after)
+    ):
+        raise HTTPException(409)
+    return describe(task, attempt)

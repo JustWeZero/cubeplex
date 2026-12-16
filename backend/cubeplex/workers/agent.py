@@ -54,6 +54,10 @@ def run_step(dispatch_id: str, attempt_id: str, expected_generation: int) -> Non
 
 
 def runner() -> asyncio.Runner:
+    from cubeplex.plugins import ensure_registry_bound
+
+    ensure_registry_bound()
+
     global _runner
     if _runner is None:
         _runner = asyncio.Runner(
@@ -69,6 +73,4 @@ def summarize(attempt_id: str) -> None:
 
 
 app.task(name="cubeplex.summarize")(summarize)
-
-
 app.task(name="cubeplex.run_step")(run_step)

@@ -145,6 +145,10 @@ async def _prompt(
         compaction = InstanceCompaction(
             build_chain_model(snap, resolve_task_preset(snap, "compaction")), window
         )
+        if attempt.task_id and attempt.agent_id == "supervisor":
+            from cubeplex.workers.collaboration import collaboration_tools
+
+            tools.extend(collaboration_tools(lease, snap))
         agent = create_cubeplex_agent(
             middleware=[compaction],
             channel=channel,

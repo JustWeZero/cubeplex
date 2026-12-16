@@ -3,8 +3,6 @@
 import asyncio
 from typing import TYPE_CHECKING, Any
 
-if TYPE_CHECKING:
-    from cubeplex.workers.step import LeasedCheckpointer
 from cubeloop.agent.types import AgentContext
 from cubeloop.checkpointer.postgres import PostgresCheckpointer
 from cubeloop.middleware.compaction import CompactionMiddleware
@@ -26,6 +24,10 @@ from cubeplex.services.conversation_compact import (
     summary_candidate,
 )
 from cubeplex.utils.tokens import approx_tokens_of
+
+
+if TYPE_CHECKING:
+    from cubeplex.workers.step import LeasedCheckpointer
 
 
 class InstanceCompaction(CompactionMiddleware):
