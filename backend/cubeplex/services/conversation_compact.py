@@ -8,6 +8,8 @@ automatic compaction). On success also appends a durable **timeline marker**
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import time
 import uuid
@@ -254,3 +256,54 @@ async def force_compact_conversation(
             boundary=new_boundary,
             marker=marker_wire,
         )
+
+
+def _summary_source(history: list[Message], extra: dict[str, Any], boundary: int) -> str:
+    # IDs alone cannot detect edits. Ignore metadata rewritten by checkpoint persistence.
+    digest = hashlib.sha256()
+    previous = {
+        key: extra.get(key)
+        for key in ("summary_revision", "compaction", "compaction_until_msg_index")
+    }
+    digest.update(json.dumps(previous, sort_keys=True).encode())
+    for message in history[:boundary]:
+        payload = message.model_dump(mode="json", exclude={"run_id", "timestamp", "metadata"})
+        digest.update(json.dumps(payload, sort_keys=True).encode())
+    return digest.hexdigest()
+
+
+def summary_candidate(
+    history: list[Message], extra: dict[str, Any], state: CompactionState, boundary: int
+) -> dict[str, Any]:
+    return {
+        "source": _summary_source(history, extra, boundary),
+        "boundary": boundary,
+        "state": state.model_dump(mode="json"),
+    }
+
+
+def activate_summary(
+    history: list[Message], extra: dict[str, Any], candidate: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Accept appends but never apply a stale revision or replace checkpoint messages."""
+    end = candidate.get("boundary")
+    state = _load_state(candidate.get("state"))
+    if (
+        not state
+        or not state.summary.strip()
+        or state.is_fallback
+        or not isinstance(end, int)
+        or not extra.get("compaction_until_msg_index", 0) < end < len(history)
+        or candidate.get("source") != _summary_source(history, extra, end)
+        or state.summarized_message_refs != message_refs(history[:end])
+    ):
+        return None
+    return {
+        **extra,
+        "summary_revision": extra.get("summary_revision", 0) + 1,
+        "compaction": state.model_dump(mode="json"),
+        "compaction_until_msg_index": end,
+        "compaction_failures": 0,
+        "compaction_low_savings_count": 0,
+        "compaction_fallback_runs": 0,
+    }

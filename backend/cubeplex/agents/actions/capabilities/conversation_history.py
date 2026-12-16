@@ -10,8 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cubeplex.agents.actions.context import ScopeContext
 from cubeplex.agents.actions.types import ActionNotFound, AgentCapability, AgentOperation
-from cubeplex.models import Conversation
+from cubeplex.models import Conversation, Membership, Role
+from cubeplex.models.agent_role import AgentInstance
+from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.repositories import ConversationRepository
+from cubeplex.repositories.agent_role import RoleRepository
 from cubeplex.services.conversation_search.embedding import EmbeddingProvider
 from cubeplex.services.conversation_search.history import format_history_turns, format_tool_result
 from cubeplex.services.conversation_search.lexical import LexicalSearchBackend
@@ -183,3 +186,56 @@ def build_conversation_history_capability(deps: ConversationHistoryDeps) -> Agen
             ),
         ],
     )
+
+
+class InstancePage(BaseModel):
+    before_seq: int | None = Field(default=None, ge=1)
+    limit: int = Field(default=10, ge=1, le=50)
+
+
+async def authorized_instance(
+    session: AsyncSession, attempt: ExecutionAttempt, user_id: str
+) -> AgentInstance:
+    """The target comes from the admitted run, never a model-supplied thread ID."""
+    org, ws = attempt.org_id, attempt.workspace_id
+    instance = await session.get(AgentInstance, attempt.instance_id, populate_existing=True)
+    membership = await session.get(Membership, (user_id, ws), populate_existing=True)
+    if (
+        not instance
+        or not membership
+        or instance.id != attempt.session_id
+        or instance.actor_user_id != user_id
+        or instance.conversation_id != attempt.conversation_id
+        or instance.workspace_id != ws
+        or instance.org_id != org
+        or instance.agent_id != attempt.agent_id
+        or instance.revision_id != attempt.intent.get("revision_id")
+    ):
+        raise PermissionError("Instance unavailable")
+    await _visible_conversation(
+        ScopeContext(org, ws, user_id, Role(membership.role)), session, attempt.conversation_id
+    )
+    if instance.agent_id != "supervisor":
+        policy = await RoleRepository(session, org_id=org, workspace_id=ws).policy(
+            instance.agent_id
+        )
+        if not policy.permits(user_id):
+            raise PermissionError("Role access revoked")
+    return instance
+
+
+async def instance_page(
+    session: AsyncSession, attempt: ExecutionAttempt, user_id: str, page: InstancePage
+) -> dict[str, Any]:
+    instance = await authorized_instance(session, attempt, user_id)
+    window = await load_history_window(
+        session,
+        instance.id,
+        before_seq=page.before_seq,
+        limit=page.limit,
+        include_background_notices=True,
+    )
+    return {
+        "messages": window.messages,
+        "next_before_seq": window.oldest_seq if window.has_more else None,
+    }

@@ -455,3 +455,18 @@ async def test_force_compact_model_build_failure_does_not_write() -> None:
     assert result.reason == "summarizer_failed"
     assert cp.saved is None
     assert cp.appended is None
+
+
+def test_summary_accepts_append_but_rejects_rewritten_source_and_prior_revision() -> None:
+    history = [_user(str(i)).model_copy(update={"id": str(i)}) for i in range(6)]
+    extra = {"summary_revision": 1, "compaction_until_msg_index": 0}
+    state = CompactionState(summary="earlier", summarized_message_refs=["id:0", "id:1"])
+    candidate = compact_mod.summary_candidate(history, extra, state, 2)
+    fresh = [*history, _user("new")]
+    merged = compact_mod.activate_summary(fresh, extra, candidate)
+    assert merged and merged["compaction_until_msg_index"] == 2
+    assert merged["summary_revision"] == 2
+    assert not compact_mod.activate_summary(fresh, merged, candidate)
+    assert not compact_mod.activate_summary(fresh, {**extra, "summary_revision": 2}, candidate)
+    fresh[0] = _user("changed").model_copy(update={"id": "0"})
+    assert not compact_mod.activate_summary(fresh, extra, candidate)

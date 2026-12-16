@@ -127,6 +127,8 @@ async def update_memory(
             confidence=body.confidence,
             status=body.status,
         )
+    except MemoryPermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="memory not found"
@@ -146,6 +148,8 @@ async def delete_memory(
     svc = _service(ctx, session)
     try:
         await svc.archive(memory_id)
+    except MemoryPermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="memory not found"

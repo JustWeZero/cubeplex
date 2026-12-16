@@ -23,6 +23,7 @@ from cubeplex.credentials.keys import parse_vault_keys
 from cubeplex.db.engine import async_session_maker
 from cubeplex.llm.builder import build_chain_model
 from cubeplex.llm.cache_markers import CubeplexCacheMarkerPolicy
+from cubeplex.llm.resolver import resolve_task_preset
 from cubeplex.llm.snapshot import load_llm_snapshot
 from cubeplex.models import ConversationExecutionAdmission
 from cubeplex.models.execution_attempt import ExecutionAttempt
@@ -34,6 +35,7 @@ from cubeplex.services.worker_approval import resume_answer
 from cubeplex.services.worker_control import listen
 from cubeplex.streams.conversation_events import append_event
 from cubeplex.streams.execution_adapter import execute_session, require_host_success
+from cubeplex.workers.context import InstanceCompaction, enqueue_summary, prepare_context
 from cubeplex.workers.role_tools import live_tools, role_inputs
 
 
@@ -60,6 +62,7 @@ class LeasedCheckpointer:
 class WorkerInputs:
     def __init__(self, lease: ExecutionLease, attempt: ExecutionAttempt) -> None:
         self.lease = lease
+        self.summary_queue: str | None = None
         self.owner = f"{attempt.id}:{lease.epoch}"
         self.run_id = attempt.run_id
         self.session: ExecutionSession | None = None
@@ -109,6 +112,7 @@ async def _prompt(
     attempt: ExecutionAttempt,
     execution: ResolvedExecution,
     answer: dict[str, Any] | None,
+    actor: str,
 ) -> HitlRequest | None:
     backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
     async with async_session_maker() as db:
@@ -134,11 +138,19 @@ async def _prompt(
         prompt, tools, groups = await role_inputs(
             stack, lease, attempt, backend, ask_user_tool(channel), model.spec.context_window
         )
+        await prepare_context(cp, attempt, actor, resume=bool(answer))
+        window = model.spec.context_window - (model.spec.max_tokens or 0)
+        if window <= 0:
+            window = model.spec.context_window or 128000
+        compaction = InstanceCompaction(
+            build_chain_model(snap, resolve_task_preset(snap, "compaction")), window
+        )
         if attempt.task_id and attempt.agent_id == "supervisor":
             from cubeplex.workers.collaboration import collaboration_tools
 
             tools.extend(collaboration_tools(lease, snap))
         agent = create_cubeplex_agent(
+            middleware=[compaction],
             channel=channel,
             tools=tools,
             deferred_tool_groups=groups or None,
@@ -184,6 +196,7 @@ async def _prompt(
                 on_agent_event=on_event,
             )
         require_host_success(result)
+        inputs.summary_queue = compaction.queue
         return result.pending_request
 
 
@@ -201,6 +214,7 @@ async def execute_step(lease: ExecutionLease) -> None:
         admission = await db.get(ConversationExecutionAdmission, lease.admission_id)
         assert attempt and admission
         execution = ResolvedExecution.model_validate(admission.resolved_execution)
+    summary_queue = None
     pending = None
     status: Literal["completed", "failed", "waiting"] = "failed"
     try:
@@ -208,7 +222,9 @@ async def execute_step(lease: ExecutionLease) -> None:
             inputs = WorkerInputs(lease, attempt)
             wakeup = asyncio.Event()
             watcher = tasks.create_task(listen(attempt.run_id, wakeup))
-            task = tasks.create_task(_prompt(inputs, lease, attempt, execution, answer))
+            task = tasks.create_task(
+                _prompt(inputs, lease, attempt, execution, answer, admission.actor_user_id)
+            )
             task.add_done_callback(lambda _: wakeup.set())
             while not task.done():
                 try:
@@ -230,6 +246,8 @@ async def execute_step(lease: ExecutionLease) -> None:
         if not await repo.finish(lease, status):
             await repo.finish_stopped(lease)
         elif not pending:
+            if status == "completed":
+                summary_queue = inputs.summary_queue
             await SteeringMessageRepository(
                 db, org_id=lease.org_id, workspace_id=lease.workspace_id
             ).finalize_active_for_run(attempt.run_id)
@@ -251,3 +269,5 @@ async def execute_step(lease: ExecutionLease) -> None:
                     "payload": pending.payload.model_dump(mode="json"),
                 },
             )
+    if summary_queue:
+        await enqueue_summary(attempt.id, summary_queue)

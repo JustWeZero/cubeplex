@@ -1,6 +1,9 @@
 """Memory REST API E2E."""
 
 import httpx
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from cubeplex.models import Membership
 
 
 async def test_create_and_list_personal_memory(
@@ -61,3 +64,23 @@ async def test_archive_via_delete(
         f"/api/v1/ws/{ws}/memory", params={"scope": "personal", "status": "archived"}
     )
     assert any(i["id"] == mid for i in r.json()["items"])
+
+
+async def test_workspace_memory_after_demotion(
+    admin_client_with_user_id: tuple[httpx.AsyncClient, str, str],
+    db_session: "AsyncSession",
+) -> None:
+    client, ws, user = admin_client_with_user_id
+    url = f"/api/v1/ws/{ws}/memory"
+    body = {"scope": "workspace", "type": "procedure", "content": "Run checks."}
+    created = await client.post(url, json=body)
+    assert created.status_code == 201
+    path = f"{url}/{created.json()['id']}"
+    membership = await db_session.get(Membership, (user, ws))
+    assert membership
+    membership.role = "member"
+    await db_session.commit()
+    assert (await client.post(url, json=body)).status_code == 403
+    assert (await client.patch(path, json={"content": "Skip checks."})).status_code == 403
+    assert (await client.delete(path)).status_code == 403
+    assert (await client.get(url)).json()["items"][0]["content"] == body["content"]

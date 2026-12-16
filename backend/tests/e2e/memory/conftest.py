@@ -80,27 +80,26 @@ async def seed_two_workspaces(
 
 @pytest_asyncio.fixture
 async def second_member_client(
-    member_client: tuple[httpx.AsyncClient, str],
+    authenticated_client: tuple[httpx.AsyncClient, str],
 ) -> AsyncIterator[tuple[httpx.AsyncClient, str]]:
-    """A second user in the SAME workspace as ``member_client``.
+    """A second user in the SAME workspace as ``authenticated_client``.
 
     Seeds a brand-new user (with their own personal org/workspace) and grants
-    them membership in the primary member_client's workspace directly via the
-    DB. The invite API requires admin role which the primary member does not
-    hold, so we use the same DB-level grant pattern as _make_isolated_user.
+    them membership in the primary authenticated_client's workspace directly via the
+    DB using the same grant pattern as _make_isolated_user.
 
     Yields ``(client, workspace_id)`` where workspace_id is the primary
     workspace so both clients target the same scope.
 
     Implementation note: _make_memory_test_app() patches the module-level
-    _cubeplex_db.async_session_maker. Creating a second app after member_client
-    is already running would overwrite that patch and break member_client's
+    _cubeplex_db.async_session_maker. Creating a second app after authenticated_client
+    is already running would overwrite that patch and break authenticated_client's
     JWT auth. We save and restore the original patched value so both apps
     can coexist.
     """
     import cubeplex.db as _cubeplex_db
 
-    _primary_client, workspace_id = member_client
+    _primary_client, workspace_id = authenticated_client
 
     # Import bootstrap helpers from the top-level e2e conftest.
     from tests.e2e.conftest import (  # type: ignore[import-not-found]
@@ -109,7 +108,7 @@ async def second_member_client(
         _make_isolated_user,
     )
 
-    # Save the session maker that member_client's app installed.
+    # Save the session maker that authenticated_client's app installed.
     _saved_session_maker = _cubeplex_db.async_session_maker
 
     # Create a brand-new isolated user (own org + personal workspace).
@@ -117,7 +116,7 @@ async def second_member_client(
     app, email, password, _own_workspace_id = await _make_isolated_user(Role.MEMBER)
     app.state.deployment_mode = "multi_tenant"
 
-    # Restore member_client's session maker so its JWT auth continues to work.
+    # Restore authenticated_client's session maker so its JWT auth continues to work.
     _cubeplex_db.async_session_maker = _saved_session_maker
 
     # Grant the second user membership in the PRIMARY workspace via DB.
@@ -139,7 +138,7 @@ async def second_member_client(
 
     # Boot the second app and log in. Its own dependency_overrides handle
     # session routing for its own requests. The module-level session maker
-    # is restored to member_client's value above, so member_client's auth
+    # is restored to authenticated_client's value above, so authenticated_client's auth
     # is unaffected.
     async with _lifespan_context(app):
         transport = httpx.ASGITransport(app=app)

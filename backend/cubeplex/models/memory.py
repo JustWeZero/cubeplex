@@ -64,6 +64,7 @@ class MemoryItem(CubeplexBase, table=True):
     scope: MemoryScope = Field()
     org_id: str | None = Field(default=None, foreign_key="organizations.id", max_length=20)
     workspace_id: str | None = Field(default=None, foreign_key="workspaces.id", max_length=20)
+    agent_id: str | None = Field(default=None, max_length=20)
     owner_user_id: str | None = Field(default=None, foreign_key="users.id", max_length=20)
 
     type: MemoryType
