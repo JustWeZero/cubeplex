@@ -3,7 +3,7 @@ from typing import Any
 
 import httpx
 
-from .wire import Rejected, Run, event_documents, identifier, read_object
+from .wire import Rejected, Run, event_documents, match_identifier, read_object
 
 MODES = {"workflow": "workflow", "chatflow": "advanced-chat", "agent": "agent"}
 
@@ -76,7 +76,9 @@ async def execute(client: httpx.AsyncClient, kind: str, run: Run) -> str:
         if run.session:
             body["conversation_id"] = run.session
     answer: list[str] = []
-    session = None
+    session = run.session
+    message_id = None
+    message_ended = False
     waiting_for_workflow = False
     async with client.stream("POST", path, json=body, follow_redirects=False) as response:
         if response.status_code in (400, 401, 403, 404, 422, 429):
@@ -89,6 +91,11 @@ async def execute(client: httpx.AsyncClient, kind: str, run: Run) -> str:
             if item.get("task_id") is not None:
                 await run.accept(item["task_id"])
             event = item.get("event")
+            if kind != "workflow":
+                if "conversation_id" in item or event == "message_end":
+                    session = match_identifier(session, item.get("conversation_id"))
+                if "message_id" in item:
+                    message_id = match_identifier(message_id, item["message_id"])
             if event == "error":
                 raise Refusal(item.get("code"), item.get("message"))
             if event == "workflow_started":
@@ -110,9 +117,9 @@ async def execute(client: httpx.AsyncClient, kind: str, run: Run) -> str:
             elif event in ("message", "agent_message"):
                 answer.append(item["answer"])
             elif event == "message_end":
-                session = identifier(item["conversation_id"])
+                message_ended = True
             # Chatflow may answer directly without starting a workflow.
-            if session and not waiting_for_workflow:
+            if message_ended and not waiting_for_workflow:
                 result = "".join(answer)
                 if not result.strip():
                     raise ValueError("Empty response")

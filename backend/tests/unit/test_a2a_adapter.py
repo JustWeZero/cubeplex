@@ -172,3 +172,61 @@ async def test_a2a_correlates_immediate_jsonrpc_errors_and_messages() -> None:
         packet["result"] = {"message": message}
         assert await a2a.execute(client, run) == "hi"
         assert run.session == "session" and run.remote_id is None
+
+
+@pytest.mark.parametrize(
+    ("binding", "reply"),
+    [
+        (binding, reply)
+        for binding in ("http", "rpc", "sse")
+        for reply in ("message", "missing_context", "task", "poll")
+        if (binding, reply) != ("sse", "poll")
+    ],
+)
+async def test_followup_rejects_a_different_context(binding: str, reply: str) -> None:
+    run = Run(
+        "continue", "op", "original", a2a_rpc=binding != "http", stream_events=binding == "sse"
+    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        polling = request.method == "GET" or json.loads(request.content).get("method") == "GetTask"
+        result: dict[str, Any]
+        if polling:
+            result = {
+                "id": "remote",
+                "contextId": "foreign",
+                "status": {"state": "TASK_STATE_COMPLETED"},
+                "artifacts": [{"parts": [{"text": "unrelated"}]}],
+            }
+        elif reply in {"message", "missing_context"}:
+            message = {"messageId": "reply", "role": "ROLE_AGENT", "parts": [{"text": "secret"}]}
+            if reply == "message":
+                message["contextId"] = "foreign"
+            result = {"message": message}
+        else:
+            result = {
+                "task": {
+                    "id": "remote",
+                    "contextId": "original" if reply == "poll" else "foreign",
+                    "status": {
+                        "state": "TASK_STATE_WORKING" if reply == "poll" else "TASK_STATE_COMPLETED"
+                    },
+                    "artifacts": [{"parts": [{"text": "unrelated"}]}],
+                }
+            }
+        if binding == "sse":
+            return httpx.Response(
+                200, headers={"Content-Type": "text/event-stream"}, text=event(result)
+            )
+        if binding == "rpc":
+            result = {"jsonrpc": "2.0", "id": "op", "result": result}
+        return httpx.Response(200, json=result)
+
+    async with httpx.AsyncClient(
+        base_url="https://service", transport=httpx.MockTransport(respond)
+    ) as client:
+        with pytest.raises(ValueError):
+            await a2a.execute(client, run)
+    assert run.session == "original"
+    if reply == "poll":
+        assert run.remote_id == "remote"

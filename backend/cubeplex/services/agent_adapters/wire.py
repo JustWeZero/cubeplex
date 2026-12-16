@@ -100,3 +100,10 @@ def identifier(value: object) -> str:
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", value):
         raise ValueError("Invalid remote identifier")
     return value
+
+
+def match_identifier(expected: str | None, value: object) -> str:
+    current = identifier(value)
+    if expected is not None and current != expected:
+        raise ValueError("Remote identifier changed")
+    return current

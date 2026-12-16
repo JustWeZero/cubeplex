@@ -276,6 +276,8 @@ For A2A, the worker reads `.well-known/agent-card.json` under the configured end
 
 The JSON-RPC adapter accepts text only. With `HTTP+JSON`, you can send one managed text version up to 1 MiB as `attachment` with `file_id` and `version` when `allow_attachment` is true and the card declares `text/plain`. If the binding allows attachments but the selected service cannot accept one, the worker stops before sending the message or file. The external status reports `state=denied` and `reason=attachment_unsupported`.
 
+When continuing a Dify or A2A conversation, the worker checks the original session and the identifiers supplied in the reply. If they conflict or the final reply loses the session, the worker keeps the original binding, reports `unknown` and publishes no result.
+
 Check `GET /tasks/{child_id}/external` separately from the local task. `remote_id_received` reports whether the worker has a remote ID. The service may have started work even if this field is false. Local cancellation stops publication. Only a confirmed remote cancellation sets the external state to `cancelled`. If the state is `unknown`, reconcile with the provider before issuing another request. Automatic retries are blocked.
 
 For authenticated inbound access, set `public_base_url` and use `/tasks/{parent_id}/a2a/{agent_id}` under the same workspace API. The parent owner can read `GET /.well-known/agent-card.json`, send one `ROLE_USER` text part with `POST /message:send`, poll `GET /tasks/{id}` and cancel with `POST /tasks/{id}:cancel`. This subset does not accept files or push notifications. Validate these behaviors on your target deployment before enabling production traffic.

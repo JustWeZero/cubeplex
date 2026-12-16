@@ -218,6 +218,8 @@ Dify 的 API 地址以 `/v1` 结尾，类型可选 `workflow`、`chatflow` 或 `
 
 JSON-RPC 适配器仅接受文本。使用 `HTTP+JSON` 时，若 `allow_attachment` 为 true 且能力卡声明支持 `text/plain`，可通过含 `file_id` 和 `version` 的 `attachment` 发送一个不超过 1 MiB 的受管文本版本。若绑定允许附件，但目标服务不支持，Worker 会在发送消息或文件前停止。外部状态返回 `state=denied` 和 `reason=attachment_unsupported`。
 
+续聊 Dify 或 A2A 会话时，Worker 会核对原会话和响应中的标识。若标识冲突或最终答复缺失原会话标识，Worker 会保留原绑定，报告 `unknown`，并停止发布成果。
+
 通过 `GET /tasks/{child_id}/external` 单独查询远端状态。`remote_id_received` 表示 Worker 是否已收到远端 ID。即便该字段为 false，服务也可能已经开始执行。本地取消会阻止发布成果。只有收到远端取消确认，外部状态才会变为 `cancelled`。状态为 `unknown` 时，请先与服务方核实再发起新请求。系统禁止自动重试。
 
 如需允许已认证的入站请求，请设置 `public_base_url`，使用同一工作空间 API 下的 `/tasks/{parent_id}/a2a/{agent_id}`。父任务所有者可通过 `GET /.well-known/agent-card.json` 读取能力卡，通过 `POST /message:send` 发送一个 `ROLE_USER` 文本片段，通过 `GET /tasks/{id}` 轮询，通过 `POST /tasks/{id}:cancel` 取消。此接口不接受文件或推送通知。开放生产流量前，请在目标部署上验证这些行为。

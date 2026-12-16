@@ -116,6 +116,26 @@ async def test_agent_message_replacement_does_not_publish_prior_content() -> Non
         assert await dify.execute(client, "agent", Run("query", "op")) == "released"
 
 
+@pytest.mark.parametrize("kind", ["agent", "chatflow"])
+@pytest.mark.parametrize(
+    ("position", "field"),
+    [(0, "conversation_id"), (1, "conversation_id"), (2, "conversation_id"), (1, "message_id")],
+)
+async def test_continuation_rejects_foreign_frames(kind: str, position: int, field: str) -> None:
+    events = [
+        {"event": "message", "message_id": "msg", "answer": "a"},
+        {"event": "message", "message_id": "msg", "answer": "b"},
+        {"event": "message_end", "message_id": "msg"},
+    ]
+    events[position][field] = "foreign"
+    run = Run("follow-up", "op", session="session")
+    async with stream(*events) as client:
+        with pytest.raises(ValueError):
+            await dify.execute(client, kind, run)
+    assert run.session == "session"
+    assert run.remote_id == "task"
+
+
 @pytest.mark.parametrize("kind", ["agent", "chatflow", "workflow"])
 async def test_explicit_error_is_a_terminal_rejection_even_without_a_task_id(kind: str) -> None:
     async with stream({"event": "error", "task_id": None}) as client:

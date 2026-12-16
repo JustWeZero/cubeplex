@@ -74,9 +74,9 @@ async def test_chat_end_required_before_publishing_text() -> None:
         with pytest.raises(ValueError):
             await dify.execute(client, "chatflow", run)
         assert run.remote_id == "task"
-        data += 'data: {"event":"message_end","conversation_id":"new"}\n\n'
+        data += 'data: {"event":"message_end","conversation_id":"old"}\n\n'
         assert await dify.execute(client, "agent", run) == "hello"
-        assert run.session == "new"
+        assert run.session == "old"
 
 
 async def test_hermes_independent_run_and_status() -> None:

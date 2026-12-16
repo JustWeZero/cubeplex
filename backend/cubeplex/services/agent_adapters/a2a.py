@@ -4,7 +4,15 @@ from typing import Any
 
 import httpx
 
-from .wire import Rejected, Run, document, event_documents, identifier, read_document
+from .wire import (
+    Rejected,
+    Run,
+    document,
+    event_documents,
+    identifier,
+    match_identifier,
+    read_document,
+)
 
 
 class UnsupportedAttachment(PermissionError):
@@ -96,16 +104,29 @@ def _text(parts: list[dict[str, Any]]) -> str:
 
 
 def _reply(message: dict[str, Any], run: Run) -> str:
-    if message["role"] != "ROLE_AGENT":
+    if message["role"] != "ROLE_AGENT" or message.get("taskId") != run.remote_id:
         raise ValueError("Unexpected sender")
-    run.session = identifier(message["contextId"]) if message.get("contextId") else None
-    return _text(message["parts"])
+    text = _text(message["parts"])
+    if run.session is not None or message.get("contextId") is not None:
+        run.session = match_identifier(run.session, message.get("contextId"))
+    return text
 
 
-def _completed(task: dict[str, Any]) -> bool:
+def _completed(task: dict[str, Any], run: Run) -> bool:
+    context = task.get("contextId")
+    if run.session is not None or context is not None:
+        run.session = match_identifier(run.session, context)
+    message = task["status"].get("message")
+    if message is not None and (
+        message.get("taskId", run.remote_id) != run.remote_id
+        or message.get("contextId", run.session) != run.session
+    ):
+        raise ValueError("Unexpected status message")
     state = task["status"]["state"]
     if state in {"TASK_STATE_REJECTED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED"}:
         raise Rejected
+    if run.session is None:
+        raise ValueError("Missing task context")
     if state in {"TASK_STATE_SUBMITTED", "TASK_STATE_WORKING"}:
         return False
     if state != "TASK_STATE_COMPLETED":
@@ -113,8 +134,7 @@ def _completed(task: dict[str, Any]) -> bool:
     return True
 
 
-def _output(task: dict[str, Any], run: Run) -> str:
-    run.session = identifier(task["contextId"])
+def _output(task: dict[str, Any]) -> str:
     return _text([part for artifact in task["artifacts"] for part in artifact["parts"]])
 
 
@@ -139,9 +159,8 @@ async def _stream(client: httpx.AsyncClient, run: Run, message: dict[str, Any]) 
             if "task" in result and not run.remote_id:
                 task = result["task"]
                 await run.accept(task["id"])
-                if _completed(task):
-                    return _output(task, run)
-                run.session = identifier(task["contextId"])
+                if _completed(task, run):
+                    return _output(task)
                 continue
             update = result.get("statusUpdate") or result.get("artifactUpdate")
             if (
@@ -152,7 +171,7 @@ async def _stream(client: httpx.AsyncClient, run: Run, message: dict[str, Any]) 
             ):
                 raise ValueError("Unexpected task update")
             if "statusUpdate" in result:
-                if not _completed(update):
+                if not _completed(update, run):
                     continue
                 if not artifacts or incomplete:
                     raise ValueError("Incomplete artifact")
@@ -191,7 +210,7 @@ async def execute(client: httpx.AsyncClient, run: Run) -> str:
         return _reply(result["message"], run)
     task = result["task"]
     remote = await run.accept(task["id"])
-    while not _completed(task):
+    while not _completed(task, run):
         await asyncio.sleep(1)
         if run.a2a_rpc:
             task = await _rpc(client, run, "GetTask", {"id": remote})
@@ -199,4 +218,4 @@ async def execute(client: httpx.AsyncClient, run: Run) -> str:
             task = await document(client, f"tasks/{remote}")
         if task["id"] != remote:
             raise ValueError("Task identifier changed")
-    return _output(task, run)
+    return _output(task)
