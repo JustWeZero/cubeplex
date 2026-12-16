@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';
+                 img-src data:; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>{{ schema.info.title }} · 接口手册</title>
+  <style>{% include "api-reference.css" %}</style>
+</head>
+<body>
+  <header>
+    <button id="menu" aria-controls="sidebar" aria-expanded="false">目录</button>
+    <a class="brand" href="#guide/start">
+      <svg aria-hidden="true" viewBox="0 0 64 64" width="28" height="28">
+        <path stroke="var(--brand-mark-primary)" stroke-width="4" stroke-linejoin="round"
+              d="M32 7 55 20 32 33 9 20 32 7Z"/>
+        <path stroke-width="4" d="m10 32 22 12.5L54 32M10 43.5 32 56l22-12.5"/>
+      </svg>
+      CubePlex
+    </a>
+    <span class="heading" id="heading">接口手册</span>
+    <span class="version">v{{ schema.info.version }}</span>
+    <div class="actions">
+      <button id="language" lang="en">English</button>
+      <button id="download" class="primary">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16">
+          <path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/>
+        </svg>
+        <span>导出 OpenAPI</span>
+      </button>
+    </div>
+  </header>
+  <div id="layout">
+    <aside id="sidebar">
+      <label class="search">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="17" height="17">
+          <circle cx="10.5" cy="10.5" r="7"/>
+          <path d="m16 16 5 5"/>
+        </svg>
+        <input id="query" type="search" aria-keyshortcuts="/" autocomplete="off">
+        <kbd>/</kbd>
+      </label>
+      <div id="count" role="status"></div>
+      <nav id="navigation"></nav>
+    </aside>
+    <div id="reader">
+      <main id="content" tabindex="-1"></main>
+      <nav id="outline"></nav>
+    </div>
+  </div>
+  <noscript>请启用 JavaScript 阅读本地手册。Enable JavaScript to read this offline guide.</noscript>
+  {% include "api-guide.html" %}
+  <script id="openapi" type="application/json">{{ schema | tojson }}</script>
+  <script>{% include "api-reference.js" %}</script>
+</body>
+</html>

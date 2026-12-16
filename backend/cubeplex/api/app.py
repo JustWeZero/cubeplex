@@ -113,43 +113,8 @@ async def _stop_sandbox_background_tasks(
         logger.info("Background task coordinator stopped")
 
 
-@asynccontextmanager
-async def lifespan(_app: FastAPI):  # type: ignore
-    """
-    Application lifespan manager.
-    Handles startup and shutdown events.
-    """
-    # ==================== Startup ====================
-    log.init()
-    logger.info("Application starting up")
-    validate_auth_secrets()
-    validate_sandbox_config()
-    _app.state.encryption_backend = _build_encryption_backend()
-    _app.state.mcp_user_token_signer = _build_mcp_user_token_signer()
-
-    # Build the process-level cubeloop Tracer once (None when tracing is disabled
-    # or unavailable). Each run attaches/detaches it via cubeloop.tracing.trace;
-    # it is shut down in the shutdown phase below.
-    from cubeplex.agents.tracing import build_tracer
-
-    _app.state.tracer = build_tracer()
-
-    from cubeplex.audit.sink import NoOpAuditSink
-
-    _app.state.audit_sink = NoOpAuditSink()
-
-    # NOTE: we deliberately do NOT install signal handlers here. Uvicorn's
-    # own SIGTERM / SIGINT handlers trigger graceful shutdown, which awaits
-    # this lifespan's shutdown phase below. Drain happens there. Installing
-    # our own handlers via loop.add_signal_handler shadowed uvicorn's
-    # handlers and prevented the shutdown sequence from ever firing — the
-    # process would log "entering drain mode" and then sit forever because
-    # uvicorn never learned the signal arrived.
-    #
-    # Double Ctrl-C in dev: uvicorn already handles this natively
-    # (the second SIGINT flips force_exit and tears the server down).
-
-    # Bind plugin registry; mount AuthProvider routers.
+def mount_plugin_routes(_app: FastAPI) -> None:
+    """Register the installed edition's routes for both startup and offline export."""
     from typing import cast
 
     from cubeplex.plugins import ensure_registry_bound, get_registry
@@ -204,6 +169,45 @@ async def lifespan(_app: FastAPI):  # type: ignore
             _pkg = type(_route_ext).__module__.split(".")[0]
             _app.include_router(_route_ext_router, prefix=f"/api/v1/_extensions/{_pkg}")
     logger.info("Mounted {} RouteExtension(s)", len(_reg.get_route_extensions()))
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):  # type: ignore
+    """
+    Application lifespan manager.
+    Handles startup and shutdown events.
+    """
+    # ==================== Startup ====================
+    log.init()
+    logger.info("Application starting up")
+    validate_auth_secrets()
+    validate_sandbox_config()
+    _app.state.encryption_backend = _build_encryption_backend()
+    _app.state.mcp_user_token_signer = _build_mcp_user_token_signer()
+
+    # Build the process-level cubeloop Tracer once (None when tracing is disabled
+    # or unavailable). Each run attaches/detaches it via cubeloop.tracing.trace;
+    # it is shut down in the shutdown phase below.
+    from cubeplex.agents.tracing import build_tracer
+
+    _app.state.tracer = build_tracer()
+
+    from cubeplex.audit.sink import NoOpAuditSink
+
+    _app.state.audit_sink = NoOpAuditSink()
+
+    # NOTE: we deliberately do NOT install signal handlers here. Uvicorn's
+    # own SIGTERM / SIGINT handlers trigger graceful shutdown, which awaits
+    # this lifespan's shutdown phase below. Drain happens there. Installing
+    # our own handlers via loop.add_signal_handler shadowed uvicorn's
+    # handlers and prevented the shutdown sequence from ever firing — the
+    # process would log "entering drain mode" and then sit forever because
+    # uvicorn never learned the signal arrived.
+    #
+    # Double Ctrl-C in dev: uvicorn already handles this natively
+    # (the second SIGINT flips force_exit and tears the server down).
+
+    mount_plugin_routes(_app)
 
     # No worker or queue consumer may start until every legacy lifecycle row
     # has a public task/event identity. This is the single-writer cutover gate.
@@ -687,7 +691,13 @@ def create_app(
         description="AI Agent System Backend",
         version="0.11.0",
         lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
     )
+
+    from cubeplex.api.docs import mount_api_docs
+
+    mount_api_docs(app)
 
     # Store DI factories for route handlers
     app.state.sandbox_factory = sandbox_factory

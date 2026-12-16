@@ -62,6 +62,7 @@ dependencies = [
     "cubepod>=0.8.0",
     "celery[redis]>=5.7.0",
     "openai>=2.40.0",
+    "fastapi-standalone-docs==0.3.0",
 ]
 
 [project.optional-dependencies]

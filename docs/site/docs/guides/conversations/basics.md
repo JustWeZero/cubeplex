@@ -278,6 +278,29 @@ Check `GET /tasks/{child_id}/external` separately from the local task. `remote_i
 
 For authenticated inbound access, set `public_base_url` and use `/tasks/{parent_id}/a2a/{agent_id}` under the same workspace API. The parent owner can read `GET /.well-known/agent-card.json`, send one `ROLE_USER` text part with `POST /message:send`, poll `GET /tasks/{id}` and cancel with `POST /tasks/{id}:cancel`. This subset does not accept files or push notifications. Validate these behaviors on your target deployment before enabling production traffic.
 
+### Connect a Dify app on an isolated network
+
+Use the HTTPS API address of a self-hosted Dify deployment, for example `https://dify.internal.example/v1`. Store each app's API key as a separate `agent_adapter` credential. Configure Dify's models, embedding services, tools, knowledge sources and workflow nodes to use internal services only. Block public network access from both systems and verify the workflow with an internal test input. A local Dify endpoint alone does not guarantee offline execution.
+
+Before sending content, the worker reads `GET /info` and [`GET /parameters`](https://docs.dify.ai/en/api-reference/applications/get-app-parameters). The adapter rejects attachments and cannot supply additional required form fields.
+
+| Binding | Published app | Input and result |
+| --- | --- | --- |
+| `workflow` | Workflow | Set `variable` to the exact `text-input` or `paragraph` field name, for example `variable: url`. Respect the published length limit. The worker calls `/workflows/run` and returns the completed workflow's JSON outputs. |
+| `chatflow` | Chatflow (`advanced-chat`) | Sends the question to `/chat-messages`. When a workflow starts, the worker waits for both the reply and a successful workflow end. |
+| `agent` | Agent (`agent`) | Uses `/chat-messages`. A final full answer replaces the streamed fragments. |
+
+For either chat binding, use `continue_task_id` after a successful reply. The worker reuses the remote user and conversation. [Stream errors](https://docs.dify.ai/en/api-reference/guides/streaming) can arrive after HTTP 200. A broken stream or a stop receipt alone leaves the remote outcome `unknown`. No partial answer becomes a result.
+
+Check the optional `reason` in the external task status. For `dify_credentials`, check the app key and Dify's access restrictions. For `dify_binding`, check the API base, app mode, input name, required fields and length. For `dify_quota`, check Dify and its model provider's quota. For `dify_concurrency`, check current load. For `dify_provider`, `dify_model` or `dify_completion`, check the published app's model settings. The API returns only recognized categories from [Dify errors](https://docs.dify.ai/en/api-reference/guides/errors). Inspect the provider's run history for details.
+
+To test with an independent worker, use three dedicated read-only apps, a Workflow accepting a text field named `url` and two chat apps without required fields. Use a Chatflow that runs long enough to cancel. Store the app keys in a private UTF-8 file outside the repository. Start each line with `dify workflow`, `dify chatflow` or `dify agent`, followed by a colon and the key. Configure a separate Redis broker in `multi_agent.broker_url` and choose one test environment.
+
+- **Offline** — Set `CUBEPLEX_TEST_DIFY_LOOPBACK_ENDPOINT=http://127.0.0.1:8080/v1` (adjust the port) and `CUBEPLEX_TEST_DIFY_LOOPBACK_KEY_FILE` to the local test key file. The Workflow receives the literal text `offline-test`. Keep the Cloud variable unset.
+- **Dify Cloud** — Requires internet access and may incur charges. Set only `CUBEPLEX_TEST_DIFY_CLOUD_KEY_FILE` to a separate Cloud test key file. The worker sends synthetic questions and the sample URL `https://example.com/` to `https://api.dify.ai/v1`.
+
+From `backend/`, run `uv run pytest -m real_llm tests/e2e/test_dify_worker.py --no-cov`. Without an explicit key file, the tests are skipped.
+
 ### Check a local A2A test server
 
 For a dedicated A2A 1.0 JSON-RPC test server at `http://127.0.0.1:9999/`, set `kind: a2a`, `allow_loopback_http: true`, `allow_anonymous: true` and `timeout_seconds: 60` on the binding. Omit `credential_id`. The worker and the service must share the same network namespace.

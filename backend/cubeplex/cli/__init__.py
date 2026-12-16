@@ -3,6 +3,7 @@
 Subcommands:
 
 - ``cubeplex admin grant-admin / revoke-admin`` — operator user-role mgmt
+- ``cubeplex export-api-docs`` — portable API reference and OpenAPI schema
 - ``cubeplex seed-mcp-templates`` — idempotently upsert the v1 MCP
   connector templates into the database; reads
   ``CUBEPLEX_MCP_OAUTH__<SLUG>__CLIENT_ID/SECRET`` for connectors that
@@ -17,6 +18,7 @@ Both invocations work:
 import click
 
 from cubeplex.cli.admin import admin_group
+from cubeplex.cli.export_api_docs import export_api_docs
 from cubeplex.cli.seed_mcp_templates import seed_mcp_templates
 
 
@@ -26,4 +28,5 @@ def main() -> None:
 
 
 main.add_command(admin_group)
+main.add_command(export_api_docs)
 main.add_command(seed_mcp_templates)

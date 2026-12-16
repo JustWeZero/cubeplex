@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy"
+        content="connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:">
+  <title>{{ title }} - Swagger UI</title>
+  <link rel="stylesheet" href="{{ root }}/docs/assets/swagger/swagger-ui.css">
+  <link rel="icon" href="{{ root }}/docs/assets/fastapi/favicon.png">
+</head>
+<body>
+  <nav style="max-width: 1460px; margin: 16px auto; padding: 0 20px; font: 14px system-ui">
+    <a href="{{ root }}/docs/offline" download>下载离线接口手册 · Download offline API guide</a>
+  </nav>
+  <div id="swagger-ui"></div>
+  <script src="{{ root }}/docs/assets/swagger/swagger-ui-bundle.js"></script>
+  <script>
+    const ui = SwaggerUIBundle({
+      dom_id: "#swagger-ui",
+      url: {{ schema | tojson }},
+      oauth2RedirectUrl: location.origin + {{ redirect | tojson }},
+      layout: "BaseLayout",
+      deepLinking: true,
+      showExtensions: true,
+      showCommonExtensions: true,
+      "validatorUrl": null,
+      showMutatedRequest: false,
+      requestInterceptor(request) {
+        const url = new URL(request.url, location.href);
+        if (url.origin !== location.origin) throw new Error("Use the local API only.");
+        if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method?.toUpperCase())) {
+          const name = {{ csrf_cookie | tojson }} + "=";
+          const cookie = document.cookie.split("; ").find(value => value.startsWith(name));
+          if (cookie) request.headers["X-CSRF-Token"] = cookie.slice(name.length);
+        }
+        return request;
+      }
+    });
+  </script>
+</body>
+</html>
