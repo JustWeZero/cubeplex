@@ -123,6 +123,13 @@ REGISTRY=your-registry.example.com REPO=cubeplex \
 | `TAG` | `<YYMMDD>-<branch>-<short-sha>` | 镜像 tag（也可以作为脚本的第 1 个 positional 参数）。 |
 | `TARGET` | `backend frontend` | 空格分隔的目标列表；也支持 `sandbox` 和 `egress-webhook`。 |
 | `PUSH_LATEST` | `false` | 设为 `true` 时额外推送 `latest`。 |
+| `NEXT_PUBLIC_MCP_ALLOW_REMOTE_ICONS` | 未设置 | 构建前端时设为 `false`，关闭远程 MCP 图标。 |
+
+### 离线集群
+
+安装前完成[离线部署检查](./backend-config.md#离线部署)。将 Chart 和沙箱所需的全部镜像同步到内网仓库，或预装到每个节点。设置 `tempo.enabled: false`。使用独立 Worker 时，启用 `workers.enabled`，将 `workers.brokerSecret` 指向含专用 Redis broker 地址键 `broker_url` 的 Secret，并配置 `backend.configOverrides.multi_agent`。
+
+如果使用[内网 CA 证书](./backend-config.md#内网-ca-证书)，通过清单补丁将 ConfigMap 中的公开 PEM 证书包只读挂载到 backend、dispatcher、interactive 和 worker 容器，也可以将证书包放入共用后端镜像。把 `backend.configOverrides.multi_agent.ca_file` 设为容器内路径。仅设置路径不会安装证书文件。将[适配器令牌](./backend-config.md#适配器凭据)存入组织凭据库。
 
 ### 网络镜像源参数
 

@@ -21,6 +21,7 @@ from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, 
 from cubeplex.services.credential import CredentialService
 from cubeplex.services.orchestration.files import authorized_version, record_transfer
 from cubeplex.services.orchestration.tasks import TaskScope
+from cubeplex.services.orchestration.tls import multi_agent_ssl_context
 
 from . import a2a, cancel, dify, hermes, probe
 from .registry import Binding, Operations, resolve
@@ -151,6 +152,7 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
         async with httpx.AsyncClient(
             base_url=item.endpoint,
             timeout=httpx.Timeout(20, read=item.timeout_seconds),
+            verify=multi_agent_ssl_context(),
             trust_env=False,
             follow_redirects=False,
             event_hooks={"request": [before_send]},

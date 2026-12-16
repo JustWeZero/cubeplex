@@ -17,6 +17,7 @@
 #   TARGET              "backend", "frontend", "sandbox", or
 #                       "egress-webhook" (space-separated; default both app images)
 #                       (default both)
+#   NEXT_PUBLIC_MCP_ALLOW_REMOTE_ICONS  Set false for an offline frontend build.
 #
 #   --- mirror knobs (defaults pass nothing → Dockerfile uses upstream) ---
 #
@@ -112,12 +113,18 @@ for target in $TARGETS; do
     deploy/images/sandbox/stage-fonts.sh
   fi
 
+  target_args=("${BUILD_ARGS[@]}")
+  remote_icons="${NEXT_PUBLIC_MCP_ALLOW_REMOTE_ICONS:-}"
+  if [[ "$target" == "frontend" && -n "$remote_icons" ]]; then
+    target_args+=(--build-arg "NEXT_PUBLIC_MCP_ALLOW_REMOTE_ICONS=$remote_icons")
+  fi
+
   echo
   echo "==> docker build $image  (using $dockerfile)"
   docker build \
     --file "$dockerfile" \
     --tag "$image" \
-    "${BUILD_ARGS[@]}" \
+    "${target_args[@]}" \
     "$context"
   echo "==> docker push $image"
   docker push "$image"

@@ -4,6 +4,8 @@ default:
   debug: false
   multi_agent:
     workspace_ids: []
+    # Additional PEM roots for external adapters and allowlisted worker models.
+    ca_file: null
     max_queued_per_workspace: 32
     attempt_timeout_seconds: 900
     model_read_timeout_seconds: 600

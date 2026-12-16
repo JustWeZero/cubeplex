@@ -20,6 +20,11 @@ The sandbox image is built independently by
 `.github/workflows/sandbox-image.yml` and is selected separately by the release
 process. Existing sandbox E2E workflows are not part of image publication.
 
+For networks without internet access, the repository includes the
+[offline checklist](../docs/site/docs/deployment/backend-config.md#isolated-deployments)
+and [离线部署检查](../docs/site/i18n/zh-Hans/docusaurus-plugin-content-docs/current/deployment/backend-config.md#离线部署).
+They cover image staging, internal model endpoints, adapter credentials and private CAs.
+
 ## Layout
 
 ```

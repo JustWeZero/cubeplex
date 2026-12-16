@@ -185,7 +185,7 @@ Worker 提问时，刷新后仍可看到问题表单。点击**提交**将答复
 
 ## 委派给外部服务
 
-出站调用和入站 A2A 请求各自默认关闭。管理员可在 API 与 Worker 的后端环境配置中加入以下设置。替换示例 ID 和地址，将 Bearer 令牌存入组织凭据库中类型为 `agent_adapter` 的条目，只启用所需方向。已发布角色的当前访问策略仍然生效。
+出站调用和入站 A2A 请求各自默认关闭。管理员可在 API 与 Worker 的后端环境配置中加入以下设置。替换示例 ID 和地址，只启用所需方向。使用[适配器凭据命令](../../deployment/backend-config.md#适配器凭据)将令牌存入工作空间所属组织的凭据库，条目类型为 `agent_adapter`，将返回的引用填入 `credential_id`。已发布角色的当前访问策略仍然生效。
 
 ```yaml
 multi_agent:
@@ -209,6 +209,8 @@ multi_agent:
 Dify 的 API 地址以 `/v1` 结尾，类型可选 `workflow`、`chatflow` 或 `agent`。Workflow 接收一个文本输入，默认名为 `query`，可通过 `variable` 修改。独立的 Runs 服务使用 `hermes`，A2A 1.0 的 `HTTP+JSON` 或 `JSONRPC` 服务使用 `a2a`。Worker 先通过只读 GET 检查服务能力，再发送任务。服务方管理当前生效的配置。
 
 每个绑定默认要求 HTTPS 和凭据。对于与 Worker 部署在同一主机上的可信服务，可设置 `allow_loopback_http: true`，仅允许通过 `127.0.0.1` 或 `[::1]` 使用 HTTP。回环地址上的 A2A 服务还可设置 `allow_anonymous: true` 并省略 `credential_id`。工作空间、角色和成员白名单仍然生效。Worker 忽略环境代理并拒绝重定向。若响应数据间隔较长，可在绑定中设置 `timeout_seconds`（1–900 秒，默认 20 秒）。Worker 的执行期限仍然生效。
+
+如果服务使用[内网 CA 证书](../../deployment/backend-config.md#内网-ca-证书)，请在部署配置中设置 `multi_agent.ca_file`，并使用服务器证书涵盖的域名或 IP 地址。
 
 在 `/api/v1/ws/{workspace_id}` 下调用 `POST /tasks/{parent_id}/external`，传入 `target`（例如 `writer`）、`agent_id`、`client_message_id` 和 `content`。默认仅发送明确指定的文本和必要的协议标识。若同一根任务下已完成的任务使用相同绑定且有远端会话，可通过 `continue_task_id` 续聊。实时追加与回调均关闭。
 

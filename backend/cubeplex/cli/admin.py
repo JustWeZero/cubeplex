@@ -1,4 +1,4 @@
-"""cubeplex admin subcommands: grant-admin / revoke-admin / disable-sso / list-sso."""
+"""Operator commands for organization administrators."""
 
 import asyncio
 import sys
@@ -7,6 +7,7 @@ import click
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from cubeplex.cli.adapter_credential import adapter_credential
 from cubeplex.db import async_session_maker
 from cubeplex.models import Organization, OrgRole, User
 from cubeplex.models.sso_connection import SSOConnection
@@ -16,6 +17,9 @@ from cubeplex.repositories import OrganizationMembershipRepository
 @click.group(name="admin")
 def admin_group() -> None:
     """Operator-level admin commands."""
+
+
+admin_group.add_command(adapter_credential)
 
 
 async def _resolve_user_and_org(

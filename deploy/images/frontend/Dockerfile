@@ -47,6 +47,7 @@ COPY frontend/scripts ./scripts
 
 RUN pnpm --filter @cubeplex/core build || true
 RUN pnpm --filter @cubeplex/ui build || true
+ARG NEXT_PUBLIC_MCP_ALLOW_REMOTE_ICONS
 RUN pnpm --filter web build
 
 

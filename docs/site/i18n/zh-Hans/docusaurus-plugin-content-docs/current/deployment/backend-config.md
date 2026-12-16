@@ -261,6 +261,54 @@ Compose 和 Helm 分别用独立的池消费 `interactive` 和 `agent,external,b
 
 发生故障时，API 不会代跑排队任务。`multi_agent.max_queued_per_workspace` 默认为 32 条排队或等待启动的交互及智能体请求。队列满后，新请求返回 429，查询和取消仍可用。派发器恢复后会核对每次尝试已保存的截止时间。回退时清空工作空间列表并重启 API，排空或取消剩余任务后再停止派发器和 Worker。保留历史和待派发记录。
 
+### 适配器凭据
+
+在目标部署的后端容器中运行运维命令。API 和 Worker 必须使用同一数据库和 `auth.vault_key`。将 `cubeplex` 替换为预期数据库名，将 `acme` 替换为工作空间所属组织的 slug。命令会核对配置和实际连接的数据库名，无法用此参数切换数据库。
+
+在不回显的提示符下输入令牌原文。每个 Dify 应用、Hermes 服务或需要认证的 A2A 服务使用独立名称。
+
+```bash
+docker compose exec backend python -m cubeplex.cli admin adapter-credential \
+  --database cubeplex --org-slug acme --name writer
+```
+
+命令只输出新建的 `cred-…` 引用。将它填入 `multi_agent.external.writer.credential_id`。重复创建同名条目会失败。若要保留引用并轮换令牌，将下面的 `cred-example` 换成现有引用。非交互运行时关闭容器 TTY，使用 `--token-stdin` 从受保护的文件或密钥管理器读取单个令牌。
+
+```bash
+docker compose exec -T backend python -m cubeplex.cli admin adapter-credential \
+  --database cubeplex --org-slug acme --rotate cred-example --token-stdin < /run/secrets/writer
+```
+
+在 Kubernetes 中运行同一条 `python -m cubeplex.cli` 命令，交互输入时在前面加上 `kubectl exec -it POD -c backend --`，从标准输入读取时使用 `kubectl exec -i POD -c backend --`。省略 `Bearer ` 前缀。请勿将令牌写进命令行参数、YAML 或日志。轮换只接受指定组织内的 `agent_adapter` 条目，会影响使用该引用的所有绑定。
+
+命令先验证现有令牌可解密，失败时保留原值。如果还要轮换凭据库密钥，请在 API 和所有 Worker 上部署以逗号分隔的密钥列表，新密钥排在首位。所有受影响的条目完成重新加密前，保留旧密钥。
+
+### 离线部署
+
+1. 将应用、基础设施、沙箱和可选解析器所需的确切版本镜像、模型权重及启动时下载的文件预装或放入内网镜像仓库。准备内网 DNS、存储，以及与实时事件缓存分开的专用 Redis broker。
+2. CubePlex 和 Dify、Hermes、A2A 服务本身都要使用内网模型。核对辅助模型、嵌入服务、知识源、工具、插件和工作流节点。移除所有服务的公网备用地址，停用不需要的集成。
+3. 将 `mcp.icons.fetch_remote` 和 `mcp.icons.allow_remote` 设为 `false`。使用 `mcp.outbound_policy: disabled` 关闭 MCP 出站请求，或用 `allowlist_only` 仅允许指定的内网主机。构建前端时设置 `NEXT_PUBLIC_MCP_ALLOW_REMOTE_ICONS=false`。运行时变量无法修改已编译的浏览器代码。前端 Dockerfile 已设置 `NEXT_TELEMETRY_DISABLED=1`。
+4. 设置 `tracing.enabled: false`，Compose 不加载 Tempo 叠加配置，Helm 设置 `tempo.enabled: false`。移除对外遥测导出配置，并检查各接入服务自身的遥测设置。
+5. 在网络边界禁止应用、Worker、沙箱和外部服务访问公网。断开公网后，验证草稿测试、一次任务委派及结果读取。检查被拒绝的流量和浏览器请求，排查遗漏的依赖。仅限制模型地址无法隔离工具或其他服务。
+
+### 内网 CA 证书
+
+使用私有模型时，按[提供商与模型预设配置](./overview.md#llm-provider-配置)填写内网 API 基础地址和实际提供的模型 ID，备用模型也只使用内网服务。下面的地址名单限制已配置提供商的调用，无法用来注册模型。两处的基础地址须一致，包括端口和路径。
+
+在 Compose 本地 YAML 的 `production` 下或 Helm 的 `backend.configOverrides` 下添加以下字段，保留现有工作空间名单和外部服务绑定。
+
+```yaml
+multi_agent:
+  allowed_model_base_urls: ["https://model.intra:8443/v1"]
+  ca_file: /etc/cubeplex/intranet-ca.pem
+```
+
+将 PEM 格式的 CA 公共证书以只读方式挂载到 API、派发器和两个 Worker 池中的上述路径，再重启各服务。不要将 CA 私钥放到这些主机上。也可以用 `CUBEPLEX_MULTI_AGENT__CA_FILE` 指定每个容器内的文件路径。请使用主机名与服务器证书匹配的 HTTPS 地址。
+
+- `ca_file` 在 HTTP 客户端默认信任的根证书之外，为 Dify、Hermes 和出站 A2A 增加信任。设置 `allowed_model_base_urls` 后，原生多智能体调用、摘要和草稿测试也使用该证书。单智能体对话、模型发现和通用提供商检查仍使用各自的信任配置。
+- 客户端仍校验证书链与主机名，忽略环境代理并拒绝重定向。配置的证书文件不可读或无效时，受影响的客户端会在发送请求前停止。省略该设置可使用默认信任库。TLS 失败后不会改用明文 HTTP 重试。
+- 在隔离测试环境的 `backend/` 下运行 `uv run pytest tests/e2e/test_multi_agent_tls.py --no-cov`，通过临时 CA 和回环 HTTPS 服务验证客户端。随后使用草稿测试和已获授权的外部任务核实实际内网服务。
+
 ### 内网慢模型
 
 为 API、派发器和两个 Worker 池设置相同的配置并重启。以下示例允许本地模型连续静默 660 秒，每次尝试总计可用 20 分钟。

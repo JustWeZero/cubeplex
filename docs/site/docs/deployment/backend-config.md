@@ -279,6 +279,54 @@ Retry with the same ID, content and routing fields. Changing the target on a ret
 
 During outages the API never runs queued work. The default `multi_agent.max_queued_per_workspace` is 32 queued or blocked interactive and agent requests. A full queue rejects new requests with 429. Reads and cancellation remain available. The dispatcher checks each saved deadline when it resumes. To roll back, clear the workspace list and restart the API. Drain or cancel remaining work before stopping the dispatcher and workers. Retain the history and pending deliveries.
 
+### Adapter credentials
+
+Run the operator command in a backend container connected to the intended deployment. The API and workers must share the database and `auth.vault_key`. Replace `cubeplex` with the expected database name and `acme` with the slug of the organization that owns the workspace. The command checks the configured and connected database names. It cannot select a different database.
+
+Enter the raw token at the hidden prompt. Use a distinct name for each Dify app, Hermes server or authenticated A2A service.
+
+```bash
+docker compose exec backend python -m cubeplex.cli admin adapter-credential \
+  --database cubeplex --org-slug acme --name writer
+```
+
+The command prints only the new `cred-…` reference. Copy it to `multi_agent.external.writer.credential_id`. Creating the same name again fails. To rotate the token in place, replace `cred-example` below with the existing reference. For non-interactive use, redirect one token from a protected file or a secret manager with `--token-stdin` and disable the container TTY.
+
+```bash
+docker compose exec -T backend python -m cubeplex.cli admin adapter-credential \
+  --database cubeplex --org-slug acme --rotate cred-example --token-stdin < /run/secrets/writer
+```
+
+On Kubernetes, run the same `python -m cubeplex.cli` command with `kubectl exec -it POD -c backend --` for the prompt or `kubectl exec -i POD -c backend --` for stdin. Omit the `Bearer ` prefix. Keep tokens out of arguments, YAML and logs. Rotation accepts only an `agent_adapter` entry in the named organization and affects every binding using that reference.
+
+The command must be able to decrypt the current token before replacing it. If you are also rotating vault keys, deploy the new key first in the comma-separated list and keep the old key available on the API and all workers until every affected entry has been re-encrypted.
+
+### Isolated deployments
+
+1. Mirror or preload the exact application, infrastructure, sandbox and optional parser images, model weights and any files fetched at startup. Provide internal DNS, storage and a dedicated Redis broker separate from the live event cache.
+2. Use internal model endpoints for CubePlex and for Dify, Hermes and A2A services themselves. Check auxiliary models, embeddings, knowledge sources, tools, plugins and workflow nodes. Remove public fallbacks and disable unused integrations on every service.
+3. Set `mcp.icons.fetch_remote` and `mcp.icons.allow_remote` to `false`. Disable MCP outbound requests with `mcp.outbound_policy: disabled` or use `allowlist_only` for approved internal hosts. Build the frontend with `NEXT_PUBLIC_MCP_ALLOW_REMOTE_ICONS=false`. A runtime variable cannot change the compiled browser bundle. The frontend Dockerfile already sets `NEXT_TELEMETRY_DISABLED=1`.
+4. Set `tracing.enabled: false`, omit the Compose Tempo overlay or set Helm `tempo.enabled: false`, and remove external telemetry exporters. Check each connected service's own telemetry settings.
+5. Block public egress for the application, workers, sandboxes and remote services at the network boundary. Verify a draft, one delegated task and its result with internet access blocked. Check denied traffic and browser requests for unexpected dependencies. Model URL restrictions alone cannot isolate tools or other services.
+
+### Private CA certificates
+
+For a private model, configure the [provider and model presets](./overview.md#llm-provider-configuration) with the internal API base, the served model ID and internal fallbacks only. The URL list below restricts requests to existing providers. It does not register a model. Use the same base URL, including the port and path, in both places.
+
+Add these fields under `production` in the Compose local YAML or under `backend.configOverrides` in Helm. Keep the existing workspace list and external bindings.
+
+```yaml
+multi_agent:
+  allowed_model_base_urls: ["https://model.intra:8443/v1"]
+  ca_file: /etc/cubeplex/intranet-ca.pem
+```
+
+Mount the public CA certificates in PEM format read-only at that path in the API, dispatcher and both worker pools, then restart them. Keep private keys off these hosts. You can also set `CUBEPLEX_MULTI_AGENT__CA_FILE` to the path inside each container. Use HTTPS URLs whose hostnames match the server certificates.
+
+- `ca_file` adds trust to the normal HTTP client roots for Dify, Hermes and outbound A2A. It also applies to native multi-agent calls, summaries and draft tests when `allowed_model_base_urls` is set. Single-agent chats, model discovery and general provider checks keep their own trust settings.
+- The clients still verify the certificate chain and hostname, ignore environment proxies and refuse redirects. An unreadable or invalid bundle blocks the affected clients before they send requests. Omit the setting to use normal trust. No connection retries over plain HTTP follow a TLS failure.
+- In an isolated test environment, run `uv run pytest tests/e2e/test_multi_agent_tls.py --no-cov` from `backend/` to check the client paths with a temporary CA and loopback HTTPS endpoints. Then use a draft preview and an authorized external task to check the actual internal endpoints.
+
 ### Slow models on a private network
 
 Set the same values on the API, dispatcher and both worker pools, then restart them. In this example a local model can be silent for up to 660 seconds and each attempt has a 20-minute budget.
