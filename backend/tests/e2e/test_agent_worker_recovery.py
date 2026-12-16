@@ -1,6 +1,7 @@
 """An independent worker owns the run from delivery through checkpoint commit."""
 
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -21,7 +22,9 @@ from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
 
 
-@pytest.mark.parametrize("mode", ["normal", "cancel", "ask", "pause_cancel", "steer", "delegate"])
+@pytest.mark.parametrize(
+    "mode", ["normal", "cancel", "ask", "pause_cancel", "steer", "delegate", "files"]
+)
 async def test_worker_checkpoint(
     mode: str,
     member_client: tuple[httpx.AsyncClient, str],
@@ -170,6 +173,26 @@ async def test_worker_checkpoint(
         assert child["parent_task_id"] == parent["task_id"]
         assert child["status"] == "queued"
         assert child["instance_id"] != parent["instance_id"]
+    if mode in {"normal", "files"}:
+        api = f"/api/v1/ws/{workspace}"
+        task = snapshot["tasks"][0]
+        ref = task["result_ref"]
+        result = (await client.get(f"{api}/results/{ref}")).json()
+        assert result["data"] == "worker reply"
+        assert result["producer"]["attempt_id"] == task["attempt_id"]
+        if mode == "files":
+            first, second = result["artifacts"]
+            file = first["file_id"]
+            assert second == {"file_id": file, "version": 2}
+            for version, expected in [(1, b"one"), (2, b"two")]:
+                download = await client.get(f"{api}/managed-files/{file}/versions/{version}")
+                assert download.content == expected
+            operations = (await client.get(f"{api}/file-operations?file_id={file}")).json()
+            assert [op["outcome"] for op in operations] == ["success", "conflict", "success"]
+            assert (
+                operations
+                == (await client.get(f"{api}/file-operations?task_id={task['task_id']}")).json()
+            )
     if mode == "normal":
         assert [m["content"][0]["text"] for m in snapshot["messages"]] == ["hello", "worker reply"]
 
@@ -190,6 +213,7 @@ async def test_worker_checkpoint(
         task_id = response.json()["task_id"]
         task_url = f"/api/v1/ws/{workspace}/tasks"
         output = (await client.get(f"{task_url}/{task_id}")).json()
+        assert output["result_ref"] == ref
         assert output["result"] == "worker reply"
         follow = (
             await client.post(
@@ -211,6 +235,7 @@ async def test_worker_checkpoint(
                 f"{follower}/subscribe", json={"source_task_id": task_id, "topic": "result"}
             )
         ).status_code == 200
-        assert [m["content"] for m in (await client.get(f"{follower}/messages")).json()] == [
-            "worker reply"
-        ]
+        assert [
+            json.loads(m["content"])["result_ref"]
+            for m in (await client.get(f"{follower}/messages")).json()
+        ] == [ref]

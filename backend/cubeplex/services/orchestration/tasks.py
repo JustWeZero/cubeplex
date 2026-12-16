@@ -33,7 +33,12 @@ def describe(task: AgentTask, attempt: ExecutionAttempt) -> dict[str, Any]:
         "agent_id": attempt.agent_id,
         "status": "cancelled" if task.cancelled else attempt.status,
         "goal": attempt.intent["content"],
-        "result": task.result if attempt.status == "completed" else None,
+        "result_ref": task.result_ref if attempt.status == "completed" else None,
+        "result": (
+            task.result
+            if attempt.status == "completed" and len((task.result or "").encode()) <= 4096
+            else None
+        ),
         "start_after": list(task.start_after),
         "submit_after": list(task.submit_after),
     }
@@ -164,6 +169,7 @@ class TaskScope:
         )
         self.db.add(attempt)
         task.attempt_id = attempt.id
+        task.result_ref = None
         task.result = None
         await self.db.flush()
         self.db.add(

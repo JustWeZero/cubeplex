@@ -13,6 +13,22 @@ from cubeplex.workers.celery_app import app
 def provider(*args: Any, **kwargs: Any) -> FauxProvider:
     model = FauxProvider(provider_id="worker")
     model.set_responses([faux_assistant_message([faux_text("worker reply")], stop_reason="stop")])
+    if os.getenv("MODE") == "files":
+        model.set_responses(
+            [
+                *[
+                    faux_assistant_message(
+                        faux_tool_call(
+                            "publish_file",
+                            {"name": "notes.txt", "expected_version": version, "content": content},
+                        ),
+                        stop_reason="tool_use",
+                    )
+                    for version, content in [(0, "one"), (0, "wrong"), (1, "two")]
+                ],
+                faux_assistant_message("worker reply"),
+            ]
+        )
     if os.getenv("MODE") == "delegate":
         model.set_responses(
             [

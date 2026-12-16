@@ -39,6 +39,7 @@ from cubeplex.services.memory import MemoryService
 from cubeplex.tools.builtin.memory import create_memory_tools
 from cubeplex.tools.registry import list_builtin_tools
 from cubeplex.utils.tokens import approx_tokens_of
+from cubeplex.workers.files import file_tools
 
 
 async def live_tools(db: AsyncSession, attempt: ExecutionAttempt, user_id: str) -> set[str]:
@@ -79,7 +80,7 @@ async def role_inputs(
     context_window: int,
 ) -> tuple[str, list[AgentTool[Any]], list[DeferredToolGroup]]:
     if attempt.agent_id == "supervisor":
-        return attempt.intent.get("system_prompt", ""), [ask], []
+        return attempt.intent.get("system_prompt", ""), [ask, *file_tools(lease)], []
     org, ws = attempt.org_id, attempt.workspace_id
     async with async_session_maker() as db:
         admission = await db.get(ConversationExecutionAdmission, attempt.admission_id)
@@ -149,7 +150,7 @@ async def role_inputs(
     memories = create_memory_tools(
         service_factory=memory, conversation_id=attempt.conversation_id, run_id=attempt.run_id
     )
-    local = [ask, *list_builtin_tools(), history, *memories]
+    local = [ask, *file_tools(lease), *list_builtin_tools(), history, *memories]
     tools = [guarded(t, check) for t in local if t.name in allowed and t.name not in identities]
     current = tool_identities(specs)
     permitted = {n for n in allowed if n in identities and current.get(n) == identities[n]}

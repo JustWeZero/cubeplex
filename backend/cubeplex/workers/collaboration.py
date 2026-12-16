@@ -23,13 +23,23 @@ class ReadInbox(BaseModel):
     after: int = Field(default=0, ge=0)
 
 
-async def owned(db: AsyncSession, lease: ExecutionLease) -> tuple[TaskScope, AgentTask]:
+async def owned(
+    db: AsyncSession, lease: ExecutionLease, *, tool: str | None = None
+) -> tuple[TaskScope, AgentTask]:
     attempt = await ExecutionAttemptRepository(db).lock_owned(lease)
-    if not attempt or not attempt.task_id or attempt.agent_id != "supervisor":
+    if not attempt or not attempt.task_id:
         raise PermissionError("Task lease expired")
     task = await db.get(AgentTask, attempt.task_id)
     if not task or task.attempt_id != attempt.id or task.cancelled:
         raise PermissionError("Task is no longer current")
+    if attempt.agent_id != "supervisor":
+        from cubeplex.repositories.agent_role import RoleRepository
+
+        roles = RoleRepository(db, org_id=task.org_id, workspace_id=task.workspace_id)
+        revision = await roles.revision(attempt.agent_id, attempt.intent["revision_id"])
+        policy = await roles.policy(attempt.agent_id)
+        if not tool or tool not in revision.snapshot["tools"] or tool not in policy.allowed_tools:
+            raise PermissionError("Tool access revoked")
     user = await db.get(User, task.actor_user_id)
     if not user or not user.is_active:
         raise PermissionError("Task actor unavailable")

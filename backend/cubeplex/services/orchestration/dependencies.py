@@ -56,8 +56,11 @@ async def ready(db: AsyncSession, task: AgentTask, gates: dict[str, int]) -> boo
 
 
 async def publish_result(db: AsyncSession, task: AgentTask, attempt: ExecutionAttempt) -> None:
-    if not task.result or not await visible(db, task, task.id):
+    from cubeplex.services.orchestration.results import store_result
+
+    if task.result_ref or not await visible(db, task, task.id):
         return
+    reference = await store_result(db, task, attempt)
     message = await publish(
         db,
         task,
@@ -65,7 +68,7 @@ async def publish_result(db: AsyncSession, task: AgentTask, attempt: ExecutionAt
         kind="publish",
         topic="result",
         key=f"result:{attempt.id}",
-        content=task.result,
+        content=reference,
     )
     if task.parent_task_id:
         await deliver(db, task, message, task.parent_task_id)
@@ -135,5 +138,6 @@ async def complete(db: AsyncSession, attempt: ExecutionAttempt) -> None:
                 else:
                     await publish_result(db, child, run)
                     following.add(child.id)
-                await changed(db, child, run)
+                if start or not child.result_ref:
+                    await changed(db, child, run)
         released = following

@@ -812,8 +812,10 @@ def create_app(
     # conversations router declares `/conversations/{conversation_id}` which
     # would otherwise swallow the literal `search` segment as an ID and 404.
     app.include_router(conversation_search_router, prefix="/api/v1")
+    from cubeplex.api.routes.v1.results import router as results_router
     from cubeplex.api.routes.v1.tasks import router as tasks_router
 
+    app.include_router(results_router, prefix="/api/v1")
     app.include_router(tasks_router, prefix="/api/v1")
     app.include_router(conversations_router, prefix="/api/v1")
     app.include_router(background_tasks_router, prefix="/api/v1")
