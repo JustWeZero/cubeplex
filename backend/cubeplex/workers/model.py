@@ -1,0 +1,116 @@
+"""Model settings shared by native worker turns, summaries and draft previews."""
+
+from collections.abc import Callable
+from contextlib import AsyncExitStack
+from dataclasses import replace
+from typing import Any
+
+import httpx
+from cubeloop.errors import ContextLengthExceeded, ModelNotFound, RateLimited
+from cubeloop.providers.anthropic import CacheMarkerPolicy
+from cubeloop.providers.base import ReasoningControl, chain_providers
+from cubeloop.providers.fallback import FallbackBoundModel
+from cubeloop.providers.openai import OpenAIProvider
+from cubeloop.providers.openai_responses import OpenAIResponsesProvider
+from openai import AsyncOpenAI
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from cubeplex.config import config, worker_timeout_seconds
+from cubeplex.credentials.encryption import EncryptionBackend
+from cubeplex.llm.builder import build_chain_model
+from cubeplex.llm.resolver import parse_model_ref
+from cubeplex.llm.snapshot import LLMSnapshot, ModelPreset, load_llm_snapshot
+from cubeplex.workers.chat_stream import LocalChatClient
+
+
+class WorkerModelError(ValueError):
+    """The selected model is outside the deployment's approved endpoints."""
+
+
+async def load_snapshot_and_release(
+    session: AsyncSession, org_id: str, backend: EncryptionBackend
+) -> LLMSnapshot:
+    """Previews and background summaries only need the DB until inference starts."""
+    snapshot = await load_llm_snapshot(session, org_id, backend)
+    await session.close()
+    return snapshot
+
+
+def _endpoint(value: object) -> httpx.URL:
+    if isinstance(value, str):
+        try:
+            url = httpx.URL(value.rstrip("/"))
+        except httpx.InvalidURL:
+            pass
+        else:
+            if (
+                url.scheme in ("http", "https")
+                and url.host
+                and not (url.userinfo or url.query or url.fragment)
+            ):
+                return url
+    raise WorkerModelError("An explicit HTTP(S) model base URL is required")
+
+
+def build_worker_model(
+    snap: LLMSnapshot,
+    preset: ModelPreset,
+    *,
+    stack: AsyncExitStack,
+    reasoning: ReasoningControl | None = None,
+    cache_policy_factory: Callable[[str], CacheMarkerPolicy | None] | None = None,
+) -> Any:
+    allowed = config.get("multi_agent.allowed_model_base_urls")
+    if allowed is not None:
+        if not isinstance(allowed, list):
+            raise WorkerModelError("multi_agent.allowed_model_base_urls must be a list")
+        endpoints = {_endpoint(url) for url in allowed}
+        for ref in preset.chain:
+            slug, _ = parse_model_ref(ref)
+            cfg = snap.providers[slug]
+            if (
+                cfg.api not in ("openai-completions", "openai-responses")
+                or _endpoint(cfg.base_url) not in endpoints
+            ):
+                raise WorkerModelError("Model endpoint outside multi_agent.allowed_model_base_urls")
+
+    read_timeout = worker_timeout_seconds("model_read")
+    model = build_chain_model(
+        snap, preset, reasoning=reasoning, cache_policy_factory=cache_policy_factory
+    )
+    for provider in chain_providers(model):
+        if not isinstance(provider, OpenAIProvider | OpenAIResponsesProvider):
+            continue
+        # The pinned CubeLoop provider has no transport arguments on its constructor.
+        client = provider._client
+        stack.push_async_callback(client.close)
+        timeout = httpx.Timeout(client.timeout)
+        timeout.read = read_timeout
+        if allowed is None:
+            if timeout != client.timeout:
+                provider._client = client.with_options(timeout=timeout)
+        else:
+            sdk = LocalChatClient if isinstance(provider, OpenAIProvider) else AsyncOpenAI
+            provider._client = sdk(
+                api_key=client.api_key,
+                base_url=client.base_url,
+                default_headers={
+                    key: value
+                    for key, value in client.default_headers.items()
+                    if isinstance(value, str)
+                },
+                timeout=timeout,
+                max_retries=0,
+                http_client=httpx.AsyncClient(
+                    auth=client._client.auth, trust_env=False, follow_redirects=False
+                ),
+            )
+            stack.push_async_callback(provider._client.close)
+    if allowed is not None and isinstance(model, FallbackBoundModel):
+        # A disconnect can leave the previous request running. Only switch on rejection.
+        model = replace(
+            model,
+            trigger_errors=frozenset({ContextLengthExceeded, ModelNotFound, RateLimited}),
+            max_retries_per_model=0,
+        )
+    return model

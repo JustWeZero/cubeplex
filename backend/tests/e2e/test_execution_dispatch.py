@@ -26,6 +26,42 @@ from tests.e2e.test_conversation_execution_control import (
 )
 
 
+async def test_slow_worker_budget_includes_queue_and_renewals(
+    db_session: AsyncSession,
+    reservation_context: ReservationContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [DEFAULT_WS_ID])
+    monkeypatch.setitem(config.multi_agent, "attempt_timeout_seconds", 1200)
+    conversation = await db_session.get(Conversation, reservation_context.conversation_id)
+    assert conversation
+    conversation.multi_agent = True
+    now = datetime.now(UTC)
+    admitted = await service(db_session).admit_user_message(
+        conversation_id=conversation.id,
+        actor_user_id=await actor_id(db_session, reservation_context),
+        namespace="web",
+        source_id=str(uuid4()),
+        intent=UserMessageIntent(content="slow model"),
+        snapshot=snapshot(),
+        now=now,
+    )
+    assert admitted.attempt
+    queue = admitted.attempt.queue = uuid4().hex
+    repo = ExecutionAttemptRepository(db_session, clock=lambda: now)
+    now += timedelta(seconds=901)
+    command = await repo.reserve(queue)
+    assert command
+    lease = await repo.claim(command)
+    assert lease and await repo.start(lease)
+    for _ in range(5):
+        now += timedelta(seconds=59)
+        assert await repo.renew(lease)
+    now += timedelta(seconds=5)
+    assert not await repo.renew(lease)
+    assert await repo.reserve(queue) is None
+
+
 @pytest.mark.parametrize("race", [False, True])
 async def test_dispatch_recovery(
     race: bool,

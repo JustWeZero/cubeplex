@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
-from cubeplex.config import config, multi_agent_enabled
+from cubeplex.config import config, multi_agent_enabled, worker_timeout_seconds
 from cubeplex.llm.errors import UnknownPresetError
 from cubeplex.llm.resolver import parse_model_ref, resolve_model_preset
 from cubeplex.llm.snapshot import LLMSnapshot, ModelPreset
@@ -1191,7 +1191,7 @@ class ConversationExecutionService:
                 "revision_id": binding.instance.revision_id,
                 "system_prompt": binding.prompt,
             },
-            deadline=now + timedelta(minutes=15),
+            deadline=now + timedelta(seconds=worker_timeout_seconds("attempt")),
             created_at=now,
             updated_at=now,
         )

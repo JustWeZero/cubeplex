@@ -22,7 +22,6 @@ from cubeplex.config import config
 from cubeplex.credentials.encryption import FernetBackend
 from cubeplex.credentials.keys import parse_vault_keys
 from cubeplex.db.engine import async_session_maker
-from cubeplex.llm.builder import build_chain_model
 from cubeplex.llm.cache_markers import CubeplexCacheMarkerPolicy
 from cubeplex.llm.resolver import resolve_task_preset
 from cubeplex.llm.snapshot import load_llm_snapshot
@@ -38,6 +37,7 @@ from cubeplex.streams import worker_fragments
 from cubeplex.streams.conversation_events import append_event
 from cubeplex.streams.execution_adapter import execute_session, require_host_success
 from cubeplex.workers.context import InstanceCompaction, enqueue_summary, prepare_context
+from cubeplex.workers.model import build_worker_model
 from cubeplex.workers.role_tools import live_tools, role_inputs
 
 
@@ -141,17 +141,18 @@ async def _prompt(
             if not await pending_messages(db, attempt):
                 raise PermissionError("Inbox delivery expired or revoked")
         snap = await load_llm_snapshot(db, attempt.org_id, backend)
-    model = build_chain_model(
-        snap,
-        execution.model_preset(),
-        cache_policy_factory=lambda slug: (
-            CubeplexCacheMarkerPolicy()
-            if snap.providers[slug].api == "anthropic-messages"
-            else None
-        ),
-        reasoning=execution.reasoning,
-    )
     async with shared_checkpointer() as shared, AsyncExitStack() as stack:
+        model = build_worker_model(
+            snap,
+            execution.model_preset(),
+            stack=stack,
+            cache_policy_factory=lambda slug: (
+                CubeplexCacheMarkerPolicy()
+                if snap.providers[slug].api == "anthropic-messages"
+                else None
+            ),
+            reasoning=execution.reasoning,
+        )
         cp = LeasedCheckpointer(shared, lease)
         channel = CheckpointedChannel(
             checkpointer=cp,
@@ -167,7 +168,7 @@ async def _prompt(
         if window <= 0:
             window = model.spec.context_window or 128000
         compaction = InstanceCompaction(
-            build_chain_model(snap, resolve_task_preset(snap, "compaction")), window
+            build_worker_model(snap, resolve_task_preset(snap, "compaction"), stack=stack), window
         )
         if attempt.task_id and attempt.agent_id == "supervisor":
             from cubeplex.workers.collaboration import collaboration_tools

@@ -212,7 +212,32 @@ Compose 和 Helm 分别用独立的池消费 `interactive` 和 `agent,external,b
 
 重试须使用相同的 ID、内容和路由字段。重试时更换目标会返回 409。现有单智能体会话行为不变。
 
-发生故障时，API 不会代跑排队任务。`multi_agent.max_queued_per_workspace` 默认为 32 条排队或等待启动的交互及智能体请求。队列满后，新请求返回 429，查询和取消仍可用。派发器恢复后会核对 15 分钟的截止时间。回退时清空工作空间列表并重启 API，排空或取消剩余任务后再停止派发器和 Worker。保留历史和待派发记录。
+发生故障时，API 不会代跑排队任务。`multi_agent.max_queued_per_workspace` 默认为 32 条排队或等待启动的交互及智能体请求。队列满后，新请求返回 429，查询和取消仍可用。派发器恢复后会核对每次尝试已保存的截止时间。回退时清空工作空间列表并重启 API，排空或取消剩余任务后再停止派发器和 Worker。保留历史和待派发记录。
+
+### 内网慢模型
+
+为 API、派发器和两个 Worker 池设置相同的配置并重启。以下示例允许本地模型连续静默 660 秒，每次尝试总计可用 20 分钟。
+
+```bash
+export CUBEPLEX_MULTI_AGENT__ALLOWED_MODEL_BASE_URLS='["http://model.intra:8080/v1"]'
+export CUBEPLEX_MULTI_AGENT__MODEL_READ_TIMEOUT_SECONDS=660
+export CUBEPLEX_MULTI_AGENT__ATTEMPT_TIMEOUT_SECONDS=1200
+```
+
+- 读取超时默认为 600 秒，限制 OpenAI 兼容服务返回首批字节前的等待时间，以及相邻两次读取之间的间隔。单独调整读取超时会保留原有的模型选择和重试行为。
+- 每次尝试默认从受理起计时 900 秒，包含排队、多轮推理、工具调用和等待审批。任务满足启动依赖后重新计时。显式重试会创建新的尝试。续租不会延长数据库中的截止时间。Celery prefork 硬时限额外留出 60 秒收尾，Redis 消息可见性超时为硬时限的两倍。
+- 设置地址列表后，原生 Worker、摘要和草稿测试只调用明确列出的 OpenAI Chat Completions 或 Responses 基础地址。主模型和所有备用模型都要列出，路径须完全一致，末尾斜杠可省略。空列表禁止调用任何模型。未设置列表时保留原有提供商行为。单智能体会话和外部适配器的 HTTP 配置不受影响。网络隔离仍需另行部署。
+- 设置地址列表后，客户端忽略环境代理、拒绝重定向并禁用 SDK 自动重试。仅当服务明确返回限流、模型不存在或上下文超长时，才会尝试另一个已获准的模型。
+
+草稿测试和后台摘要在开始推理前释放数据库连接。草稿测试的调用方断开后，API 会关闭与模型服务的连接。超时或断线后，远端推理可能仍在运行，请核对模型服务状态和执行结果后再决定是否重试。
+
+使用 Chat Completions 时，请通过 `reasoning_content` 或 `reasoning` 返回思考内容。启用地址列表后，Worker 也会过滤跨片段的 `<think>…</think>` 内容。每个工具索引的首个片段须带完整调用 ID 和函数名。参数可分片，拼接后须是完整的 JSON 对象。回答被截断、思考标签未闭合或工具调用格式错误都会使该次尝试失败。
+
+无需加载模型权重即可验证传输行为。请使用隔离的测试数据库、Redis 和专用 broker，配置上述超时后在 `backend/` 下运行以下命令。本机回环服务会在首字前或流中静默 604 秒，并在两轮委派中分别等待 604 秒和 302 秒。若只检查协议，可将参数改为 `0.2`。
+
+```bash
+WORKER_MODEL_PROBE_SECONDS=604 uv run pytest -s tests/e2e/test_worker_model_protocol.py --no-cov
+```
 
 ### 监控和排空 Worker
 

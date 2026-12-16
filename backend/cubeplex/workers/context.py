@@ -2,6 +2,8 @@
 
 import asyncio
 import time
+from contextlib import AsyncExitStack
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from cubeloop.agent.types import AgentContext
@@ -25,6 +27,7 @@ from cubeplex.services.conversation_compact import (
     summary_candidate,
 )
 from cubeplex.utils.tokens import approx_tokens_of
+from cubeplex.workers.model import build_worker_model, load_snapshot_and_release
 
 if TYPE_CHECKING:
     from cubeplex.workers.step import LeasedCheckpointer
@@ -95,7 +98,7 @@ async def stage_summary(attempt_id: str) -> None:
     boundary = extra.get("compaction_until_msg_index", 0)
     if not isinstance(boundary, int) or not 0 <= boundary < len(history):
         return
-    async with async_session_maker() as db:
+    async with async_session_maker() as db, AsyncExitStack() as stack:
         result = await _compact_with_model(
             history,
             state=_load_state(extra.get("compaction")),
@@ -105,6 +108,8 @@ async def stage_summary(attempt_id: str) -> None:
             session=db,
             org_id=attempt.org_id,
             encryption_backend=FernetBackend(parse_vault_keys(config.get("auth.vault_key"))),
+            load_snapshot=load_snapshot_and_release,
+            build_model=partial(build_worker_model, stack=stack),
         )
     if not result.compacted or not result.state:
         return
