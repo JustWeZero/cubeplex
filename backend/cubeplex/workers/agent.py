@@ -2,9 +2,11 @@
 
 import asyncio
 import sys
+import time
 from collections.abc import Awaitable, Callable
 
 from celery.signals import worker_process_shutdown, worker_shutdown
+from loguru import logger
 
 from cubeplex.agents.checkpointer import close_shared_checkpointer
 from cubeplex.db.engine import async_session_maker, engine
@@ -23,6 +25,8 @@ async def consume(
         lease = await ExecutionAttemptRepository(db).claim(command)
     if lease:
         await execute_step(lease)
+    else:
+        logger.info("worker_rejected dispatch={}", command.dispatch_id)
 
 
 _runner: asyncio.Runner | None = None
@@ -69,7 +73,11 @@ def runner() -> asyncio.Runner:
 def summarize(attempt_id: str) -> None:
     from cubeplex.workers.context import stage_summary
 
-    runner().run(stage_summary(attempt_id))
+    started = time.monotonic()
+    try:
+        runner().run(stage_summary(attempt_id))
+    finally:
+        logger.info("summary duration_ms={}", int((time.monotonic() - started) * 1000))
 
 
 app.task(name="cubeplex.summarize")(summarize)

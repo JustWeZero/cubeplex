@@ -1,15 +1,16 @@
 """One supervised CubeLoop session per durable delivery."""
 
 import asyncio
+import time
 from contextlib import AsyncExitStack
 from functools import wraps
 from typing import Any, Literal
 
-from cubeloop.agent.types import AgentEvent, HitlRequestEvent
+from cubeloop.agent.types import AgentEvent, HitlRequestEvent, MessageEndEvent, MessageUpdateEvent
 from cubeloop.checkpointer.postgres import PostgresCheckpointer
 from cubeloop.hitl import CheckpointedChannel, ask_user_tool
 from cubeloop.hitl.types import HitlRequest
-from cubeloop.providers.base import TextContent, UserMessage
+from cubeloop.providers.base import AssistantMessage, TextContent, UserMessage
 from cubeloop.session.input import InputEnvelope
 from cubeloop.session.session import ExecutionSession
 from cubeloop.session.types import ExecutionRequest, PromptExecutionRequest, RespondExecutionRequest
@@ -185,6 +186,30 @@ async def _prompt(
         async with asyncio.TaskGroup() as tasks:
 
             def on_event(event: AgentEvent) -> None:
+                if (
+                    isinstance(event, MessageUpdateEvent)
+                    and event.stream_event.type == "text_delta"
+                    and (event.stream_event.delta or "").strip()
+                    and compaction.started is not None
+                ):
+                    logger.info(
+                        "worker_model attempt={} first_text_ms={}",
+                        attempt.id,
+                        int((time.monotonic() - compaction.started) * 1000),
+                    )
+                    compaction.started = None
+                if isinstance(event, MessageEndEvent) and isinstance(
+                    event.message, AssistantMessage
+                ):
+                    usage = event.message.usage
+                    if usage:
+                        logger.info(
+                            "worker_usage attempt={} input={} cache_read={} cache_write={}",
+                            attempt.id,
+                            usage.input_tokens,
+                            usage.cache_read_tokens,
+                            usage.cache_write_tokens,
+                        )
                 if isinstance(event, HitlRequestEvent):
                     tasks.create_task(agent.detach())
 

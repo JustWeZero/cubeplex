@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
+from loguru import logger
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
@@ -130,6 +131,9 @@ class ExecutionAttemptRepository:
                 await clear_pending(self.db, attempt, admission.actor_user_id)
                 attempt.status = "failed"
             else:
+                logger.warning(
+                    "worker_redelivery queue={} previous_dispatch={}", queue, delivery.id
+                )
                 attempt.status = "queued"
                 await self.db.flush()
                 self.db.add(
@@ -194,6 +198,7 @@ class ExecutionAttemptRepository:
             return None
         dispatch = await self.db.get(ExecutionDispatch, key)
         assert dispatch
+        dispatch.updated_at = now
         dispatch.status = "sending"
         dispatch.available_at = now + PICKUP
         return DispatchCommand(dispatch.id, dispatch.attempt_id, dispatch.expected_generation)
@@ -269,6 +274,14 @@ class ExecutionAttemptRepository:
             admission_id=admission.id, attempt_id=attempt.id, now=now
         ):
             return None
+        logger.info(
+            "worker_claim queue={} dispatch={} attempt={} pickup_ms={} queue_ms={}",
+            attempt.queue,
+            command.dispatch_id,
+            attempt.id,
+            int((now - delivery.updated_at).total_seconds() * 1000),
+            int((now - attempt.created_at).total_seconds() * 1000),
+        )
         delivery.status = "claimed"
         attempt.status = "running"
         attempt.lease_epoch += 1

@@ -51,6 +51,10 @@ async def test_dispatch_recovery(
     queue = uuid4().hex
     admitted.attempt.queue = queue
     repo = ExecutionAttemptRepository(db_session, clock=lambda: now)
+    from cubeplex.workers.monitor import queue_metrics
+
+    await db_session.flush()
+    assert (await queue_metrics(db_session, now))[queue]["pending"] == 1
     lost_ack = await repo.reserve(queue)
     assert lost_ack
     if race:
@@ -94,6 +98,8 @@ async def test_dispatch_recovery(
     assert await repo.claim(command) is None
     assert await repo.renew(first)
     now += timedelta(seconds=65)
+    metrics = (await queue_metrics(db_session, now))[queue]
+    assert metrics["expired_leases"] == 1 and metrics["expired_deliveries"] == 2
     recovered = await repo.reserve(queue)
     assert recovered
     second = await repo.claim(recovered)
@@ -107,3 +113,4 @@ async def test_dispatch_recovery(
     assert await repo.reserve(queue) is None
     await db_session.refresh(admitted.attempt)
     assert admitted.attempt.status == "reconciling"
+    assert (await queue_metrics(db_session, now))[queue]["reconciling"] == 1

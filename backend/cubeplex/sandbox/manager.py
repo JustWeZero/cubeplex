@@ -931,7 +931,15 @@ class SandboxManager:
                 network_policy=network_policy,
                 user_sandbox_id=record.id,
             )
-            backend = await provider.create(spec, on_created=_on_created)
+            started_at = time.monotonic()
+            try:
+                backend = await provider.create(spec, on_created=_on_created)
+            finally:
+                logger.info(
+                    "sandbox_create provider={} duration_ms={}",
+                    provider.name,
+                    int((time.monotonic() - started_at) * 1000),
+                )
             sandbox_id = backend.id
             logger.info("Sandbox ready: {}", sandbox_id)
 

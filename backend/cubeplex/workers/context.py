@@ -1,6 +1,7 @@
 """Stage incremental summaries off the execution path and apply only on a new turn."""
 
 import asyncio
+import time
 from typing import TYPE_CHECKING, Any
 
 from cubeloop.agent.types import AgentContext
@@ -33,6 +34,7 @@ class InstanceCompaction(CompactionMiddleware):
     queue: str | None = None
 
     def __init__(self, model: Any, window: int) -> None:
+        self.started: float | None = None
         self.window = window
         super().__init__(
             summary_model=model,
@@ -49,6 +51,7 @@ class InstanceCompaction(CompactionMiddleware):
         used = sum(approx_tokens_of(m.model_dump(mode="json")) for m in view)
         ratio = used / self.window
         self.queue = "background" if ratio >= 0.6 else "maintenance" if ratio >= 0.4 else None
+        self.started = time.monotonic()
         return view
 
 
@@ -119,7 +122,12 @@ async def enqueue_summary(attempt_id: str, queue: str) -> None:
 
     try:
         await asyncio.to_thread(
-            app.send_task, "cubeplex.summarize", args=[attempt_id], queue=queue, ignore_result=True
+            app.send_task,
+            "cubeplex.summarize",
+            args=[attempt_id],
+            queue=queue,
+            priority=9 if queue == "maintenance" else 0,
+            ignore_result=True,
         )
     except Exception:
         logger.exception("Could not schedule summary for {}", attempt_id)
