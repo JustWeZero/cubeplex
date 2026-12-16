@@ -125,6 +125,8 @@ class TaskScope:
     ) -> ExecutionAttempt:
         from cubeplex.config import multi_agent_enabled
 
+        if "external_operation" in old.intent or old.intent.get("a2a"):
+            raise HTTPException(409, "Adapter tasks require a new explicit delegation")
         if expected != old.id:
             if (
                 content is None

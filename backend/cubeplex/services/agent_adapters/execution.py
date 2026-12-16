@@ -1,0 +1,202 @@
+"""Worker-only dispatch. Never replay a possibly transmitted request."""
+
+import asyncio
+import time
+from datetime import UTC, datetime
+from typing import Literal
+
+import httpx
+from loguru import logger
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from cubeplex.auth.dependencies import request_context
+from cubeplex.config import config
+from cubeplex.credentials.encryption import FernetBackend
+from cubeplex.credentials.keys import parse_vault_keys
+from cubeplex.db.engine import async_session_maker
+from cubeplex.models import AgentTask, ExecutionAttempt, ExternalOperation, User
+from cubeplex.objectstore import get_objectstore_client
+from cubeplex.repositories.credential import CredentialRepository
+from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
+from cubeplex.services.credential import CredentialService
+from cubeplex.services.orchestration.files import authorized_version, record_transfer
+from cubeplex.services.orchestration.tasks import TaskScope
+
+from . import a2a, cancel, dify, hermes, probe
+from .registry import Binding, Operations, resolve
+from .wire import Rejected, Run
+
+
+async def operation(db: AsyncSession, lease: ExecutionLease, key: str) -> ExternalOperation:
+    op = await Operations(db, org_id=lease.org_id, workspace_id=lease.workspace_id).get(key)
+    if not op or op.attempt_id != lease.attempt_id:
+        raise PermissionError
+    return op
+
+
+async def authorize(
+    db: AsyncSession,
+    lease: ExecutionLease,
+    op: ExternalOperation,
+    actor: str,
+    *,
+    stopping: bool = False,
+) -> tuple[TaskScope, AgentTask, Binding]:
+    attempt = (
+        await db.get(ExecutionAttempt, lease.attempt_id)
+        if stopping
+        else await ExecutionAttemptRepository(db).lock_owned(lease)
+    )
+    user = await db.get(User, actor)
+    if not attempt or not user or not user.is_active:
+        raise PermissionError
+    scope = TaskScope(db, await request_context(lease.workspace_id, user, db))
+    task, current = await scope.load(op.task_id)
+    binding = resolve(op.target, lease.workspace_id, actor, current.agent_id)
+    if stopping and (
+        current.lease_epoch != lease.epoch
+        or current.status != "running"
+        or not current.lease_until
+        or current.lease_until <= datetime.now(UTC)
+        or op.state != "unknown"
+    ):
+        raise PermissionError
+    if (
+        task.cancelled != stopping
+        or current.id != attempt.id
+        or binding.digest() != op.binding_hash
+    ):
+        raise PermissionError
+    return scope, task, binding
+
+
+async def audit(
+    scope: TaskScope, op: ExternalOperation, outcome: Literal["unknown", "success", "failed"]
+) -> None:
+    if op.file_id and op.version:
+        await record_transfer(
+            scope,
+            op.task_id,
+            file_id=op.file_id,
+            version=op.version,
+            recipient_id=op.target,
+            operation_id=op.id,
+            outcome=outcome,
+        )
+
+
+async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str) -> None:
+    key = attempt.intent["external_operation"]
+    run = Run(attempt.intent["content"], key)
+    state = "denied"
+    output = None
+    started = time.monotonic()
+    adapter = "unresolved"
+    stopping = False
+
+    async def before_send(request: httpx.Request) -> None:
+        nonlocal state
+        async with async_session_maker.begin() as db:
+            op = await operation(db, lease, key)
+            scope, task, item = await authorize(db, lease, op, actor, stopping=stopping)
+            service = CredentialService(
+                CredentialRepository(db, org_id=lease.org_id),
+                FernetBackend(parse_vault_keys(config.get("auth.vault_key"))),
+                org_id=lease.org_id,
+                actor_user_id=actor,
+            )
+            token = await service.get_decrypted(
+                credential_id=item.credential_id, requesting_kind="agent_adapter"
+            )
+            request.headers["Authorization"] = f"Bearer {token}"
+            if item.kind == "a2a":
+                request.headers["A2A-Version"] = "1.0"
+            if request.method == "POST" and not stopping:
+                if op.state != "pending":
+                    raise PermissionError
+                await audit(scope, op, "unknown")
+                op.state = state = "unknown"
+            if run.remote_id:
+                op.remote_id = run.remote_id
+
+    try:
+        async with async_session_maker.begin() as db:
+            op = await operation(db, lease, key)
+            if op.state != "pending":
+                raise PermissionError
+            scope, task, item = await authorize(db, lease, op, actor)
+            adapter = item.kind
+            run.session = op.remote_session
+            run.actor = op.remote_user
+            run.variable = item.variable
+            object_key = None
+            if op.file_id and op.version:
+                if item.kind != "a2a" or not item.allow_attachment:
+                    raise PermissionError
+                file = await authorized_version(scope, op.file_id, op.version, task)
+                object_key = file.object_key
+                if not object_key:
+                    raise PermissionError
+        async with httpx.AsyncClient(
+            base_url=item.endpoint,
+            timeout=20,
+            trust_env=False,
+            event_hooks={"request": [before_send]},
+            headers={"Accept-Encoding": "identity"},
+        ) as client:
+            if not await probe(client, item.kind, run, attachment=bool(object_key)):
+                raise PermissionError
+            if object_key:
+                run.attachment, _ = await get_objectstore_client().download_file(object_key)
+                if len(run.attachment) > 1048576:
+                    raise PermissionError
+            try:
+                if item.kind == "hermes":
+                    output = await hermes.execute(client, run)
+                elif item.kind == "a2a":
+                    output = await a2a.execute(client, run)
+                else:
+                    output = await dify.execute(client, item.kind, run)
+                state = "success"
+            except asyncio.CancelledError:
+                if run.stoppable and run.remote_id:
+                    stopping = True
+                    try:
+                        async with asyncio.timeout(4):
+                            if await cancel(client, item.kind, run):
+                                state = "cancelled"
+                    except Exception:
+                        # Only an explicit terminal reply confirms remote cancellation.
+                        pass
+                raise
+    except Rejected:
+        state = "rejected"
+    except httpx.HTTPStatusError as exc:
+        if exc.request.method == "POST" and exc.response.status_code in (400, 401, 403, 404, 422):
+            state = "rejected"
+    except Exception:
+        # Never include provider content, bearer tokens or private URLs in worker traces.
+        pass
+    finally:
+        logger.info(
+            "external_call adapter={} duration_ms={}",
+            adapter,
+            int((time.monotonic() - started) * 1000),
+        )
+        async with async_session_maker.begin() as db:
+            op = await operation(db, lease, key)
+            if op.state in ("pending", "unknown") and (op.state == "pending" or state != "denied"):
+                op.state = state
+                op.remote_id = run.remote_id
+                op.remote_session = run.session
+                op.output = output
+    async with async_session_maker.begin() as db:
+        op = await operation(db, lease, key)
+        scope, task, _ = await authorize(db, lease, op, actor)
+        if op.state == "success":
+            await audit(scope, op, "success")
+            task.result = op.output
+            return
+        if op.state in ("rejected", "denied"):
+            await audit(scope, op, "failed")
+    raise RuntimeError("External result unavailable")

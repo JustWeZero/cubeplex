@@ -179,6 +179,37 @@ Worker 提问时，刷新后仍可看到问题表单。点击**提交**将答复
 
 通过 `GET /managed-files/{file_id}/versions/{version}` 下载指定版本，每次请求都会重新检查权限。使用 `GET /file-operations?task_id=…` 或 `GET /file-operations?file_id=…` 查询变更、冲突、失败和受管适配器记录的外发操作。日志默认返回 100 条，支持 `offset` 和 `limit`（1–200）。普通读取和外部 MCP 工具直接执行的变更不在此日志内。
 
+## 委派给外部服务
+
+出站调用和入站 A2A 请求各自默认关闭。管理员可在 API 与 Worker 的后端环境配置中加入以下设置。替换示例 ID 和地址，将 Bearer 令牌存入组织凭据库中类型为 `agent_adapter` 的条目，只启用所需方向。已发布角色的当前访问策略仍然生效。
+
+```yaml
+multi_agent:
+  workspace_ids: [ws-example]
+  external:
+    writer:
+      enabled: false
+      workspace_id: ws-example
+      agent_id: adef-example
+      user_ids: [user-example]
+      kind: chatflow
+      endpoint: https://dify.example/v1
+      credential_id: cred-example
+  a2a_inbound:
+    - enabled: false
+      workspace_id: ws-example
+      agent_id: adef-example
+      user_ids: [user-example]
+```
+
+Dify 的 API 地址以 `/v1` 结尾，类型可选 `workflow`、`chatflow` 或 `agent`。Workflow 接收一个文本输入，默认名为 `query`，可通过 `variable` 修改。独立的 Runs 服务使用 `hermes`，A2A 1.0 HTTP+JSON 服务使用 `a2a`。Worker 先通过只读 GET 检查服务能力，再发送任务。服务方管理当前生效的配置。
+
+在 `/api/v1/ws/{workspace_id}` 下调用 `POST /tasks/{parent_id}/external`，传入 `target`（例如 `writer`）、`agent_id`、`client_message_id` 和 `content`。默认仅发送明确指定的文本和必要的协议标识。若同一根任务下已完成的任务使用相同绑定且有远端会话，可通过 `continue_task_id` 续聊。实时追加与回调均关闭。A2A 还可通过含 `file_id` 和 `version` 的 `attachment` 发送一个不超过 1 MiB 的受管文本版本，前提是 `allow_attachment` 为 true 且能力卡声明支持 `text/plain`。
+
+通过 `GET /tasks/{child_id}/external` 单独查询远端状态。本地取消会阻止发布成果。远端能否取消取决于服务能力及是否已取得运行 ID。状态为 `unknown` 时，请先与服务方核实再发起新请求。系统禁止自动重试。
+
+如需允许已认证的入站请求，请设置 `public_base_url`，使用同一工作空间 API 下的 `/tasks/{parent_id}/a2a/{agent_id}`。父任务所有者可通过 `GET /.well-known/agent-card.json` 读取能力卡，通过 `POST /message:send` 发送一个 `ROLE_USER` 文本片段，通过 `GET /tasks/{id}` 轮询，通过 `POST /tasks/{id}:cancel` 取消。此接口不接受文件或推送通知。开放生产流量前，请在目标部署上验证这些行为。
+
 ## 提示
 
 - **为活跃项目使用置顶。** 置顶你经常返回的对话，这样无论开始多少新聊天，它们都会保持可见。
