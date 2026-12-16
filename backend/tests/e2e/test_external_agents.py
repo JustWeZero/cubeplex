@@ -227,3 +227,55 @@ async def test_explicit_external_admission(
                 "unknown",
                 "success",
             ]
+
+
+async def test_inbound_only_admits_explicit_members_and_roles(
+    four_layer_admin_and_member: Clients,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (admin, ws, _), (member, _, uid) = four_layer_admin_and_member
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    role = (
+        await admin.post(
+            base + "/agents", json={"name": "helper", "model_id": "pro", "system_prompt": "hidden"}
+        )
+    ).json()["id"]
+    path = base + "/agents/" + role
+    await admin.post(path + "/publish", json={"name": "v1"})
+    cid = (await member.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    root = (
+        await member.post(
+            f"{base}/conversations/{cid}/messages",
+            json={"client_message_id": "start", "content": "private"},
+        )
+    ).json()["task_id"]
+    url = f"{base}/tasks/{root}/a2a/{role}"
+    card = url + "/.well-known/agent-card.json"
+    assert (await member.get(card)).status_code == 404
+    monkeypatch.setitem(
+        config.multi_agent,
+        "a2a_inbound",
+        [{"workspace_id": ws, "agent_id": role, "user_ids": [uid], "enabled": True}],
+    )
+    visible = await member.get(card)
+    assert visible.status_code == 200 and "hidden" not in visible.text
+    assert (await admin.get(card)).status_code == 404
+    query = {"message": {"messageId": "unique", "role": "ROLE_USER", "parts": [{"text": "hello"}]}}
+    send = url + "/message:send"
+    assert (
+        await member.post(send, json={**query, "callback": "https://service.invalid"})
+    ).status_code == 422
+    response = (await member.post(send, json=query)).json()["task"]
+    assert response["status"]["state"] == "TASK_STATE_SUBMITTED"
+    assert (await member.post(send, json=query)).json()["task"] == response
+    task_url = url + "/tasks/" + response["id"]
+    assert (await member.get(url + "/tasks/" + root)).status_code == 404
+    assert (await member.post(task_url + ":cancel", json={})).json()["status"][
+        "state"
+    ] == "TASK_STATE_CANCELED"
+    await admin.put(
+        path + "/policy", json={"enabled": False, "allowed_user_ids": [], "allowed_tools": []}
+    )
+    assert (await member.get(card)).status_code == 404
+    assert (await member.get(task_url)).status_code == 404

@@ -101,7 +101,7 @@ async def admit(
         if item.kind != "a2a" or not item.allow_attachment:
             raise HTTPException(403)
         await authorized_version(scope, file.file_id, file.version, parent)
-    result = await handoff(scope, parent_id, body, snapshot, external=True)
+    result = await handoff(scope, parent_id, body, snapshot, channel="external")
     task, attempt = await scope.load(result["task_id"])
     existing = await ops.lookup(task.id)
     if existing:
@@ -130,3 +130,22 @@ async def admit(
     scope.db.add(op)
     attempt.intent = {**attempt.intent, "external_operation": op.id}
     return result
+
+
+def require_inbound(ws: str, actor: str, agent_id: str) -> None:
+    entries = config.get("multi_agent.a2a_inbound", [])
+    if (
+        multi_agent_enabled(ws)
+        and isinstance(entries, list)
+        and any(
+            isinstance(entry, dict)
+            and entry.get("enabled") is True
+            and entry.get("workspace_id") == ws
+            and entry.get("agent_id") == agent_id
+            and isinstance(entry.get("user_ids"), list)
+            and actor in entry["user_ids"]
+            for entry in entries
+        )
+    ):
+        return
+    raise HTTPException(404)

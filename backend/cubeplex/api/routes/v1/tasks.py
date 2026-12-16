@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from cubeplex import db
+from cubeplex.api.routes.v1.a2a import router as inbound_router
 from cubeplex.auth.context import RequestContext
 from cubeplex.auth.dependencies import require_member
 from cubeplex.llm.snapshot import load_llm_snapshot
@@ -15,6 +16,7 @@ from cubeplex.services.orchestration.inbox import inbox, publish, subscribe
 from cubeplex.services.orchestration.tasks import TaskScope, describe
 
 router = APIRouter(prefix="/ws/{workspace_id}/tasks", tags=["tasks"])
+router.include_router(inbound_router)
 Member = Annotated[RequestContext, Depends(require_member)]
 
 
