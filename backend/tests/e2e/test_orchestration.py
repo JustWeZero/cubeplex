@@ -352,6 +352,8 @@ async def test_wake_completed_inbox_once(
         assert (await client.post(producer + "/request", json=request)).status_code == 200
     assert len(await wakes()) == 1
     wake = (await wakes())[0]
+    history = (await client.get(path + "/bootstrap")).json()["messages"]
+    assert not any(m.get("run_id") == wake["run_id"] for m in history)
     assert wake["instance_id"] == target["instance_id"]
     assert (await client.get(consumer)).json()["status"] == "completed"
     async with session_factory.begin() as db:

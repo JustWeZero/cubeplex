@@ -182,7 +182,9 @@ class ConversationView:
             uncommitted = [
                 row
                 for row in attempts
-                if row.status in {"queued", "running"} and row.task_id not in children
+                if row.status in {"queued", "running"}
+                and row.task_id not in children
+                and not row.intent.get("inbox_for")
             ]
             if uncommitted:
                 recorded = set(

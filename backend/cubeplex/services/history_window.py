@@ -88,6 +88,7 @@ async def load_history_window(
                 FROM execution_attempts a
                 JOIN cubepi_messages m ON m.thread_id=a.session_id AND m.run_id=a.run_id
                 WHERE a.conversation_id=:tid AND a.run_id=ANY(CAST(:runs AS text[]))
+                  AND (m.role <> 'user' OR a.intent->>'inbox_for' IS NULL)
             ) visible WHERE TRUE
         """
         params["runs"] = visible_run_ids
