@@ -7,10 +7,14 @@ import httpx
 
 
 async def document(
-    client: httpx.AsyncClient, path: str, body: dict[str, Any] | None = None
+    client: httpx.AsyncClient,
+    path: str,
+    body: dict[str, Any] | None = None,
+    *,
+    headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     async with client.stream(
-        "GET" if body is None else "POST", path, json=body, follow_redirects=False
+        "GET" if body is None else "POST", path, json=body, headers=headers, follow_redirects=False
     ) as response:
         return await read_document(response)
 
@@ -65,6 +69,7 @@ class Run:
     attachment: bytes | None = None
     variable: str = "query"
     actor: str | None = None
+    idempotent: bool = False
     stream_events: bool = False
     stoppable: bool = False
     a2a_rpc: bool = False

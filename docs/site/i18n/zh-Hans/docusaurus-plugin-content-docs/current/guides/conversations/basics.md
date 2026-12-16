@@ -216,6 +216,35 @@ JSON-RPC 适配器仅接受文本。使用 `HTTP+JSON` 时，若 `allow_attachme
 
 如需允许已认证的入站请求，请设置 `public_base_url`，使用同一工作空间 API 下的 `/tasks/{parent_id}/a2a/{agent_id}`。父任务所有者可通过 `GET /.well-known/agent-card.json` 读取能力卡，通过 `POST /message:send` 发送一个 `ROLE_USER` 文本片段，通过 `GET /tasks/{id}` 轮询，通过 `POST /tasks/{id}:cancel` 取消。此接口不接受文件或推送通知。开放生产流量前，请在目标部署上验证这些行为。
 
+### 在离线网络中接入 Hermes
+
+将 [Hermes API Server](https://hermesagent.com/docs/user-guide/features/api-server) 作为独立进程运行。仅安装 Desktop 不能保证 Runs API 已启动。离线使用时，将 Hermes 的主模型和辅助模型都指向本地服务，禁用联网工具和云端回退，并限制出站公网访问。即使网关只监听回环地址，其配置仍可能允许访问云端模型。
+
+如果慢模型和网关都在 Worker 所在主机上，将上面的绑定设为 `kind: hermes`、`endpoint: http://127.0.0.1:18642`、`allow_loopback_http: true` 和 `timeout_seconds: 120`。凭据填写网关 `API_SERVER_KEY` 在凭据库中的 ID。Worker 会在网关或指定配置的地址后添加 `/v1`。容器的回环地址只通向同一网络命名空间，跨主机部署请使用可信的 HTTPS 地址。
+
+Worker 通过 `GET /v1/capabilities` 确认网关要求鉴权且支持提交和查询运行。网关支持时，Worker 会发送稳定的操作幂等键、读取运行事件，并在发布最终文本前核对原运行和会话。事件流读取超时后改为查询状态。未收到提交响应时，结果保持未知。停止请求得到受理也要等远端确认取消。可通过 `continue_task_id` 续聊。当前接入不转发运行中追加、审批、附件、中间文本和工具输出。若有未消费的 `pending_steer`，需人工核实。
+
+#### 用慢速测试模型验证网关
+
+在离线测试环境中使用全新的 `HERMES_HOME` 和工作目录，保持个人 Desktop 配置独立。示例使用两个空闲端口和两个新生成的不同密钥。启动后端测试依赖，在 `multi_agent.broker_url` 中配置独立的 Redis 消息代理，然后在 `backend/` 下按以下步骤操作。
+
+1. 在测试模型进程中设置 `HERMES_MODEL_API_KEY`，运行 `uv run python scripts/dev/hermes_test_model.py --port 18643`。这个仅监听回环地址的服务模拟模型响应，包括 22 秒延迟，不加载 Qwen 权重。
+2. 在新 Hermes 配置目录的 `.env` 中设置 `API_SERVER_ENABLED=true`、`API_SERVER_HOST=127.0.0.1`、`API_SERVER_PORT=18642`、相同的 `HERMES_MODEL_API_KEY` 和单独的 `API_SERVER_KEY`。将以下内容保存为该目录下的 `config.yaml`，在独立工作目录运行 `hermes gateway run`。
+
+   ```yaml
+   model:
+     provider: custom
+     default: Qwen3.8-27B-w8a8
+     base_url: http://127.0.0.1:18643/v1
+     api_mode: chat_completions
+     api_key: ${HERMES_MODEL_API_KEY}
+     context_length: 65536
+   platform_toolsets:
+     api_server: []
+   ```
+
+3. 在测试进程中设置 `CUBEPLEX_TEST_HERMES_ENDPOINT=http://127.0.0.1:18642`，将 `CUBEPLEX_TEST_HERMES_KEY` 设为网关密钥，运行 `uv run pytest tests/e2e/test_hermes_gateway.py --no-cov`。测试会启动独立的 Celery Worker，调用真实网关验证续聊、拒收、取消和事件流读取超时一秒后的恢复。结束后停止网关和测试模型并清理临时配置与密钥。
+
 ## 提示
 
 - **为活跃项目使用置顶。** 置顶你经常返回的对话，这样无论开始多少新聊天，它们都会保持可见。

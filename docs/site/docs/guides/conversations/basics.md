@@ -274,6 +274,35 @@ Check `GET /tasks/{child_id}/external` separately from the local task. `remote_i
 
 For authenticated inbound access, set `public_base_url` and use `/tasks/{parent_id}/a2a/{agent_id}` under the same workspace API. The parent owner can read `GET /.well-known/agent-card.json`, send one `ROLE_USER` text part with `POST /message:send`, poll `GET /tasks/{id}` and cancel with `POST /tasks/{id}:cancel`. This subset does not accept files or push notifications. Validate these behaviors on your target deployment before enabling production traffic.
 
+### Use Hermes on an isolated network
+
+Run the [Hermes API Server](https://hermesagent.com/docs/user-guide/features/api-server) as a separate process. The Desktop app alone does not guarantee that the Runs API is listening. For offline use, point Hermes and its auxiliary models at local providers, disable network tools and cloud fallbacks, and block outbound internet access. A loopback gateway can still use a cloud model if its profile allows it.
+
+In the binding above, set `kind: hermes`, `endpoint: http://127.0.0.1:18642`, `allow_loopback_http: true` and `timeout_seconds: 120` for a slow model on the worker host. Use the vault ID for the gateway's `API_SERVER_KEY`. The worker appends `/v1` to the gateway or profile URL. In a container, loopback reaches only the same network namespace. Use a trusted HTTPS endpoint for a separate host.
+
+The worker requires authenticated submission and status lookup in `GET /v1/capabilities`. It sends a stable operation key when supported, follows advertised run events and checks the original run and session before publishing final text. A stream timeout falls back to status lookup. A missing submission response leaves the outcome unknown. A stop acknowledgment alone cannot confirm cancellation. Use `continue_task_id` for a later turn. This integration does not forward live steering, approvals, attachments, intermediate text or tool output. Unconsumed `pending_steer` requires reconciliation.
+
+#### Check the gateway with a slow test model
+
+Use a fresh `HERMES_HOME` and working directory in an offline test environment. Keep the personal Desktop profile separate. The example uses two free ports and two different, freshly generated secrets. Start the backend test services, configure a separate Redis broker in `multi_agent.broker_url`, and follow these steps from `backend/`.
+
+1. Set `HERMES_MODEL_API_KEY` in the model process and start `uv run python scripts/dev/hermes_test_model.py --port 18643`. This loopback fixture simulates the model, including a 22-second delay. It does not load Qwen weights.
+2. In the new Hermes profile's `.env`, set `API_SERVER_ENABLED=true`, `API_SERVER_HOST=127.0.0.1`, `API_SERVER_PORT=18642`, the same `HERMES_MODEL_API_KEY`, and a separate `API_SERVER_KEY`. Save this profile's `config.yaml` and start `hermes gateway run` from the isolated directory.
+
+   ```yaml
+   model:
+     provider: custom
+     default: Qwen3.8-27B-w8a8
+     base_url: http://127.0.0.1:18643/v1
+     api_mode: chat_completions
+     api_key: ${HERMES_MODEL_API_KEY}
+     context_length: 65536
+   platform_toolsets:
+     api_server: []
+   ```
+
+3. In the test process, set `CUBEPLEX_TEST_HERMES_ENDPOINT=http://127.0.0.1:18642` and set `CUBEPLEX_TEST_HERMES_KEY` to the gateway key. Run `uv run pytest tests/e2e/test_hermes_gateway.py --no-cov`. The test starts a separate Celery worker and checks continuation, refusal, cancellation and recovery after a one-second stream timeout against the real gateway. Stop the gateway and test model and discard the temporary profile and keys afterward.
+
 ## Tips
 
 - **Use pinning for active projects.** Pin conversations you return to frequently so they stay visible regardless of how many new chats you start.
