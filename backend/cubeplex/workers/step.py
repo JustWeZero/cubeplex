@@ -1,9 +1,14 @@
 """One supervised CubeLoop session per durable delivery."""
 
 import asyncio
-from typing import Literal
+from functools import wraps
+from typing import Any, Literal
 
-from cubeloop.session.types import PromptExecutionRequest
+from cubeloop.agent.types import AgentEvent, HitlRequestEvent
+from cubeloop.checkpointer.postgres import PostgresCheckpointer
+from cubeloop.hitl import CheckpointedChannel, ask_user_tool
+from cubeloop.hitl.types import HitlRequest
+from cubeloop.session.types import ExecutionRequest, PromptExecutionRequest, RespondExecutionRequest
 from loguru import logger
 
 from cubeplex.agents.checkpointer import shared_checkpointer
@@ -20,10 +25,37 @@ from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.prompts.system import BASE_SYSTEM_PROMPT
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
 from cubeplex.services.conversation_execution import ResolvedExecution
-from cubeplex.streams.execution_adapter import require_host_success
+from cubeplex.services.worker_approval import resume_answer
+from cubeplex.streams.conversation_events import append_event
+from cubeplex.streams.execution_adapter import execute_session, require_host_success
 
 
-async def _prompt(attempt: ExecutionAttempt, execution: ResolvedExecution) -> None:
+class LeasedCheckpointer:
+    """Hold the attempt row across each checkpoint operation, never across model calls."""
+
+    def __init__(self, cp: PostgresCheckpointer, lease: ExecutionLease):
+        self.cp = cp
+        self.lease = lease
+
+    def __getattr__(self, name: str) -> Any:
+        operation = getattr(self.cp, name)
+
+        @wraps(operation)
+        async def guarded(*args: Any, **kwargs: Any) -> Any:
+            async with async_session_maker.begin() as db:
+                if not await ExecutionAttemptRepository(db).lock_owned(self.lease):
+                    raise RuntimeError("Lost execution lease before checkpoint")
+                return await operation(*args, **kwargs)
+
+        return guarded
+
+
+async def _prompt(
+    lease: ExecutionLease,
+    attempt: ExecutionAttempt,
+    execution: ResolvedExecution,
+    answer: dict[str, Any] | None,
+) -> HitlRequest | None:
     backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
     async with async_session_maker() as db:
         snap = await load_llm_snapshot(db, attempt.org_id, backend)
@@ -37,8 +69,17 @@ async def _prompt(attempt: ExecutionAttempt, execution: ResolvedExecution) -> No
         ),
         reasoning=execution.reasoning,
     )
-    async with shared_checkpointer() as cp:
+    async with shared_checkpointer() as shared:
+        cp = LeasedCheckpointer(shared, lease)
+        channel = CheckpointedChannel(
+            checkpointer=cp,
+            thread_id=attempt.session_id,
+            run_id=attempt.run_id,
+            default_timeout=None,
+        )
         agent = create_cubeplex_agent(
+            channel=channel,
+            tools=[ask_user_tool(channel)],
             bound_model=model,
             system_prompt=BASE_SYSTEM_PROMPT,
             checkpointer=cp,
@@ -46,38 +87,89 @@ async def _prompt(attempt: ExecutionAttempt, execution: ResolvedExecution) -> No
             reasoning=execution.reasoning,
         )
         await agent.session.load_checkpoint()
-        result = await agent.session.execute(
-            PromptExecutionRequest(
+        request: ExecutionRequest
+        if answer:
+            pending = await cp.load_pending_request(attempt.session_id)
+            if (
+                not pending
+                or pending.question_id != answer["approval_id"]
+                or (await cp.load_pending_run_id(attempt.session_id) != attempt.run_id)
+            ):
+                raise RuntimeError("Approval checkpoint changed")
+            request = RespondExecutionRequest(
+                run_id=attempt.run_id,
+                attempt_id=attempt.id,
+                question_id=pending.question_id,
+                answer=answer["answers"],
+            )
+        else:
+            request = PromptExecutionRequest(
                 run_id=attempt.run_id,
                 attempt_id=attempt.id,
                 message=attempt.intent["content"],
             )
-        )
+        async with asyncio.TaskGroup() as tasks:
+
+            def on_event(event: AgentEvent) -> None:
+                if isinstance(event, HitlRequestEvent):
+                    tasks.create_task(agent.detach())
+
+            result = await execute_session(
+                session=agent.session, request=request, on_agent_event=on_event
+            )
         require_host_success(result)
+        return result.pending_request
 
 
 async def execute_step(lease: ExecutionLease) -> None:
     async with async_session_maker.begin() as db:
         repo = ExecutionAttemptRepository(db)
-        if not await repo.start(lease):
+        attempt = await repo.lock_owned(lease)
+        if not attempt:
+            await repo.finish_stopped(lease)
             return
-        attempt = await db.get(ExecutionAttempt, lease.attempt_id)
+        answer = await resume_answer(db, attempt)
+        if not answer and not await repo.start(lease):
+            await repo.finish_stopped(lease)
+            return
         admission = await db.get(ConversationExecutionAdmission, lease.admission_id)
         assert attempt and admission
         execution = ResolvedExecution.model_validate(admission.resolved_execution)
-    status: Literal["completed", "failed"] = "failed"
+    pending = None
+    status: Literal["completed", "failed", "waiting"] = "failed"
     try:
         async with asyncio.TaskGroup() as tasks:
-            task = tasks.create_task(_prompt(attempt, execution))
+            task = tasks.create_task(_prompt(lease, attempt, execution, answer))
             while not task.done():
-                if (await asyncio.wait({task}, timeout=15))[0]:
+                if (await asyncio.wait({task}, timeout=1))[0]:
                     break
                 async with async_session_maker.begin() as db:
                     if not await ExecutionAttemptRepository(db).renew(lease):
                         task.cancel()
-                        return
-        status = "completed"
+                        break
+        if not task.cancelled():
+            pending = task.result()
+            status = "waiting" if pending else "completed"
     except Exception:
         logger.exception("Execution failed for attempt {}", lease.attempt_id)
     async with async_session_maker.begin() as db:
-        await ExecutionAttemptRepository(db).finish(lease, status)
+        repo = ExecutionAttemptRepository(db)
+        if not await repo.finish(lease, status):
+            await repo.finish_stopped(lease)
+        elif pending:
+            await append_event(
+                db,
+                attempt.conversation_id,
+                event_type="approval_requested",
+                actor_user_id=admission.actor_user_id,
+                attempt_id=attempt.id,
+                session_id=attempt.session_id,
+                run_id=attempt.run_id,
+                instance_id=attempt.instance_id,
+                task_id=attempt.task_id,
+                data={
+                    "approval_id": pending.question_id,
+                    "version": lease.epoch,
+                    "payload": pending.payload.model_dump(mode="json"),
+                },
+            )

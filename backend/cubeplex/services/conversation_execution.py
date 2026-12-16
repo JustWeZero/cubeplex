@@ -286,6 +286,13 @@ class ConversationExecutionService:
         )
         if admission is None:
             raise LookupError("execution admission not found")
+        if admission.actor_user_id != actor_user_id and await self.session.scalar(
+            select(col(ExecutionAttempt.id)).where(
+                col(ExecutionAttempt.admission_id) == admission.id
+            )
+        ):
+            raise LookupError("execution admission not found")
+        await self._stop_worker(admission, now)
         return await self._stop_locked_admission(admission, now=now)
 
     async def stop_recovered_run(
@@ -338,6 +345,45 @@ class ConversationExecutionService:
         if admission is None:
             return None
         return await self._stop_locked_admission(admission, now=now)
+
+    async def _stop_worker(self, admission: ConversationExecutionAdmission, now: datetime) -> None:
+        from cubeplex.streams.conversation_events import append_event
+
+        attempt = await self.session.scalar(
+            select(ExecutionAttempt)
+            .where(col(ExecutionAttempt.admission_id) == admission.id)
+            .with_for_update()
+        )
+        if not attempt or admission.run_finished_at:
+            return
+        if attempt.status in ("queued", "waiting"):
+            from cubeplex.services.worker_approval import clear_pending
+
+            await clear_pending(self.session, attempt, admission.actor_user_id)
+            attempt.status = "cancelled"
+            admission.run_finished_at = admission.run_terminal_at = now
+            admission.run_terminal_status = "cancelled"
+            for delivery in await self.session.scalars(
+                select(ExecutionDispatch)
+                .where(
+                    col(ExecutionDispatch.attempt_id) == attempt.id,
+                    col(ExecutionDispatch.status).in_(("pending", "sending", "sent")),
+                )
+                .with_for_update()
+            ):
+                delivery.status = "expired"
+            await append_event(
+                self.session,
+                attempt.conversation_id,
+                event_type="run_cancelled",
+                actor_user_id=admission.actor_user_id,
+                run_id=attempt.run_id,
+                attempt_id=attempt.id,
+                session_id=attempt.session_id,
+                instance_id=attempt.instance_id,
+                task_id=attempt.task_id,
+                data={"status": "cancelled"},
+            )
 
     async def _stop_locked_admission(
         self,
@@ -462,6 +508,7 @@ class ConversationExecutionService:
             admission.revoked_at = admission.revoked_at or now
             if admission.run_id is not None and admission.run_finished_at is None:
                 admission.run_stop_requested_at = admission.run_stop_requested_at or now
+                await self._stop_worker(admission, now)
 
         admission_ids = tuple(admission.id for admission in admissions)
         target_conversation_ids = tuple(

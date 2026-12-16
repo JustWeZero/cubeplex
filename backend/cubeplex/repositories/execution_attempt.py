@@ -15,6 +15,7 @@ from cubeplex.services.conversation_execution import (
     ConversationExecutionService,
     ExecutionRevokedError,
 )
+from cubeplex.services.worker_approval import clear_pending
 from cubeplex.streams.conversation_events import append_event
 
 LEASE = timedelta(seconds=60)
@@ -83,7 +84,7 @@ class ExecutionAttemptRepository:
             )
             .where(
                 col(ExecutionAttempt.queue) == queue,
-                col(ExecutionAttempt.status).in_(("running", "queued")),
+                col(ExecutionAttempt.status).in_(("running", "queued", "waiting")),
                 col(ExecutionDispatch.status).in_(("pending", "sending", "sent", "claimed")),
                 (col(ExecutionAttempt.deadline) <= now)
                 | (
@@ -102,22 +103,28 @@ class ExecutionAttemptRepository:
             await self.db.refresh(admission, with_for_update=True)
             await self.db.refresh(attempt, with_for_update=True)
             await self.db.refresh(delivery, with_for_update=True)
-            if attempt.status not in ("running", "queued") or (
+            if attempt.status not in ("running", "queued", "waiting") or (
                 attempt.lease_until is not None and attempt.lease_until > now
             ):
                 continue
             delivery.status = "expired"
             attempt.lease_until = None
-            if admission.run_started_at and not admission.run_finished_at:
-                attempt.status = "reconciling"
-            elif (
-                admission.run_stop_requested_at or admission.revoked_at or admission.run_finished_at
-            ):
+            if admission.run_stop_requested_at or admission.revoked_at:
+                await clear_pending(self.db, attempt, admission.actor_user_id)
                 attempt.status = "cancelled"
+            elif admission.run_started_at and await self.db.scalar(
+                text("""
+                SELECT completed_at FROM cubepi_runs
+                WHERE thread_id=:thread AND run_id=:run
+            """),
+                {"thread": attempt.session_id, "run": attempt.run_id},
+            ):
+                attempt.status = "completed"
+            elif attempt.status == "running" and admission.run_started_at:
+                attempt.status = "reconciling"
             elif attempt.deadline <= now:
+                await clear_pending(self.db, attempt, admission.actor_user_id)
                 attempt.status = "failed"
-                admission.run_finished_at = admission.run_terminal_at = now
-                admission.run_terminal_status = "failed"
             else:
                 attempt.status = "queued"
                 await self.db.flush()
@@ -133,6 +140,9 @@ class ExecutionAttemptRepository:
                     )
                 )
                 continue
+            if attempt.status != "reconciling":
+                admission.run_finished_at = admission.run_terminal_at = now
+                admission.run_terminal_status = attempt.status
             await self._event(attempt, admission.actor_user_id)
         await self.db.flush()
 
@@ -162,7 +172,7 @@ class ExecutionAttemptRepository:
               AND NOT EXISTS (
                   SELECT 1 FROM execution_attempts owner
                   WHERE owner.session_id = a.session_id
-                    AND owner.status IN ('running','reconciling')
+                    AND owner.status IN ('running','reconciling','waiting')
               )
             ORDER BY COALESCE(busy.slots, 0), d.available_at, d.id
             LIMIT 1 FOR UPDATE OF d SKIP LOCKED
@@ -226,7 +236,7 @@ class ExecutionAttemptRepository:
             or admission.execution_generation != command.expected_generation
             or attempt.status != "queued"
             or attempt.deadline <= now
-            or admission.run_started_at
+            or (admission.run_started_at and admission.run_start_token != attempt.id)
             or admission.run_finished_at
             or admission.run_start_token not in (None, attempt.id)
         ):
@@ -234,7 +244,7 @@ class ExecutionAttemptRepository:
         busy = await self.db.scalar(
             select(col(ExecutionAttempt.id)).where(
                 col(ExecutionAttempt.session_id) == attempt.session_id,
-                col(ExecutionAttempt.status).in_(("running", "reconciling")),
+                col(ExecutionAttempt.status).in_(("running", "reconciling", "waiting")),
             )
         )
         if busy:
@@ -307,6 +317,34 @@ class ExecutionAttemptRepository:
         attempt.lease_until = min(attempt.deadline, self.clock() + LEASE)
         await self.db.flush()
         return True
+
+    async def finish_stopped(self, lease: ExecutionLease) -> None:
+        """A stopped admission no longer passes lock_live_admission."""
+        admission = await self.db.get(
+            ConversationExecutionAdmission,
+            lease.admission_id,
+            with_for_update=True,
+            populate_existing=True,
+        )
+        if (
+            not admission
+            or admission.run_finished_at
+            or not (admission.run_stop_requested_at or admission.revoked_at)
+            or admission.run_start_token != lease.attempt_id
+        ):
+            return
+        attempt = await self.db.get(
+            ExecutionAttempt, lease.attempt_id, with_for_update=True, populate_existing=True
+        )
+        if not attempt or attempt.lease_epoch != lease.epoch or attempt.status != "running":
+            return
+        if not attempt.lease_until or attempt.lease_until <= self.clock():
+            return
+        await clear_pending(self.db, attempt, admission.actor_user_id)
+        admission.run_finished_at = admission.run_terminal_at = self.clock()
+        admission.run_terminal_status = attempt.status = "cancelled"
+        attempt.lease_until = None
+        await self._event(attempt, admission.actor_user_id)
 
     async def finish(
         self, lease: ExecutionLease, status: Literal["completed", "cancelled", "failed", "waiting"]

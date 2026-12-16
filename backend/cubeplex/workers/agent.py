@@ -33,14 +33,16 @@ async def _close() -> None:
     await engine.dispose()
 
 
-@worker_process_shutdown.connect
-@worker_shutdown.connect
 def shutdown(**kwargs: object) -> None:
     global _runner
     if _runner is not None:
         with _runner:
             _runner.run(_close())
         _runner = None
+
+
+worker_process_shutdown.connect(shutdown)
+worker_shutdown.connect(shutdown)
 
 
 def run_step(dispatch_id: str, attempt_id: str, expected_generation: int) -> None:

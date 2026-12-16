@@ -5,6 +5,8 @@ import os
 import subprocess
 import sys
 from dataclasses import asdict
+from datetime import UTC, datetime
+from typing import Any
 from uuid import uuid4
 
 import httpx
@@ -14,11 +16,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlmodel import col
 
 from cubeplex.config import config
+from cubeplex.models import ConversationExecutionAdmission
 from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
 
 
+@pytest.mark.parametrize("mode", ["normal", "cancel", "ask", "pause_cancel"])
 async def test_worker_checkpoint(
+    mode: str,
     member_client: tuple[httpx.AsyncClient, str],
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
@@ -48,29 +53,91 @@ async def test_worker_checkpoint(
         attempt.queue = queue
         command = await ExecutionAttemptRepository(db).reserve(queue)
         assert command
-    worker = subprocess.Popen(
-        [sys.executable, "-m", "tests.e2e.worker_process"],
-        env={**os.environ, "TEST_QUEUE": queue},
-    )
-    try:
+
+    async def deliver(mode: str) -> dict[str, Any]:
+        worker = subprocess.Popen(
+            [sys.executable, "-m", "tests.e2e.worker_process"],
+            env={**os.environ, "TEST_QUEUE": queue, "MODE": mode},
+        )
+        try:
+            for _ in range(2):
+                await asyncio.to_thread(
+                    app.send_task,
+                    "cubeplex.run_step",
+                    kwargs=asdict(command),
+                    queue=queue,
+                    ignore_result=True,
+                )
+            stopped = False
+            async with asyncio.timeout(20):
+                while True:
+                    snapshot = (await client.get(f"{path}/bootstrap")).json()
+                    status = snapshot["roots"][0]["status"]
+                    if mode == "cancel" and status == "running" and not stopped:
+                        reply = await client.post(
+                            f"{path}/cancel", json={"run_id": response.json()["run_id"]}
+                        )
+                        assert reply.status_code == 202
+                        stopped = True
+                    if status not in ("queued", "running") or worker.poll() is not None:
+                        break
+                    await asyncio.sleep(0.2)
+            return snapshot
+        finally:
+            if worker.poll() is None:
+                worker.terminate()
+            await asyncio.to_thread(worker.wait, 10)
+
+    snapshot = await deliver("ask" if mode == "pause_cancel" else mode)
+    if mode == "pause_cancel":
+        assert snapshot["pending_approvals"]
+        reply = await client.post(f"{path}/cancel", json={"run_id": response.json()["run_id"]})
+        assert reply.status_code == 202
+        snapshot = (await client.get(f"{path}/bootstrap")).json()
+        assert not snapshot["pending_approvals"]
+        assert snapshot["roots"][0]["status"] == "cancelled"
+        return
+    if mode == "cancel":
+        assert snapshot["roots"][0]["status"] == "cancelled"
+        return
+    if mode == "ask":
+        assert snapshot["roots"][0]["status"] == "waiting"
+        (approval,) = snapshot["pending_approvals"]
+        answer = {
+            "attempt_id": approval["attempt_id"],
+            "version": approval["version"],
+            "answer_id": uuid4().hex,
+            "answers": {"choice": "yes"},
+        }
+        url = f"{path}/ask-user/{approval['approval_id']}"
         for _ in range(2):
-            await asyncio.to_thread(
-                app.send_task,
-                "cubeplex.run_step",
-                kwargs=asdict(command),
-                queue=queue,
-                ignore_result=True,
-            )
-        async with asyncio.timeout(25):
-            while True:
-                snapshot = (await client.get(f"{path}/bootstrap")).json()
-                status = snapshot["roots"][0]["status"]
-                if status not in ("queued", "running") or worker.poll() is not None:
-                    break
-                await asyncio.sleep(0.2)
-        assert status == "completed"
+            result = await client.post(url, json=answer)
+            assert result.status_code == 202, result.text
+        assert (
+            await client.post(url, json={**answer, "answers": {"choice": "no"}})
+        ).status_code == 409
+        async with session_factory.begin() as db:
+            command = await ExecutionAttemptRepository(db).reserve(queue)
+            assert command
+        snapshot = await deliver("resume")
+        assert not snapshot["pending_approvals"]
+        assert snapshot["roots"][0]["run_id"] == response.json()["run_id"]
+        assert "yes" in str(snapshot["messages"])
+    assert snapshot["roots"][0]["status"] == "completed"
+    assert snapshot["messages"][-1]["content"][0]["text"] == "worker reply"
+    if mode == "normal":
         assert [m["content"][0]["text"] for m in snapshot["messages"]] == ["hello", "worker reply"]
-    finally:
-        if worker.poll() is None:
-            worker.terminate()
-        await asyncio.to_thread(worker.wait, 10)
+
+        # Simulate loss after CubeLoop committed but before the business transaction.
+        async with session_factory.begin() as db:
+            record = await db.get(ExecutionAttempt, command.attempt_id)
+            assert record
+            admission = await db.get(ConversationExecutionAdmission, record.admission_id)
+            assert admission
+            record.status = "running"
+            record.lease_until = datetime.now(UTC)
+            admission.run_finished_at = admission.run_terminal_at = (
+                admission.run_terminal_status
+            ) = None
+            assert await ExecutionAttemptRepository(db).reserve(queue) is None
+            assert record.status == "completed"

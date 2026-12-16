@@ -1073,6 +1073,9 @@ class AskUserAnswer(BaseModel):
     """Request body for submitting ask_user form answers."""
 
     answers: dict[str, Any]
+    attempt_id: str | None = None
+    version: int | None = None
+    answer_id: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 class SendMessageRequest(MessageRoute):
@@ -2865,6 +2868,9 @@ async def submit_sandbox_confirm(
             detail=f"Conversation {conversation_id} not found",
         )
 
+    if conversation.multi_agent:
+        raise HTTPException(404, detail="Unknown approval")
+
     # HITL is stricter than send: only conv participants (P(conv)) can
     # answer. A topic-only member who has never sent a message in this
     # conversation cannot answer HITL — they would have to send (which
@@ -3014,6 +3020,31 @@ async def submit_ask_user_answer(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Conversation {conversation_id} not found",
         )
+
+    if conversation.multi_agent:
+        from cubeplex.services.worker_approval import answer_worker
+
+        if not body.attempt_id or not body.answer_id or body.version is None:
+            raise HTTPException(422, detail="Missing worker answer identity")
+        try:
+            resumed = await answer_worker(
+                session,
+                org_id=ctx.org_id,
+                workspace_id=ctx.workspace_id,
+                actor=ctx.user.id,
+                conversation_id=conversation_id,
+                attempt_id=body.attempt_id,
+                version=body.version,
+                answer_id=body.answer_id,
+                question_id=question_id,
+                answers=body.answers,
+            )
+            await session.commit()
+        except LookupError as exc:
+            raise HTTPException(404, detail="Unknown approval") from exc
+        except (ExecutionConflictError, ExecutionRevokedError) as exc:
+            raise HTTPException(409, detail="Stale approval") from exc
+        return {"status": "queued", "run_id": resumed}
 
     (
         _topic_id,

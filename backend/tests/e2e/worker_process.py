@@ -1,9 +1,10 @@
 """Run a Celery worker with only the model provider replaced."""
 
+import asyncio
 import os
 from typing import Any
 
-from cubeloop.providers.faux import FauxProvider, faux_assistant_message, faux_text
+from cubeloop.providers.faux import FauxProvider, faux_assistant_message, faux_text, faux_tool_call
 from pytest import MonkeyPatch
 
 from cubeplex.workers.celery_app import app
@@ -12,6 +13,23 @@ from cubeplex.workers.celery_app import app
 def provider(*args: Any, **kwargs: Any) -> FauxProvider:
     model = FauxProvider(provider_id="worker")
     model.set_responses([faux_assistant_message([faux_text("worker reply")], stop_reason="stop")])
+    if os.getenv("MODE") == "ask":
+        model.set_responses(
+            [
+                faux_assistant_message(
+                    faux_tool_call(
+                        "ask_user", {"questions": [{"key": "choice", "prompt": "Continue?"}]}
+                    ),
+                    stop_reason="tool_use",
+                )
+            ]
+        )
+    if os.getenv("MODE") == "cancel":
+
+        async def blocked(*args: Any) -> Any:
+            await asyncio.Event().wait()
+
+        model.set_responses([blocked])
     return model
 
 
