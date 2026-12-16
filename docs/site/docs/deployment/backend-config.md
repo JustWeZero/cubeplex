@@ -261,6 +261,12 @@ To check the transport without model weights, use an isolated test database, Red
 WORKER_MODEL_PROBE_SECONDS=604 uv run pytest -s tests/e2e/test_worker_model_protocol.py --no-cov
 ```
 
+To exercise discovery, delegation, result reading and a separate summary through the API, run the following in the same isolated environment. A local HTTP server delays each streamed model reply by 0.5 seconds. The test starts a Celery worker, waits through the 60-second batch window and checks access after the specialist is disabled.
+
+```bash
+SUPERVISOR_MODEL_PROBE_SECONDS=0.5 uv run pytest -s tests/e2e/test_supervisor_model_protocol.py --no-cov
+```
+
 ### Monitor and drain workers
 
 Run `python -m cubeplex.workers.monitor` inside the dispatcher. Each JSON snapshot lists responding workers and their queues, plus database counts per queue. A nonzero exit signals no reply, queued work without a consumer, overdue pickup, an expired lease, a run awaiting reconciliation, an unresolved external effect after execution (`external_unknown`), or a probe failure. A busy development worker can miss the three-second reply window. Confirm repeated failures against dispatcher readiness and the database.

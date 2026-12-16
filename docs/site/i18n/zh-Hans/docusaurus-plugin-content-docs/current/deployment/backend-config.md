@@ -249,6 +249,12 @@ export CUBEPLEX_MULTI_AGENT__ATTEMPT_TIMEOUT_SECONDS=1200
 WORKER_MODEL_PROBE_SECONDS=604 uv run pytest -s tests/e2e/test_worker_model_protocol.py --no-cov
 ```
 
+要通过 API 验证发现角色、委派、读取成果和单独汇总，请在同一隔离环境运行以下命令。本地 HTTP 服务为每次模型流式回复设置 0.5 秒延迟。测试会启动 Celery Worker，等待 60 秒合批窗口结束，并检查停用专业角色后的访问权限。
+
+```bash
+SUPERVISOR_MODEL_PROBE_SECONDS=0.5 uv run pytest -s tests/e2e/test_supervisor_model_protocol.py --no-cov
+```
+
 ### 监控和排空 Worker
 
 在派发器容器内运行 `python -m cubeplex.workers.monitor`。每次输出一份 JSON 快照，列出响应的 Worker、监听队列和数据库中各队列的统计值。没有响应、排队任务没有消费者、领取超时、租约过期、运行等待核对、执行结束后外部操作结果不明（`external_unknown`）或探测失败时，命令以非零状态退出。繁忙的开发 Worker 可能错过 3 秒响应窗口。连续失败时，请结合派发器就绪状态和数据库核实。
