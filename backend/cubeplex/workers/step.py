@@ -142,7 +142,7 @@ async def _prompt(
             pending = await cp.load_pending_request(attempt.session_id)
             if (
                 not pending
-                or pending.question_id != answer["approval_id"]
+                or pending.question_id != answer["question_id"]
                 or (await cp.load_pending_run_id(attempt.session_id) != attempt.run_id)
             ):
                 raise RuntimeError("Approval checkpoint changed")
@@ -233,7 +233,8 @@ async def execute_step(lease: ExecutionLease) -> None:
                 instance_id=attempt.instance_id,
                 task_id=attempt.task_id,
                 data={
-                    "approval_id": pending.question_id,
+                    "approval_id": f"{attempt.id}.{lease.epoch}",
+                    "question_id": pending.question_id,
                     "version": lease.epoch,
                     "payload": pending.payload.model_dump(mode="json"),
                 },

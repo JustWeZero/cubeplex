@@ -133,11 +133,12 @@ async def test_worker_checkpoint(
         (approval,) = snapshot["pending_approvals"]
         answer = {
             "attempt_id": approval["attempt_id"],
+            "question_id": approval["question_id"],
             "version": approval["version"],
             "answer_id": uuid4().hex,
             "answers": {"choice": "yes"},
         }
-        url = f"{path}/ask-user/{approval['approval_id']}"
+        url = f"{path}/approvals/{approval['approval_id']}/answers"
         assert (await client.post(url, json={**answer, "version": 99})).status_code == 409
         for _ in range(2):
             result = await client.post(url, json=answer)

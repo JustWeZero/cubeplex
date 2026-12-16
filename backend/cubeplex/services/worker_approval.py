@@ -25,6 +25,7 @@ async def answer_worker(
     conversation_id: str,
     actor: str,
     attempt_id: str,
+    approval_id: str,
     question_id: str,
     version: int,
     answer_id: str,
@@ -49,8 +50,11 @@ async def answer_worker(
         ExecutionAttempt, attempt_id, with_for_update=True, populate_existing=True
     )
     assert attempt
+    if approval_id != f"{attempt.id}.{version}":
+        raise ExecutionConflictError
     payload = {
-        "approval_id": question_id,
+        "approval_id": approval_id,
+        "question_id": question_id,
         "version": version,
         "answer_id": answer_id,
         "answers": answers,
@@ -161,5 +165,9 @@ async def clear_pending(db: AsyncSession, attempt: ExecutionAttempt, actor: str)
             attempt_id=attempt.id,
             task_id=attempt.task_id,
             instance_id=attempt.instance_id,
-            data={"approval_id": pending["question_id"], "cancelled": True},
+            data={
+                "approval_id": f"{attempt.id}.{attempt.lease_epoch}",
+                "question_id": pending["question_id"],
+                "cancelled": True,
+            },
         )
