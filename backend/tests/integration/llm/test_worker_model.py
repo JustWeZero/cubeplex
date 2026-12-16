@@ -2,6 +2,7 @@
 
 import json
 from contextlib import AsyncExitStack
+from pathlib import Path
 
 import httpx
 import pytest
@@ -41,6 +42,20 @@ async def test_reject_implicit_or_unlisted_backup_before_inference(
         with pytest.raises(WorkerModelError):
             build_worker_model(*_models(backup), stack=stack)
         assert not wire.calls
+
+
+@pytest.mark.parametrize("file", ["missing.pem", "invalid.pem", "", False])
+async def test_bad_private_ca_blocks_the_whole_chain_without_disclosing_its_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, file: str | bool
+) -> None:
+    (tmp_path / "invalid.pem").write_text("not a certificate")
+    monkeypatch.setitem(config.multi_agent, "allowed_model_base_urls", [PRIMARY, BACKUP])
+    ca_file = str(tmp_path / file) if isinstance(file, str) and file else file
+    monkeypatch.setitem(config.multi_agent, "ca_file", ca_file)
+    async with AsyncExitStack() as stack:
+        with pytest.raises(WorkerModelError, match="multi_agent.ca_file") as failure:
+            build_worker_model(*_models(), stack=stack)
+        assert str(tmp_path) not in str(failure.value)
 
 
 @pytest.mark.parametrize("offline", [False, True])

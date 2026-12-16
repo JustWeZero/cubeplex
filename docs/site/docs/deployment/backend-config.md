@@ -282,6 +282,24 @@ On Kubernetes, run the same `python -m cubeplex.cli` command with `kubectl exec 
 
 The command must be able to decrypt the current token before replacing it. If you are also rotating vault keys, deploy the new key first in the comma-separated list and keep the old key available on the API and all workers until every affected entry has been re-encrypted.
 
+### Private CA certificates
+
+For a private model, configure the [provider and model presets](./overview.md#llm-provider-configuration) with the internal API base, the served model ID and internal fallbacks only. The URL list below restricts requests to existing providers. It does not register a model. Use the same base URL, including the port and path, in both places.
+
+Add these fields under `production` in the Compose local YAML or under `backend.configOverrides` in Helm. Keep the existing workspace list and external bindings.
+
+```yaml
+multi_agent:
+  allowed_model_base_urls: ["https://model.intra:8443/v1"]
+  ca_file: /etc/cubeplex/intranet-ca.pem
+```
+
+Mount the public CA certificates in PEM format read-only at that path in the API, dispatcher and both worker pools, then restart them. Keep private keys off these hosts. You can also set `CUBEPLEX_MULTI_AGENT__CA_FILE` to the path inside each container. Use HTTPS URLs whose hostnames match the server certificates.
+
+- `ca_file` adds trust to the normal HTTP client roots for Dify, Hermes and outbound A2A. It also applies to native multi-agent calls, summaries and draft tests when `allowed_model_base_urls` is set. Single-agent chats, model discovery and general provider checks keep their own trust settings.
+- The clients still verify the certificate chain and hostname, ignore environment proxies and refuse redirects. An unreadable or invalid bundle blocks the affected clients before they send requests. Omit the setting to use normal trust. No connection retries over plain HTTP follow a TLS failure.
+- In an isolated test environment, run `uv run pytest tests/e2e/test_multi_agent_tls.py --no-cov` from `backend/` to check the client paths with a temporary CA and loopback HTTPS endpoints. Then use a draft preview and an authorized external task to check the actual internal endpoints.
+
 ### Slow models on a private network
 
 Set the same values on the API, dispatcher and both worker pools, then restart them. In this example a local model can be silent for up to 660 seconds and each attempt has a 20-minute budget.

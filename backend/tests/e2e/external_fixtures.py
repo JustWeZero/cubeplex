@@ -1,5 +1,9 @@
 """Exercise deployment-bound roles through user APIs and worker leases."""
 
+import os
+import subprocess
+import sys
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -11,6 +15,34 @@ from cubeplex.models import ExecutionAttempt
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
 
 Clients = tuple[tuple[httpx.AsyncClient, str, str], tuple[httpx.AsyncClient, str, str]]
+
+
+def invoke_adapter_cli(slug: str, *args: str, token: str) -> subprocess.CompletedProcess[str]:
+    database = os.environ["CUBEPLEX_DATABASE__NAME"]
+    assert os.environ["ENV_FOR_DYNACONF"] == "test" and database.startswith("cubeplex_test")
+    command = [
+        sys.executable,
+        "-m",
+        "cubeplex.cli",
+        "admin",
+        "adapter-credential",
+        "--database",
+        database,
+        "--org-slug",
+        slug,
+        "--token-stdin",
+        *args,
+    ]
+    result = subprocess.run(
+        command,
+        cwd=Path(__file__).resolve().parents[2],
+        input=token + "\n",
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert token not in result.stdout + result.stderr
+    return result
 
 
 async def prepare_external(

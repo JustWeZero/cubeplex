@@ -206,6 +206,8 @@ Dify 的 API 地址以 `/v1` 结尾，类型可选 `workflow`、`chatflow` 或 `
 
 每个绑定默认要求 HTTPS 和凭据。对于与 Worker 部署在同一主机上的可信服务，可设置 `allow_loopback_http: true`，仅允许通过 `127.0.0.1` 或 `[::1]` 使用 HTTP。回环地址上的 A2A 服务还可设置 `allow_anonymous: true` 并省略 `credential_id`。工作空间、角色和成员白名单仍然生效。Worker 忽略环境代理并拒绝重定向。若响应数据间隔较长，可在绑定中设置 `timeout_seconds`（1–900 秒，默认 20 秒）。Worker 的执行期限仍然生效。
 
+如果服务使用[内网 CA 证书](../../deployment/backend-config.md#内网-ca-证书)，请在部署配置中设置 `multi_agent.ca_file`，并使用服务器证书涵盖的域名或 IP 地址。
+
 在 `/api/v1/ws/{workspace_id}` 下调用 `POST /tasks/{parent_id}/external`，传入 `target`（例如 `writer`）、`agent_id`、`client_message_id` 和 `content`。默认仅发送明确指定的文本和必要的协议标识。若同一根任务下已完成的任务使用相同绑定且有远端会话，可通过 `continue_task_id` 续聊。实时追加与回调均关闭。
 
 接入 A2A 时，Worker 读取配置地址下的 `.well-known/agent-card.json`，只使用地址匹配的接口。若 JSON-RPC 接口声明支持流式传输，Worker 通过 `SendStreamingMessage` 接收分段文本，确认完成后再发布拼接结果。否则调用 `SendMessage`，通过 `GetTask` 查询尚未完成的任务。收到远端 ID 后，Worker 可通过 `CancelTask` 请求取消。

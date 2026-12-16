@@ -20,6 +20,7 @@ from cubeplex.credentials.encryption import EncryptionBackend
 from cubeplex.llm.builder import build_chain_model
 from cubeplex.llm.resolver import parse_model_ref
 from cubeplex.llm.snapshot import LLMSnapshot, ModelPreset, load_llm_snapshot
+from cubeplex.services.orchestration.tls import multi_agent_ssl_context
 from cubeplex.workers.chat_stream import LocalChatClient
 
 
@@ -73,6 +74,10 @@ def build_worker_model(
                 or _endpoint(cfg.base_url) not in endpoints
             ):
                 raise WorkerModelError("Model endpoint outside multi_agent.allowed_model_base_urls")
+        try:
+            verify = multi_agent_ssl_context()
+        except (OSError, ValueError):
+            raise WorkerModelError("Cannot load multi_agent.ca_file as a PEM CA bundle") from None
 
     read_timeout = worker_timeout_seconds("model_read")
     model = build_chain_model(
@@ -102,7 +107,10 @@ def build_worker_model(
                 timeout=timeout,
                 max_retries=0,
                 http_client=httpx.AsyncClient(
-                    auth=client._client.auth, trust_env=False, follow_redirects=False
+                    auth=client._client.auth,
+                    verify=verify,
+                    trust_env=False,
+                    follow_redirects=False,
                 ),
             )
             stack.push_async_callback(provider._client.close)
