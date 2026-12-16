@@ -782,6 +782,7 @@ def create_app(
         trigger_ingest,
         user_events_router,
         workspaces_router,
+        ws_agents,
         ws_artifacts_router,
         ws_browser,
         ws_mcp,
@@ -854,6 +855,7 @@ def create_app(
     app.include_router(ws_sandboxes.router, prefix="/api/v1")
     app.include_router(ws_scheduled_tasks.router, prefix="/api/v1")
     app.include_router(ws_members.router, prefix="/api/v1")
+    app.include_router(ws_agents.router, prefix="/api/v1")
     app.include_router(ws_settings.router, prefix="/api/v1")
     app.include_router(admin_providers.router, prefix="/api/v1")
     app.include_router(admin_llm.router, prefix="/api/v1")
