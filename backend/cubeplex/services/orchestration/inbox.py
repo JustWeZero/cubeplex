@@ -20,7 +20,11 @@ from cubeplex.streams.conversation_events import append_event
 
 
 async def visible(db: AsyncSession, owner: AgentTask, other_id: str) -> ExecutionAttempt | None:
-    other = await db.get(AgentTask, other_id)
+    other = await db.scalar(
+        select(AgentTask).filter_by(
+            id=other_id, org_id=owner.org_id, workspace_id=owner.workspace_id
+        )
+    )
     if (
         not other
         or other.conversation_id != owner.conversation_id
@@ -28,7 +32,11 @@ async def visible(db: AsyncSession, owner: AgentTask, other_id: str) -> Executio
         or other.cancelled
     ):
         return None
-    attempt = await db.get(ExecutionAttempt, other.attempt_id)
+    attempt = await db.scalar(
+        select(ExecutionAttempt).filter_by(
+            id=other.attempt_id, org_id=owner.org_id, workspace_id=owner.workspace_id
+        )
+    )
     if not attempt or attempt.status == "cancelled":
         return None
     if attempt.agent_id != "supervisor":
@@ -94,7 +102,11 @@ async def subscribe(
     db = scope.db
     if target.cancelled or source_id == target_id or not await visible(db, target, source_id):
         raise HTTPException(404)
-    source = await db.get(AgentTask, source_id)
+    source = await db.scalar(
+        select(AgentTask).filter_by(
+            id=source_id, org_id=target.org_id, workspace_id=target.workspace_id
+        )
+    )
     assert source
     row = await db.scalar(
         select(AgentSubscription).where(
@@ -152,7 +164,11 @@ async def publish(
     if source.cancelled or attempt.status in {"failed", "cancelled"}:
         raise HTTPException(409)
     if request_id:
-        request = await db.get(AgentMessage, request_id)
+        request = await db.scalar(
+            select(AgentMessage).filter_by(
+                id=request_id, org_id=source.org_id, workspace_id=source.workspace_id
+            )
+        )
         if (
             not request
             or request.kind != "request"
@@ -161,6 +177,17 @@ async def publish(
         ):
             raise HTTPException(404)
         recipient = request.source_task_id
+        revision = await db.scalar(
+            select(AgentTask.goal_revision).filter_by(
+                id=recipient,
+                org_id=source.org_id,
+                workspace_id=source.workspace_id,
+                conversation_id=source.conversation_id,
+                actor_user_id=source.actor_user_id,
+            )
+        )
+        if revision != request.source_revision:
+            raise HTTPException(409, "Request belongs to a previous goal")
     if recipient and (recipient == source.id or not await visible(db, source, recipient)):
         raise HTTPException(404)
     previous = await db.scalar(

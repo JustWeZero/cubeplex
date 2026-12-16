@@ -28,6 +28,8 @@ async def store_result(db: AsyncSession, task: AgentTask, a: ExecutionAttempt) -
         select(FileOperation)
         .where(
             FileOperation.attempt_id == a.id,
+            FileOperation.org_id == task.org_id,
+            FileOperation.workspace_id == task.workspace_id,
             col(FileOperation.object_key).is_not(None),
         )
         .order_by(col(FileOperation.created_at), col(FileOperation.id))

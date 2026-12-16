@@ -5,37 +5,38 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from cubeplex.config import config
 from cubeplex.models import ExecutionAttempt
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
-from tests.e2e.conftest import DEFAULT_WS_ID
 
 
-def test_cancel_branch(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setitem(config.multi_agent, "workspace_ids", [DEFAULT_WS_ID])
-    base = f"/api/v1/ws/{DEFAULT_WS_ID}"
-    cid = client.post(f"{base}/conversations", params={"multi_agent": True}).json()["id"]
+async def test_cancel_branch(
+    member_client: tuple[httpx.AsyncClient, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, ws = member_client
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    cid = (await client.post(f"{base}/conversations", params={"multi_agent": True})).json()["id"]
     path = f"{base}/conversations/{cid}"
     goal = {"client_message_id": cid, "content": "report"}
-    root = client.post(f"{path}/messages", json=goal).json()
+    root = (await client.post(f"{path}/messages", json=goal)).json()
     assert root.get("task_id")
-    assert client.post(f"{path}/messages", json=goal).json() == root
+    assert (await client.post(f"{path}/messages", json=goal)).json() == root
     tasks = f"{base}/tasks/{root['task_id']}"
     body = {"client_message_id": "child", "content": "collect", "agent_id": "supervisor"}
-    child = client.post(f"{tasks}/delegate", json=body)
+    child = await client.post(f"{tasks}/delegate", json=body)
     assert child.status_code == 200, child.text
     assert child.json()["parent_task_id"] == root["task_id"]
-    assert client.post(f"{tasks}/delegate", json=body).json() == child.json()
-    other = client.post(
-        f"{path}/messages", json={**goal, "client_message_id": cid + "-other"}
+    assert (await client.post(f"{tasks}/delegate", json=body)).json() == child.json()
+    other = (
+        await client.post(f"{path}/messages", json={**goal, "client_message_id": cid + "-other"})
     ).json()
     expected = {"goal_revision": 1, "attempt_id": root["attempt_id"]}
-    assert client.post(f"{tasks}/cancel", json=expected).status_code == 200
-    assert client.post(f"{tasks}/cancel", json=expected).status_code == 200
-    snapshot = client.get(f"{path}/bootstrap").json()
+    assert (await client.post(f"{tasks}/cancel", json=expected)).status_code == 200
+    assert (await client.post(f"{tasks}/cancel", json=expected)).status_code == 200
+    snapshot = (await client.get(f"{path}/bootstrap")).json()
     assert {t["task_id"]: t["status"] for t in snapshot["tasks"]} == {
         root["task_id"]: "cancelled",
         child.json()["task_id"]: "cancelled",
@@ -155,36 +156,40 @@ async def test_dependencies_and_retry(
     assert (await current(b))["status"] == "queued"
 
 
-def test_authorized_inbox(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setitem(config.multi_agent, "workspace_ids", [DEFAULT_WS_ID])
-    base = f"/api/v1/ws/{DEFAULT_WS_ID}"
-    cid = client.post(f"{base}/conversations", params={"multi_agent": True}).json()["id"]
+async def test_authorized_inbox(
+    member_client: tuple[httpx.AsyncClient, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, ws = member_client
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    cid = (await client.post(f"{base}/conversations", params={"multi_agent": True})).json()["id"]
 
-    def create(key: str) -> str:
-        row = client.post(
-            f"{base}/conversations/{cid}/messages",
-            json={"content": key, "client_message_id": cid + key, "instance_policy": "new"},
+    async def create(key: str) -> str:
+        row = (
+            await client.post(
+                f"{base}/conversations/{cid}/messages",
+                json={"content": key, "client_message_id": cid + key, "instance_policy": "new"},
+            )
         ).json()
         return str(row["task_id"])
 
-    sender = create("producer")
-    receiver = create("consumer")
+    sender = await create("producer")
+    receiver = await create("consumer")
     source = f"{base}/tasks/{sender}"
     target = f"{base}/tasks/{receiver}"
     publication = {"client_message_id": "one", "topic": "facts", "content": "finding"}
-    first = client.post(source + "/publish", json=publication)
+    first = await client.post(source + "/publish", json=publication)
     assert first.status_code == 200, first.text
     for topic in ("facts", None):
         assert (
-            client.post(
+            await client.post(
                 target + "/subscribe", json={"source_task_id": sender, "topic": topic, "after": 0}
-            ).status_code
-            == 200
-        )
-    assert client.post(source + "/publish", json=publication).json() == first.json()
-    inbox = client.get(target + "/messages").json()
+            )
+        ).status_code == 200
+    assert (await client.post(source + "/publish", json=publication)).json() == first.json()
+    inbox = (await client.get(target + "/messages")).json()
     assert [m["content"] for m in inbox] == ["finding"]
-    request = client.post(
+    request = await client.post(
         target + "/request",
         json={"client_message_id": "ask", "recipient_task_id": sender, "content": "why?"},
     )
@@ -195,13 +200,18 @@ def test_authorized_inbox(client: TestClient, monkeypatch: pytest.MonkeyPatch) -
         "request_id": request.json()["message_id"],
         "content": "because",
     }
-    assert client.post(url, json=response).status_code == 200
-    assert client.post(url, json={**response, "client_message_id": "twice"}).status_code == 409
-    assert [m["content"] for m in client.get(target + "/messages").json()] == ["finding", "because"]
+    assert (await client.post(url, json=response)).status_code == 200
+    assert (
+        await client.post(url, json={**response, "client_message_id": "twice"})
+    ).status_code == 409
+    assert [m["content"] for m in (await client.get(target + "/messages")).json()] == [
+        "finding",
+        "because",
+    ]
 
     path = f"{base}/conversations/{cid}"
-    graph = client.get(path + "/graph").json()
-    snapshot = client.get(path + "/bootstrap").json()
+    graph = (await client.get(path + "/graph")).json()
+    snapshot = (await client.get(path + "/bootstrap")).json()
     assert graph["cursor"] == snapshot["cursor"]
     assert graph["links"] == snapshot["links"]
     assert sorted(link["kind"] for link in graph["links"]) == [
@@ -211,35 +221,53 @@ def test_authorized_inbox(client: TestClient, monkeypatch: pytest.MonkeyPatch) -
         "subscribe",
         "subscribe",
     ]
-    filtered = client.get(path + "/graph", params={"root_task_id": receiver}).json()
+    filtered = (await client.get(path + "/graph", params={"root_task_id": receiver})).json()
     assert [task["task_id"] for task in filtered["tasks"]] == [receiver]
     assert filtered["links"] == []
     assert [run["task_id"] for run in filtered["attempts"]] == [receiver]
 
+    old = await client.post(
+        target + "/request",
+        json={"client_message_id": "obsolete", "recipient_task_id": sender, "content": "old?"},
+    )
+    task = (await client.get(target)).json()
+    revised = await client.post(
+        target + "/revise",
+        json={"attempt_id": task["attempt_id"], "goal_revision": 1, "content": "new"},
+    )
+    assert revised.status_code == 200
+    stale = await client.post(
+        url, json={**response, "client_message_id": "stale", "request_id": old.json()["message_id"]}
+    )
+    assert stale.status_code == 409
 
-def test_goal_revision_fences_old_controls(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+
+async def test_goal_revision_fences_old_controls(
+    member_client: tuple[httpx.AsyncClient, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setitem(config.multi_agent, "workspace_ids", [DEFAULT_WS_ID])
-    base = f"/api/v1/ws/{DEFAULT_WS_ID}"
-    cid = client.post(f"{base}/conversations", params={"multi_agent": True}).json()["id"]
+    client, ws = member_client
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    cid = (await client.post(f"{base}/conversations", params={"multi_agent": True})).json()["id"]
     path = f"{base}/conversations/{cid}"
-    original = client.post(
-        f"{path}/messages", json={"client_message_id": cid, "content": "old"}
+    original = (
+        await client.post(f"{path}/messages", json={"client_message_id": cid, "content": "old"})
     ).json()
     endpoint = f"{base}/tasks/{original['task_id']}"
     old_control = {"attempt_id": original["attempt_id"], "goal_revision": 1}
     update = {**old_control, "content": "revised"}
-    new = client.post(endpoint + "/revise", json=update)
+    new = await client.post(endpoint + "/revise", json=update)
     assert new.status_code == 200, new.text
     assert new.json()["goal_revision"] == 2 and new.json()["goal"] == "revised"
     assert new.json()["task_id"] == original["task_id"]
     assert new.json()["attempt_id"] != original["attempt_id"]
-    assert client.post(endpoint + "/revise", json=update).json() == new.json()
-    assert client.post(endpoint + "/cancel", json=old_control).status_code == 409
-    assert client.post(endpoint + "/retry", json=old_control).status_code == 409
-    assert client.post(endpoint + "/revise", json={**update, "content": "other"}).status_code == 409
-    assert client.get(path + "/bootstrap").json()["tasks"] == [new.json()]
+    assert (await client.post(endpoint + "/revise", json=update)).json() == new.json()
+    assert (await client.post(endpoint + "/cancel", json=old_control)).status_code == 409
+    assert (await client.post(endpoint + "/retry", json=old_control)).status_code == 409
+    assert (
+        await client.post(endpoint + "/revise", json={**update, "content": "other"})
+    ).status_code == 409
+    assert (await client.get(path + "/bootstrap")).json()["tasks"] == [new.json()]
 
 
 async def test_wake_completed_inbox_once(
