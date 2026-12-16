@@ -1,6 +1,8 @@
 """Worker-only dispatch. Never replay a possibly transmitted request."""
 
+import asyncio
 import time
+from datetime import UTC, datetime
 from typing import Literal
 
 import httpx
@@ -20,7 +22,7 @@ from cubeplex.services.credential import CredentialService
 from cubeplex.services.orchestration.files import authorized_version, record_transfer
 from cubeplex.services.orchestration.tasks import TaskScope
 
-from . import a2a, dify, hermes, probe
+from . import a2a, cancel, dify, hermes, probe
 from .registry import Binding, Operations, resolve
 from .wire import Rejected, Run
 
@@ -33,16 +35,37 @@ async def operation(db: AsyncSession, lease: ExecutionLease, key: str) -> Extern
 
 
 async def authorize(
-    db: AsyncSession, lease: ExecutionLease, op: ExternalOperation, actor: str
+    db: AsyncSession,
+    lease: ExecutionLease,
+    op: ExternalOperation,
+    actor: str,
+    *,
+    stopping: bool = False,
 ) -> tuple[TaskScope, AgentTask, Binding]:
-    attempt = await ExecutionAttemptRepository(db).lock_owned(lease)
+    attempt = (
+        await db.get(ExecutionAttempt, lease.attempt_id)
+        if stopping
+        else await ExecutionAttemptRepository(db).lock_owned(lease)
+    )
     user = await db.get(User, actor)
     if not attempt or not user or not user.is_active:
         raise PermissionError
     scope = TaskScope(db, await request_context(lease.workspace_id, user, db))
     task, current = await scope.load(op.task_id)
     binding = resolve(op.target, lease.workspace_id, actor, current.agent_id)
-    if task.cancelled or current.id != attempt.id or binding.digest() != op.binding_hash:
+    if stopping and (
+        current.lease_epoch != lease.epoch
+        or current.status != "running"
+        or not current.lease_until
+        or current.lease_until <= datetime.now(UTC)
+        or op.state != "unknown"
+    ):
+        raise PermissionError
+    if (
+        task.cancelled != stopping
+        or current.id != attempt.id
+        or binding.digest() != op.binding_hash
+    ):
         raise PermissionError
     return scope, task, binding
 
@@ -69,12 +92,13 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
     output = None
     started = time.monotonic()
     adapter = "unresolved"
+    stopping = False
 
     async def before_send(request: httpx.Request) -> None:
         nonlocal state
         async with async_session_maker.begin() as db:
             op = await operation(db, lease, key)
-            scope, task, item = await authorize(db, lease, op, actor)
+            scope, task, item = await authorize(db, lease, op, actor, stopping=stopping)
             service = CredentialService(
                 CredentialRepository(db, org_id=lease.org_id),
                 FernetBackend(parse_vault_keys(config.get("auth.vault_key"))),
@@ -87,7 +111,7 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
             request.headers["Authorization"] = f"Bearer {token}"
             if item.kind == "a2a":
                 request.headers["A2A-Version"] = "1.0"
-            if request.method == "POST":
+            if request.method == "POST" and not stopping:
                 if op.state != "pending":
                     raise PermissionError
                 await audit(scope, op, "unknown")
@@ -120,19 +144,31 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
             event_hooks={"request": [before_send]},
             headers={"Accept-Encoding": "identity"},
         ) as client:
-            if not await probe(client, item.kind):
+            if not await probe(client, item.kind, run, attachment=bool(object_key)):
                 raise PermissionError
             if object_key:
                 run.attachment, _ = await get_objectstore_client().download_file(object_key)
                 if len(run.attachment) > 1048576:
                     raise PermissionError
-            if item.kind == "hermes":
-                output = await hermes.execute(client, run)
-            elif item.kind == "a2a":
-                output = await a2a.execute(client, run)
-            else:
-                output = await dify.execute(client, item.kind, run)
-            state = "success"
+            try:
+                if item.kind == "hermes":
+                    output = await hermes.execute(client, run)
+                elif item.kind == "a2a":
+                    output = await a2a.execute(client, run)
+                else:
+                    output = await dify.execute(client, item.kind, run)
+                state = "success"
+            except asyncio.CancelledError:
+                if run.stoppable and run.remote_id:
+                    stopping = True
+                    try:
+                        async with asyncio.timeout(4):
+                            if await cancel(client, item.kind, run):
+                                state = "cancelled"
+                    except Exception:
+                        # Only an explicit terminal reply confirms remote cancellation.
+                        pass
+                raise
     except Rejected:
         state = "rejected"
     except httpx.HTTPStatusError as exc:

@@ -131,7 +131,7 @@ async def test_explicit_external_admission(
         "defaultInputModes": ["text/plain"],
     }
 
-    for key in ("timeout", "success", "late"):
+    for key in ("timeout", "success", "late", "cancel"):
         child = (await member.post(url, json={**body, "client_message_id": key})).json()
         child_url = f"{base}/tasks/{child['task_id']}"
         with respx.mock as network:
@@ -139,6 +139,34 @@ async def test_explicit_external_admission(
             submitted = network.post("https://service.invalid/message:send")
             if key == "timeout":
                 submitted.mock(side_effect=httpx.ReadTimeout)
+            elif key == "cancel":
+                submitted.respond(
+                    json={"task": {"id": "r1", "status": {"state": "TASK_STATE_WORKING"}}}
+                )
+
+                async def interrupt(
+                    request: httpx.Request,
+                    child_url: str = child_url,
+                    child: dict[str, Any] = child,
+                ) -> httpx.Response:
+                    import asyncio
+
+                    with respx.mock(assert_all_called=False) as local:
+                        local.post(url__startswith="http://test/").pass_through()
+                        await member.post(
+                            child_url + "/cancel",
+                            json={
+                                "attempt_id": child["attempt_id"],
+                                "goal_revision": child["goal_revision"],
+                            },
+                        )
+                    await asyncio.wait_for(asyncio.Event().wait(), 5)
+                    raise AssertionError
+
+                network.get("https://service.invalid/tasks/r1").mock(side_effect=interrupt)
+                network.post("https://service.invalid/tasks/r1:cancel").respond(
+                    json={"id": "r1", "status": {"state": "TASK_STATE_CANCELED"}}
+                )
             else:
 
                 async def reply(
@@ -187,6 +215,8 @@ async def test_explicit_external_admission(
                     },
                 )
             ).status_code == 409
+        elif key == "cancel":
+            assert result["status"] == "cancelled" and evidence["state"] == "cancelled"
         elif key == "late":
             assert result["status"] == "cancelled" and result["result_ref"] is None
             assert evidence["state"] == "success"

@@ -1,3 +1,4 @@
+import asyncio
 from base64 import b64encode
 from typing import Any
 
@@ -33,6 +34,12 @@ async def execute(client: httpx.AsyncClient, run: Run) -> str:
         task = result["task"]
         run.remote_id = identifier(task["id"])
         state = task["status"]["state"]
+        while state in {"TASK_STATE_SUBMITTED", "TASK_STATE_WORKING"}:
+            await asyncio.sleep(1)
+            task = await document(client, f"tasks/{run.remote_id}")
+            if task["id"] != run.remote_id:
+                raise ValueError("Task identifier changed")
+            state = task["status"]["state"]
         if state in {"TASK_STATE_REJECTED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED"}:
             raise Rejected
         if state != "TASK_STATE_COMPLETED":

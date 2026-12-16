@@ -111,3 +111,16 @@ async def test_a2a_refusal_with_explicit_inline_attachment() -> None:
     ) as client:
         with pytest.raises(Rejected):
             await a2a.execute(client, Run("go", "op", attachment=b"abc"))
+
+
+async def test_stop_acknowledgement_does_not_confirm_cancellation() -> None:
+    from cubeplex.services.agent_adapters import cancel
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/runs/r42/stop"
+        return httpx.Response(200, json={"run_id": "r42", "status": "stopping"})
+
+    async with httpx.AsyncClient(
+        base_url="https://service", transport=httpx.MockTransport(respond)
+    ) as client:
+        assert not await cancel(client, "hermes", Run("", "op", remote_id="r42"))

@@ -32,6 +32,7 @@ class Run:
     attachment: bytes | None = None
     variable: str = "query"
     actor: str | None = None
+    stoppable: bool = False
 
 
 class Rejected(Exception):
