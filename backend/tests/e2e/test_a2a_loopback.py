@@ -3,8 +3,6 @@
 import asyncio
 import json
 import os
-import subprocess
-import sys
 from dataclasses import asdict
 from typing import Any
 from uuid import uuid4
@@ -16,6 +14,7 @@ from cubeplex.config import config
 from cubeplex.models import ExecutionAttempt
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
 from cubeplex.workers.files import Publish, mutate
+from tests.e2e.celery_process import start_worker, stop_worker
 from tests.e2e.external_fixtures import Clients, claim_external, prepare_external
 
 
@@ -53,23 +52,10 @@ async def test_loopback_a2a_with_independent_worker(
     monkeypatch.setitem(config.multi_agent, "external", bindings)
     queue = uuid4().hex
     node = f"test-{queue}@localhost"
-    worker = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "celery",
-            "-A",
-            "cubeplex.workers.celery_app:app",
-            "worker",
-            "-P",
-            "solo",
-            "-Q",
-            queue,
-            "-n",
-            node,
-            "--without-gossip",
-            "--without-mingle",
-        ],
+    worker = start_worker(
+        queue,
+        node=node,
+        solo=True,
         env={
             **os.environ,
             "CUBEPLEX_MULTI_AGENT__WORKSPACE_IDS": "@json " + json.dumps([ws]),
@@ -77,7 +63,6 @@ async def test_loopback_a2a_with_independent_worker(
             "HTTP_PROXY": "http://127.0.0.1:9",
             "NO_PROXY": "",
         },
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
     )
 
     async def deliver(name: str, text: str, **extra: Any) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -159,10 +144,4 @@ async def test_loopback_a2a_with_independent_worker(
         delayed, external = await deliver("delay", "/delay 21")
         assert delayed["result"] == "Delayed 21s" and external["state"] == "success"
     finally:
-        if worker.poll() is None:
-            await asyncio.to_thread(app.control.shutdown, destination=[node])
-            try:
-                await asyncio.to_thread(worker.wait, 10)
-            except subprocess.TimeoutExpired:
-                worker.terminate()
-                await asyncio.to_thread(worker.wait, 10)
+        await asyncio.to_thread(stop_worker, worker)

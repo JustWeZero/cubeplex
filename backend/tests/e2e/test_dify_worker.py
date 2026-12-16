@@ -4,8 +4,6 @@ import asyncio
 import json
 import os
 import re
-import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -19,6 +17,7 @@ from cubeplex.credentials.encryption import FernetBackend
 from cubeplex.models import ExecutionAttempt
 from cubeplex.repositories.credential import CredentialRepository
 from cubeplex.services.credential import CredentialService
+from tests.e2e.celery_process import start_worker, stop_worker
 from tests.e2e.external_fixtures import Clients, claim_external, prepare_external
 
 CLOUD_KEYS = "CUBEPLEX_TEST_DIFY_CLOUD_KEY_FILE"
@@ -63,7 +62,6 @@ async def test_dify_worker(
     if local and not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}/v1", endpoint):
         pytest.fail("Expected the local Dify API at http://127.0.0.1:PORT/v1", pytrace=False)
     from cubeplex.services.execution_dispatch import dispatch_one
-    from cubeplex.workers.celery_app import app
 
     (admin, ws, _), (member, _, uid) = four_layer_admin_and_member
     role, cid, parent = await prepare_external(four_layer_admin_and_member, monkeypatch)
@@ -176,28 +174,7 @@ async def test_dify_worker(
         env["CUBEPLEX_AUTH__VAULT_KEY"] = vault_key.decode()
         env["CUBEPLEX_MULTI_AGENT__WORKSPACE_IDS"] = "@json " + json.dumps([ws])
         env["CUBEPLEX_MULTI_AGENT__EXTERNAL"] = "@json " + json.dumps(bindings)
-        worker = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "celery",
-                "-A",
-                "cubeplex.workers.celery_app:app",
-                "worker",
-                "-P",
-                "solo",
-                "-Q",
-                queue,
-                "-n",
-                node,
-                "--without-gossip",
-                "--without-mingle",
-            ],
-            env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-        )
+        worker = start_worker(queue, env=env, node=node, solo=True, quiet=True)
         if kind == "workflow":
             await deliver("offline-test" if local else "https://example.com/")
         elif scenario == "cancel":
@@ -207,14 +184,8 @@ async def test_dify_worker(
             await deliver("仅做问答，不使用工具或操作业务。刚才的问题是什么？用一句话回答。", first)
     finally:
         try:
-            if worker and worker.poll() is None:
-                try:
-                    await asyncio.to_thread(app.control.shutdown, destination=[node])
-                    await asyncio.to_thread(worker.wait, 10)
-                finally:
-                    if worker.poll() is None:
-                        worker.terminate()
-                        await asyncio.to_thread(worker.wait, 10)
+            if worker is not None:
+                await asyncio.to_thread(stop_worker, worker)
         finally:
             async with session_factory() as db:
                 await service(db).delete(credential_id=credential)

@@ -3,8 +3,6 @@
 import asyncio
 import json
 import os
-import subprocess
-import sys
 from typing import Any
 from uuid import uuid4
 
@@ -18,6 +16,7 @@ from cubeplex.credentials.keys import parse_vault_keys
 from cubeplex.models import ExecutionAttempt
 from cubeplex.repositories.credential import CredentialRepository
 from cubeplex.services.credential import CredentialService
+from tests.e2e.celery_process import start_worker, stop_worker
 from tests.e2e.external_fixtures import Clients, claim_external, prepare_external
 
 
@@ -69,34 +68,8 @@ async def test_hermes_worker(
     del env["CUBEPLEX_TEST_HERMES_KEY"]
     env["CUBEPLEX_MULTI_AGENT__WORKSPACE_IDS"] = "@json " + json.dumps([ws])
     env["CUBEPLEX_MULTI_AGENT__EXTERNAL"] = "@json " + json.dumps(bindings)
-    worker = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "celery",
-            "-A",
-            "cubeplex.workers.celery_app:app",
-            "worker",
-            "-P",
-            "solo" if os.name == "nt" else "prefork",
-            "-c",
-            "1",
-            "-Q",
-            queue,
-            "-n",
-            f"{queue}@%h",
-            "--without-gossip",
-            "--without-mingle",
-        ],
-        env=env,
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-    )
-
-    def stop_worker() -> None:
-        worker.terminate()
-        worker.wait(timeout=20)
-
-    request.addfinalizer(stop_worker)
+    worker = start_worker(queue, env=env)
+    request.addfinalizer(lambda: stop_worker(worker))
     tasks = f"/api/v1/ws/{ws}/tasks"
     url = f"{tasks}/{parent['task_id']}/external"
     body = {"agent_id": role, "target": "hermes", "content": "demo-p6-first"}

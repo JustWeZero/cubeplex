@@ -1,10 +1,9 @@
-"""Opt-in wire probe. Keep CubeLoop, the OpenAI SDK and separate Celery processes real."""
+"""Controlled loopback model responses with real CubeLoop, OpenAI SDK and Celery workers."""
 
 import asyncio
 import json
 import os
 import subprocess
-import sys
 from collections import Counter
 from dataclasses import asdict
 from time import monotonic
@@ -23,6 +22,7 @@ from cubeplex.config import config
 from cubeplex.models import ExecutionAttempt, Provider, Workspace
 from cubeplex.models.org_settings import MODEL_PRESETS_KEY, OrgSettings
 from cubeplex.streams.worker_fragments import read
+from tests.e2e.celery_process import start_worker, stop_worker
 from tests.e2e.conftest import persisted_admission_models
 
 Clients = tuple[tuple[httpx.AsyncClient, str, str], tuple[httpx.AsyncClient, str, str]]
@@ -421,25 +421,9 @@ async def test_worker_model_protocol(
             try:
                 for i in range(3):
                     workers.append(
-                        subprocess.Popen(
-                            [
-                                sys.executable,
-                                "-m",
-                                "celery",
-                                "-A",
-                                "cubeplex.workers.celery_app:app",
-                                "worker",
-                                "-P",
-                                "solo" if os.name == "nt" else "prefork",
-                                "-c",
-                                "1",
-                                "-Q",
-                                queue,
-                                "-n",
-                                f"{queue}-{i}@%h",
-                                "--without-gossip",
-                                "--without-mingle",
-                            ],
+                        start_worker(
+                            queue,
+                            node=f"{queue}-{i}@%h",
                             env={
                                 **os.environ,
                                 "CUBEPLEX_MULTI_AGENT__WORKSPACE_IDS": json.dumps([ws]),
@@ -452,7 +436,6 @@ async def test_worker_model_protocol(
                 for mode in (*FAILURES, "rejected", "tags", "cancel"):
                     await exercise(mode)
             finally:
-                for worker in workers:
-                    if worker.poll() is None:
-                        worker.terminate()
-                    await asyncio.to_thread(worker.wait, 15)
+                await asyncio.gather(
+                    *(asyncio.to_thread(stop_worker, worker) for worker in workers)
+                )

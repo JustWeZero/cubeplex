@@ -1,10 +1,9 @@
-"""Opt-in loopback OpenAI stream with a real worker and a cookie-free API client."""
+"""Controlled loopback model responses with the real OpenAI SDK, worker and API key client."""
 
 import asyncio
 import json
 import os
 import subprocess
-import sys
 from typing import Any
 from uuid import uuid4
 
@@ -17,6 +16,7 @@ from sqlmodel import select
 
 from cubeplex.config import config
 from cubeplex.models import ExecutionAttempt, Provider, Workspace
+from tests.e2e.celery_process import start_worker, stop_worker
 from tests.e2e.conftest import persisted_admission_models
 
 Clients = tuple[tuple[httpx.AsyncClient, str, str], tuple[httpx.AsyncClient, str, str]]
@@ -304,25 +304,8 @@ async def test_supervisor_model_protocol(
             role = (await admin.post(base + "/agents", json=draft)).json()
             published = await admin.post(f"{base}/agents/{role['id']}/publish", json={"name": "v1"})
             assert published.is_success
-            worker = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-m",
-                    "celery",
-                    "-A",
-                    "cubeplex.workers.celery_app:app",
-                    "worker",
-                    "-P",
-                    "solo" if os.name == "nt" else "prefork",
-                    "-c",
-                    "1",
-                    "-Q",
-                    queue,
-                    "-n",
-                    f"{queue}@%h",
-                    "--without-gossip",
-                    "--without-mingle",
-                ],
+            worker = start_worker(
+                queue,
                 env={
                     **os.environ,
                     "CUBEPLEX_MULTI_AGENT__WORKSPACE_IDS": json.dumps([ws]),
@@ -343,6 +326,4 @@ async def test_supervisor_model_protocol(
                     finally:
                         await member.delete(f"/api/v1/me/api-keys/{key['id']}")
             finally:
-                if worker.poll() is None:
-                    worker.terminate()
-                await asyncio.to_thread(worker.wait, 15)
+                await asyncio.to_thread(stop_worker, worker)
