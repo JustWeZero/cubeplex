@@ -1,0 +1,291 @@
+"""A client built from the portable schema can follow a multi-agent conversation."""
+
+import asyncio
+import json
+from typing import Any
+
+import httpx
+import pytest
+import uvicorn
+from cubeloop.providers.base import AssistantMessage, TextContent
+from jsonschema import Draft202012Validator
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from cubeplex.agents.checkpointer import shared_checkpointer
+from cubeplex.config import config
+from cubeplex.models import ExecutionAttempt
+from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
+from cubeplex.streams import worker_fragments
+from tests.e2e.external_fixtures import Clients, prepare_external
+
+WS = "/api/v1/ws/{workspace_id}"
+CONVERSATION = "/conversations/{conversation_id}"
+TASK = "/tasks/{task_id}"
+
+
+def contract(
+    spec: dict[str, Any], path: str, method: str = "get", status: int = 200
+) -> Draft202012Validator:
+    operation = spec["paths"][WS + path][method]
+    content = operation["responses"][str(status)]["content"]["application/json"]
+    validator = Draft202012Validator({**content["schema"], "components": spec["components"]})
+    if "example" in content:
+        validator.validate(content["example"])
+    return validator
+
+
+async def test_admission_keeps_single_run_and_worker_receipts_distinct(
+    member_client: tuple[httpx.AsyncClient, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, ws = member_client
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    spec = (await client.get("/openapi.json")).json()
+    path = f"/api/v1/ws/{ws}/conversations"
+    legacy = (await client.post(path)).json()
+    single = (await client.get(f"{path}/{legacy['id']}/bootstrap")).json()
+    contract(spec, CONVERSATION + "/bootstrap").validate(single)
+    assert "active_run" in single and "active_runs" not in single and "cursor" not in single
+    created = await client.post(path, params={"multi_agent": True})
+    assert created.status_code == 201
+    conversation = created.json()
+    assert conversation["multi_agent"] is True
+    creation = contract(spec, "/conversations", "post", 201)
+    creation.validate(conversation)
+    assert not creation.is_valid({"id": conversation["id"]})
+
+    path += "/" + conversation["id"]
+    response = await client.post(
+        path + "/messages",
+        json={"content": "report", "client_message_id": "order-1"},
+        headers={"Accept": "text/event-stream"},
+    )
+    assert response.status_code == 200
+    receipt = response.json()
+    assert receipt["status"] == "queued" and receipt["agent_id"] == "supervisor"
+    admission = contract(spec, CONVERSATION + "/messages", "post")
+    admission.validate(receipt)
+    admission.validate({"run_id": receipt["run_id"]})
+    assert not admission.is_valid({**receipt, "task_id": 123})
+    send = spec["paths"][WS + CONVERSATION + "/messages"]["post"]["responses"]
+    assert "text/event-stream" in send["200"]["content"]
+    assert {"400", "404", "409", "422", "429", "503"} <= send.keys()
+    contract(spec, CONVERSATION + "/messages", "post", 503).validate(
+        {"error": {"code": "draining", "message": "Server is draining; retry."}}
+    )
+    run = spec["paths"][WS + CONVERSATION + "/runs/{run_id}/stream"]["get"]
+    assert set(run["responses"]["200"]["content"]) == {"text/event-stream"}
+    assert any(p["in"] == "header" and p["name"] == "Last-Event-ID" for p in run["parameters"])
+    page = (await client.get(f"/api/v1/ws/{ws}/conversations")).json()
+    listing = contract(spec, "/conversations")
+    listing.validate(page)
+    assert not listing.is_valid({**page, "conversations": [{"id": conversation["id"]}]})
+
+    instances = (await client.get(path + "/instances")).json()
+    contract(spec, CONVERSATION + "/instances").validate(instances)
+    assert instances == [
+        {
+            "id": receipt["instance_id"],
+            "agent_id": "supervisor",
+            "revision_id": None,
+            "reusable": True,
+        }
+    ]
+
+
+async def test_file_operation_errors_keep_both_422_shapes(
+    member_client: tuple[httpx.AsyncClient, str],
+) -> None:
+    client, ws = member_client
+    spec = (await client.get("/openapi.json")).json()
+    errors = contract(spec, "/file-operations", status=422)
+    path = f"/api/v1/ws/{ws}/file-operations"
+    for params in ({}, {"limit": 0}):
+        invalid = await client.get(path, params=params)
+        assert invalid.status_code == 422
+        errors.validate(invalid.json())
+
+
+async def _complete(
+    sessions: async_sessionmaker[AsyncSession], receipt: dict[str, Any], output: str
+) -> None:
+    """Commit a deterministic worker reply through the real checkpoint and task lifecycle."""
+    async with sessions.begin() as db:
+        row = await db.get(ExecutionAttempt, receipt["attempt_id"])
+        assert row
+        row.queue = row.id
+        repo = ExecutionAttemptRepository(db)
+        command = await repo.reserve(row.queue)
+        assert command
+        lease = await repo.claim(command)
+        assert lease and await repo.start(lease)
+    async with shared_checkpointer() as cp, worker_fragments.cache() as cache:
+        message = AssistantMessage(content=[TextContent(text=output)], run_id=receipt["run_id"])
+        await cp.append(receipt["session_id"], [message])
+        assert await worker_fragments.publish(cache, receipt["attempt_id"], output)
+    async with sessions.begin() as db:
+        assert await ExecutionAttemptRepository(db).finish(lease, "completed")
+
+
+async def _resume(
+    client: httpx.AsyncClient, path: str, cursor: str, until: str
+) -> list[dict[str, Any]]:
+    events = []
+    position = None
+    async with client.stream("GET", path + "/stream", headers={"Last-Event-ID": cursor}) as res:
+        assert res.status_code == 200
+        assert res.headers["content-type"].startswith("text/event-stream")
+        async for line in res.aiter_lines():
+            if line.startswith("id: "):
+                position = line[4:]
+            if line.startswith("data: "):
+                event = json.loads(line[6:])
+                assert event.get("sequence") == position
+                if position is not None:
+                    assert int(position) > int(cursor)
+                    cursor = position
+                events.append(event)
+            if not line:
+                if position == until:
+                    return events
+                position = None
+    pytest.fail("Conversation stream closed before the checkpoint")
+
+
+async def test_restore_supervisor_and_specialist_results_from_http(
+    four_layer_admin_and_member: Clients,
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    role, cid, root = await prepare_external(four_layer_admin_and_member, monkeypatch)
+    base = f"/api/v1/ws/{ws}"
+    path = f"{base}/conversations/{cid}"
+    spec = (await member.get("/openapi.json")).json()
+    snapshot = await member.get(path + "/bootstrap")
+    baseline = snapshot.json()
+    schema = contract(spec, CONVERSATION + "/bootstrap")
+    schema.validate(baseline)
+    assert not schema.is_valid({**baseline, "cursor": 1})
+    assert baseline["active_runs"][0]["task_id"] == root["task_id"]
+    cached = await member.get(
+        path + "/bootstrap", headers={"If-None-Match": snapshot.headers["etag"]}
+    )
+    assert cached.status_code == 304 and not cached.content
+    bootstrap = spec["paths"][WS + CONVERSATION + "/bootstrap"]["get"]
+    assert "304" in bootstrap["responses"]
+    stream = spec["paths"][WS + CONVERSATION + "/stream"]["get"]
+    assert any(p["in"] == "header" and p["name"] == "Last-Event-ID" for p in stream["parameters"])
+    assert {"400", "404", "409"} <= stream["responses"].keys()
+    content = stream["responses"]["200"]["content"]
+    assert set(content) == {"text/event-stream"}
+    example = content["text/event-stream"]["example"]
+    frame = json.loads(example.split("data: ")[1])
+    assert example.startswith(f"id: {frame['sequence']}\n")
+    assert frame["data"]["result_ref"] and frame["type"] == "task_updated"
+
+    child = (
+        await member.post(
+            f"{base}/tasks/{root['task_id']}/delegate",
+            json={"client_message_id": "review", "agent_id": role, "content": "review orders"},
+        )
+    ).json()
+    contract(spec, TASK + "/delegate", "post").validate(child)
+    assert child["parent_task_id"] == child["root_task_id"] == root["task_id"]
+    large = [{"label": "待复核", "value": 8, "notes": "货" * 1600, "raw": [None, False]}]
+    await _complete(session_factory, child, json.dumps(large, ensure_ascii=False))
+    after_child = (await member.get(path + "/bootstrap")).json()
+    await _complete(session_factory, root, "8 orders to review")
+    final = (await member.get(path + "/bootstrap")).json()
+    schema.validate(final)
+
+    # ASGITransport buffers until EOF. A real socket lets us disconnect between deliveries.
+    transport = member._transport
+    assert isinstance(transport, httpx.ASGITransport)
+    server = uvicorn.Server(
+        uvicorn.Config(transport.app, host="127.0.0.1", port=0, lifespan="off", log_level="warning")
+    )
+    serving = asyncio.create_task(server.serve())
+    try:
+        async with asyncio.timeout(10):
+            while not server.started:
+                await asyncio.sleep(0.01)
+            port = server.servers[0].sockets[0].getsockname()[1]
+            async with httpx.AsyncClient(
+                base_url=f"http://127.0.0.1:{port}", cookies=dict(member.cookies), trust_env=False
+            ) as live:
+                first = await _resume(live, path, baseline["cursor"], after_child["cursor"])
+                second = await _resume(live, path, first[-1]["sequence"], final["cursor"])
+    finally:
+        server.should_exit = True
+        await serving
+    events = first + second
+    assert {e["attempt_id"] for e in events if e["type"] == "text_delta"} == {
+        root["attempt_id"],
+        child["attempt_id"],
+    }
+    graph = (await member.get(path + "/graph", params={"root_task_id": root["task_id"]})).json()
+    contract(spec, CONVERSATION + "/graph").validate(graph)
+    assert graph["tasks"] == final["tasks"]
+    assert graph["attempts"] == final["roots"]
+    inbox = (await member.get(f"{base}/tasks/{root['task_id']}/messages")).json()
+    inbox_schema = contract(spec, TASK + "/messages")
+    inbox_schema.validate(inbox)
+    (notice,) = [m for m in inbox if m["source_task_id"] == child["task_id"]]
+    assert notice["topic"] == "result"
+    assert notice["result_ref"] == next(
+        t["result_ref"] for t in final["tasks"] if t["task_id"] == child["task_id"]
+    )
+    assert json.loads(notice["content"]) == {"result_ref": notice["result_ref"], "artifacts": []}
+    assert not inbox_schema.is_valid([{**notice, "result_ref": None}])
+    history = (await member.get(path + "/messages")).json()
+    contract(spec, CONVERSATION + "/messages").validate(history)
+    assert history["messages"] == final["messages"]
+    assert {m["run_id"] for m in history["messages"]} == {child["run_id"], root["run_id"]}
+    for receipt, expected in ((child, large), (root, "8 orders to review")):
+        task_id = receipt["task_id"]
+        task = (await member.get(f"{base}/tasks/{task_id}")).json()
+        task_schema = contract(spec, TASK)
+        task_schema.validate(task)
+        assert not task_schema.is_valid({**task, "result_ref": 1})
+        assert task in final["tasks"] and task["status"] == "completed"
+        ref = task["result_ref"]
+        url = f"{base}/results/{ref}"
+        result = (await member.get(url)).json()
+        result_schema = contract(spec, "/results/{result_id}")
+        result_schema.validate(result)
+        assert not result_schema.is_valid({**result, "producer": {}})
+        assert not result_schema.is_valid({**result, "artifacts": [{"file_id": "x"}]})
+        assert not result_schema.is_valid({**result, "type": "json", "data": "raw text"})
+        assert result["data"] == expected
+        assert result["producer"] == {
+            "instance_id": receipt["instance_id"],
+            "attempt_id": receipt["attempt_id"],
+        }
+        (data,) = [e["data"] for e in events if e["data"].get("result_ref") == ref]
+        if task_id == child["task_id"]:
+            assert result["type"] == "json" and "result" not in data and task["result"] is None
+        else:
+            assert result["type"] == "text" and data["result"] == result
+        assert (await admin.get(url)).status_code == 404
+        assert (await admin.get(f"{base}/tasks/{task_id}")).status_code == 404
+
+
+async def test_agent_schema_separates_member_and_admin_fields(
+    four_layer_admin_and_member: Clients, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    role, _, _ = await prepare_external(four_layer_admin_and_member, monkeypatch)
+    path = f"/api/v1/ws/{ws}/agents/{role}"
+    spec = (await member.get("/openapi.json")).json()
+    public = (await member.get(path)).json()
+    managed = (await admin.get(path)).json()
+    assert public.keys() == {"id", "name", "description", "enabled", "active_revision_id"}
+    assert managed["draft"]["system_prompt"] == "private"
+    read = contract(spec, "/agents/{agent_id}")
+    read.validate(public)
+    read.validate(managed)
+    assert not read.is_valid({**public, "active_revision_id": None})
+    write = contract(spec, "/agents", "post")
+    write.validate(managed)
+    assert not write.is_valid(public)
+    assert not read.is_valid({**public, "draft": None})

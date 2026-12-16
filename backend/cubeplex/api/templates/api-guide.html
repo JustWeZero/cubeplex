@@ -14,8 +14,8 @@
   <article id="start" data-keywords="快速入门 Supervisor 主智能体 接口 接入 认证">
     <h1>{{ t("接入多智能体会话", "Start a multi-agent conversation") }}</h1>
     <p class="lead">{{ t(
-      "先给主智能体 Supervisor 发一条消息，再用返回的任务 ID 跟踪进度和读取成果。点击接口路径可查看参数和响应。",
-      "Send a message to the Supervisor, then track the task and retrieve its result. "
+      "先给主智能体 Supervisor 发一条消息，再用返回的任务 ID 跟踪整棵任务树。点击接口路径可查看参数和响应。",
+      "Send a message to the Supervisor, then use its task ID to track the whole task tree. "
       "Select a path to inspect its inputs and responses.") }}</p>
     <h2>{{ t("1. 选定工作空间", "1. Choose a workspace") }}</h2>
     {{ api("GET", "/api/v1/workspaces") }}
@@ -63,9 +63,10 @@
             "Queued means the request was admitted.") }}</p>
     <h2>{{ t("4. 获取进度和成果", "4. Track progress and results") }}</h2>
     {{ api("GET", conversation + "/bootstrap") }}
-    <p>{{ t("在 tasks 中按 task_id 找到目标。用", "Find the task by task_id in tasks. Use") }}
+    <p>{{ t("在 tasks 中按 task_id 找到目标，保留同一 root_task_id 下的子任务和后续汇总。用",
+            "Find the task by task_id in tasks. Keep children and summaries with the same root_task_id. Use") }}
       <a href="#guide/events">{{ t("会话流续传", "the conversation stream") }}</a>
-      {{ t("接收更新。任务完成后，按 result_ref", "for updates. On completion, use result_ref to") }}
+      {{ t("接收更新。按各已完成任务的 result_ref", "for updates. Use each completed task’s result_ref to") }}
       <a href="#guide/results">{{ t("读取成果", "retrieve results") }}</a>{{ t("。", ".") }}</p>
     <details>
       <summary>{{ t("完整示例 · Python 标准库", "Complete example · Python standard library") }}</summary>

@@ -6,9 +6,36 @@ fields. The serializer in :mod:`cubeplex.streams.hitl_resume` produces a
 dict that conforms to :data:`PendingHitl`.
 """
 
-from typing import Literal
+from typing import Any, Literal
 
+from cubeloop.providers.base import ReasoningControl
 from pydantic import BaseModel, ConfigDict, Field
+
+from cubeplex.api.schemas.background_tasks import (
+    BackgroundTaskEventPageResponse,
+    BackgroundTaskSummaryOut,
+)
+from cubeplex.services.usage import UsageSummary
+
+
+class ConversationOut(BaseModel):
+    id: str
+    title: str
+    multi_agent: bool
+    topic_id: str | None
+    is_pinned: bool
+    is_group_chat: bool
+    created_at: str
+    updated_at: str
+    model_key: str | None
+    reasoning: ReasoningControl
+
+
+class ConversationPage(BaseModel):
+    conversations: list[ConversationOut]
+    total: int
+    limit: int
+    offset: int
 
 
 class StopRunRequest(BaseModel):
@@ -110,3 +137,64 @@ class PendingHitlSandboxConfirm(BaseModel):
 
 
 PendingHitl = PendingHitlAskUser | PendingHitlSandboxConfirm
+
+
+class HistoryBlock(BaseModel):
+    """Content block. Only text blocks have a text field. Preserve provider extensions."""
+
+    model_config = ConfigDict(extra="allow")
+    type: str
+    text: str | None = None
+
+
+class HistoryMessage(BaseModel):
+    """Pending turns may lack a checkpoint sequence. Associate replies using run_id."""
+
+    model_config = ConfigDict(extra="allow")
+    id: str | None = None
+    seq: int | None = None
+    role: str
+    run_id: str | None = None
+    timestamp: int | float | None = None
+    content: list[HistoryBlock] | str
+    metadata: dict[str, Any] | None = None
+
+
+class HistoryPage(BaseModel):
+    messages: list[HistoryMessage]
+    oldest_seq: int | None = Field(description="Exclusive before_seq for the preceding page.")
+    has_more: bool
+
+
+class ConversationBootstrap(HistoryPage):
+    execution_generation: int
+    background_summary: BackgroundTaskSummaryOut
+    background_events: BackgroundTaskEventPageResponse
+
+
+class RunError(BaseModel):
+    run_id: str | None
+    error_code: str | None
+    error_params: dict[str, Any] | None
+    error_message: str | None
+
+
+class ActiveRun(RunError):
+    status: str
+    user_message: str | None
+    started_at: str
+    last_event_id: str | None
+
+
+class SingleAgentBootstrap(ConversationBootstrap):
+    """Original single-run view. Resume the run stream with its Redis ID."""
+
+    todos: list[dict[str, Any]] | None
+    active_run: ActiveRun | None
+    last_run_status: str | None
+    last_run_error: RunError | None
+    usage_summary: UsageSummary
+    pending_hitl: PendingHitl | None
+    stop_all: dict[str, Any] | None
+    run_control: dict[str, Any] | None
+    pending_steers: list[dict[str, str]]

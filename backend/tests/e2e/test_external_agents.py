@@ -49,6 +49,7 @@ async def test_explicit_external_admission(
     assert (await member.post(url, json=body)).json() == task
     initial = (await member.get(status)).json()
     assert initial["state"] == "pending" and not initial["remote_id_received"]
+    assert initial.keys() == {"operation_id", "target", "state", "remote_id_received"}
     assert (await admin.get(status)).status_code == 404
     assert (await member.post(url, json={**body, "target": "disabled"})).status_code == 403
     assert (await member.post(url, json={**body, "content": "changed"})).status_code == 409

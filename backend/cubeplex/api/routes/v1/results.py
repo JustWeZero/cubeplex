@@ -6,6 +6,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlmodel import col, select
 
 from cubeplex import db
+from cubeplex.api.schemas.orchestration import READ_ERRORS, InputError
+from cubeplex.api.schemas.results import RESULT_EXAMPLE, AgentResultOut, FileOperationOut
 from cubeplex.auth.context import RequestContext
 from cubeplex.auth.dependencies import require_member
 from cubeplex.models import FileOperation
@@ -18,13 +20,28 @@ router = APIRouter(prefix="/ws/{workspace_id}", tags=["results"])
 Member = Annotated[RequestContext, Depends(require_member)]
 
 
-@router.get("/results/{result_id}")
+@router.get(
+    "/results/{result_id}",
+    response_model=AgentResultOut,
+    responses={**READ_ERRORS, 200: {"content": {"application/json": {"example": RESULT_EXAMPLE}}}},
+)
 async def result(result_id: str, ctx: Member) -> dict[str, Any]:
     async with db.async_session_maker() as session:
         return await authorized_result(TaskScope(session, ctx), result_id)
 
 
-@router.get("/managed-files/{file_id}/versions/{version}")
+@router.get(
+    "/managed-files/{file_id}/versions/{version}",
+    response_class=Response,
+    responses={
+        **READ_ERRORS,
+        200: {
+            "content": {
+                "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}
+            }
+        },
+    },
+)
 async def download(file_id: str, version: int, ctx: Member) -> Response:
     async with db.async_session_maker() as session:
         op = await authorized_version(TaskScope(session, ctx), file_id, version)
@@ -41,7 +58,17 @@ async def download(file_id: str, version: int, ctx: Member) -> Response:
     )
 
 
-@router.get("/file-operations")
+@router.get(
+    "/file-operations",
+    response_model=list[FileOperationOut],
+    responses={
+        **READ_ERRORS,
+        422: {
+            "model": InputError,
+            "description": "Supply task_id or file_id and valid pagination.",
+        },
+    },
+)
 async def operations(
     ctx: Member,
     task_id: str | None = None,

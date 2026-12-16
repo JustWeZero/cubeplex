@@ -8,10 +8,10 @@ import secrets
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
 from cubeloop.providers.base import ReasoningControl
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -21,13 +21,34 @@ from cubeplex.agents.schemas import AgentEvent
 from cubeplex.api.exceptions import InvalidInputError
 from cubeplex.api.schemas.conversations import (
     AdmittedRunResponse,
+    ConversationOut,
+    ConversationPage,
     DeleteConversationResponse,
     ExecutionGenerationResponse,
+    HistoryPage,
     InviteToGroupRequest,
+    SingleAgentBootstrap,
     StopAllRequest,
     StopAllResponse,
     StopRunRequest,
     StopRunResponse,
+)
+from cubeplex.api.schemas.orchestration import (
+    BOOTSTRAP_RESPONSES,
+    CURSOR_PATTERN,
+    MESSAGE_RESPONSES,
+    READ_ERRORS,
+    RUN_CURSOR,
+    RUN_STREAM,
+    STREAM_RESPONSES,
+    WRITE_ERRORS,
+    AgentInstanceOut,
+    ApprovalReceipt,
+    AttemptStatus,
+    ExecutionGraph,
+    MultiAgentBootstrap,
+    SendMessageResponse,
+    WorkerMessageResponse,
 )
 from cubeplex.api.schemas.ws_topics import UpgradeToTopicRequest
 from cubeplex.api.serializers import serialize_conversation as _serialize_conversation
@@ -393,7 +414,9 @@ async def _maybe_install_from_user_message(
     )
 
 
-@router.post("", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "", status_code=status.HTTP_201_CREATED, response_model=ConversationOut, responses=READ_ERRORS
+)
 async def create_conversation(
     session: Annotated[AsyncSession, Depends(get_session)],
     ctx: Annotated[RequestContext, Depends(require_member)],
@@ -420,7 +443,7 @@ async def create_conversation(
     return _serialize_conversation(conversation)
 
 
-@router.get("/{conversation_id}")
+@router.get("/{conversation_id}", response_model=ConversationOut, responses=READ_ERRORS)
 async def get_conversation(
     conversation_id: str,
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -442,7 +465,7 @@ async def get_conversation(
     return _serialize_conversation(conversation)
 
 
-@router.get("")
+@router.get("", response_model=ConversationPage, responses=READ_ERRORS)
 async def list_conversations(
     session: Annotated[AsyncSession, Depends(get_session)],
     ctx: Annotated[RequestContext, Depends(require_member)],
@@ -1099,21 +1122,6 @@ class SendMessageRequest(MessageRoute):
     execution_device_id: str | None = Field(default=None, max_length=20)
 
 
-class SendMessageResponse(BaseModel):
-    """Response body for starting a new run."""
-
-    run_id: str
-
-
-class WorkerMessageResponse(SendMessageResponse):
-    task_id: str | None
-    status: str
-    instance_id: str
-    session_id: str
-    attempt_id: str
-    agent_id: str
-
-
 def _build_direct_result_response(result: DirectExecutionResult) -> StreamingResponse:
     ts = utc_isoformat(result.timestamp)
 
@@ -1430,7 +1438,9 @@ def _dicts_to_sse_events(
 @router.post(
     "/{conversation_id}/messages",
     status_code=status.HTTP_200_OK,
-    response_model=None,
+    response_model=WorkerMessageResponse | SendMessageResponse,
+    responses=MESSAGE_RESPONSES,
+    openapi_extra=RUN_CURSOR,
 )
 async def send_message(
     conversation_id: str,
@@ -1743,7 +1753,7 @@ async def send_message(
                 attempt = admitted.attempt
                 return WorkerMessageResponse(
                     run_id=attempt.run_id,
-                    status=attempt.status,
+                    status=cast(AttemptStatus, attempt.status),
                     instance_id=attempt.instance_id,
                     session_id=attempt.session_id,
                     attempt_id=attempt.id,
@@ -1863,7 +1873,12 @@ async def _load_pending_hitl(
     return pending_req, persisted_run_id
 
 
-@router.get("/{conversation_id}/messages")
+@router.get(
+    "/{conversation_id}/messages",
+    response_model=HistoryPage,
+    response_model_exclude_unset=True,
+    responses=READ_ERRORS,
+)
 async def list_messages(
     conversation_id: str,
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -1962,7 +1977,9 @@ async def get_admitted_run(
     return AdmittedRunResponse(run_id=admission.run_id)
 
 
-@router.get("/{conversation_id}/instances")
+@router.get(
+    "/{conversation_id}/instances", response_model=list[AgentInstanceOut], responses=READ_ERRORS
+)
 async def get_agent_instances(
     conversation_id: str,
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -1996,7 +2013,11 @@ async def get_agent_instances(
     return result
 
 
-@router.get("/{conversation_id}/bootstrap")
+@router.get(
+    "/{conversation_id}/bootstrap",
+    response_model=MultiAgentBootstrap | SingleAgentBootstrap,
+    responses=BOOTSTRAP_RESPONSES,
+)
 async def get_conversation_bootstrap(
     conversation_id: str,
     raw_request: Request,
@@ -2005,6 +2026,7 @@ async def get_conversation_bootstrap(
     rds: Annotated[RedisHandle, Depends(redis_dep)],
     task_id: str | None = None,
     instance_id: str | None = None,
+    if_none_match: Annotated[str, Header(alias="If-None-Match")] = "",
 ) -> Response:
     """Return history tail + active-run metadata + usage panel data in one round trip.
 
@@ -2036,7 +2058,7 @@ async def get_conversation_bootstrap(
         await session.close()
         view = ConversationView(conversation_id, ctx, task_id, instance_id)
         return _bootstrap_response(
-            raw_request,
+            if_none_match,
             {
                 **await view.snapshot(_history_tail_limit()),
                 "todos": None,
@@ -2321,16 +2343,16 @@ async def get_conversation_bootstrap(
             for row in pending_steering
         ],
     }
-    return _bootstrap_response(raw_request, payload)
+    return _bootstrap_response(if_none_match, payload)
 
 
-def _bootstrap_response(raw_request: Request, payload: dict[str, Any]) -> Response:
+def _bootstrap_response(if_none_match: str, payload: dict[str, Any]) -> Response:
     body = json.dumps(
         payload, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")
     etag = f'W/"{hashlib.sha256(body).hexdigest()}"'
     headers = {"ETag": etag, "Cache-Control": "private, no-store"}
-    validator = raw_request.headers.get("if-none-match", "").strip()
+    validator = if_none_match.strip()
     # Hash the whole projection so control-only changes also invalidate the baseline.
     if validator == "*" or etag.removeprefix("W/") in {
         tag.strip().removeprefix("W/") for tag in validator.split(",")
@@ -2358,7 +2380,7 @@ def _format_sse_event(event_id: str, payload: dict[str, Any]) -> str:
     return f"id: {event_id}\ndata: {json.dumps(event_payload, ensure_ascii=False)}\n\n"
 
 
-@router.get("/{conversation_id}/graph")
+@router.get("/{conversation_id}/graph", response_model=ExecutionGraph, responses=READ_ERRORS)
 async def execution_graph(
     conversation_id: str,
     ctx: Annotated[RequestContext, Depends(require_member)],
@@ -2371,7 +2393,9 @@ async def execution_graph(
     )
 
 
-@router.get("/{conversation_id}/runs/{run_id}/graph")
+@router.get(
+    "/{conversation_id}/runs/{run_id}/graph", response_model=ExecutionGraph, responses=READ_ERRORS
+)
 async def run_graph(
     conversation_id: str,
     run_id: str,
@@ -2382,19 +2406,30 @@ async def run_graph(
     return await ConversationView(conversation_id, ctx).snapshot(graph=True, run_id=run_id)
 
 
-@router.get("/{conversation_id}/stream")
+@router.get(
+    "/{conversation_id}/stream",
+    response_class=StreamingResponse,
+    responses=STREAM_RESPONSES,
+)
 async def stream_conversation(
     conversation_id: str,
-    raw_request: Request,
     session: Annotated[AsyncSession, Depends(get_session)],
     ctx: Annotated[RequestContext, Depends(require_member)],
     task_id: str | None = None,
     instance_id: str | None = None,
+    last_event_id: Annotated[
+        str,
+        Header(
+            alias="Last-Event-ID",
+            description="Snapshot cursor or last successfully applied decimal sequence.",
+            json_schema_extra={"pattern": CURSOR_PATTERN, "examples": ["100"]},
+        ),
+    ] = "0",
 ) -> StreamingResponse:
-    raw = raw_request.headers.get("last-event-id", "0")
-    if not re.fullmatch(r"0|[1-9][0-9]{0,18}", raw):
+    # Preserve the public 400 for malformed cursors instead of FastAPI's validation 422.
+    if not re.fullmatch(CURSOR_PATTERN, last_event_id):
         raise HTTPException(400, "Invalid Last-Event-ID")
-    cursor = int(raw)
+    cursor = int(last_event_id)
     view = ConversationView(conversation_id, ctx, task_id, instance_id)
     await view.validate(session, cursor)
     await session.close()
@@ -2405,7 +2440,12 @@ async def stream_conversation(
     )
 
 
-@router.get("/{conversation_id}/runs/{run_id}/stream")
+@router.get(
+    "/{conversation_id}/runs/{run_id}/stream",
+    response_class=StreamingResponse,
+    responses={**READ_ERRORS, 200: {"content": RUN_STREAM}},
+    openapi_extra=RUN_CURSOR,
+)
 async def stream_run(
     conversation_id: str,
     run_id: str,
@@ -3085,7 +3125,12 @@ async def submit_sandbox_confirm(
     return {"status": "ok", "run_id": new_run_id}
 
 
-@router.post("/{conversation_id}/approvals/{approval_id}/answers", status_code=202)
+@router.post(
+    "/{conversation_id}/approvals/{approval_id}/answers",
+    status_code=202,
+    response_model=ApprovalReceipt,
+    responses=WRITE_ERRORS,
+)
 async def submit_worker_answer(
     conversation_id: str,
     approval_id: str,

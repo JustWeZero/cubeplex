@@ -142,6 +142,13 @@ The file includes the guide in Chinese and English and the OpenAPI definition.
 Press `/` to search for a path, field or topic such as `result_ref`. Select
 **Export OpenAPI** for the JSON. The file makes no API calls.
 
+For a custom client, inspect the admission, snapshot, graph and result schemas
+in the guide. Start the conversation stream with the snapshot `cursor` in
+`Last-Event-ID`. Keep listening after the original Supervisor task completes.
+Group the visible tasks by `root_task_id`. A delegated child links to its parent
+through `parent_task_id`. A later Supervisor summary on the same instance links
+to the earlier task through `follows`. Fetch each completed task's own `result_ref`.
+
 To generate both files without starting the backend, use the same release,
 configuration and installed extensions as the deployment.
 

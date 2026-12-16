@@ -138,6 +138,8 @@ async def test_worker_checkpoint(
     if mode == "ask":
         assert snapshot["roots"][0]["status"] == "waiting"
         (approval,) = snapshot["pending_approvals"]
+        assert approval["payload"]["kind"] == "ask"
+        assert approval["payload"]["questions"][0]["key"] == "choice"
         answer = {
             "attempt_id": approval["attempt_id"],
             "question_id": approval["question_id"],
@@ -150,6 +152,7 @@ async def test_worker_checkpoint(
         for _ in range(2):
             result = await client.post(url, json=answer)
             assert result.status_code == 202, result.text
+            assert result.json() == {"run_id": approval["run_id"], "status": "queued"}
         assert (
             await client.post(url, json={**answer, "answers": {"choice": "no"}})
         ).status_code == 409

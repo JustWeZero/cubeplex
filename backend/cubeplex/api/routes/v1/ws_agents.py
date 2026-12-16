@@ -4,14 +4,15 @@ import asyncio
 from collections.abc import Coroutine
 from contextlib import AsyncExitStack
 from functools import partial
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from cubeloop.errors import ProviderError
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
+from cubeplex.api.schemas.orchestration import READ_ERRORS, ErrorDetail, InputError
 from cubeplex.auth.context import RequestContext
 from cubeplex.auth.dependencies import require_admin, require_member
 from cubeplex.db import get_session
@@ -61,6 +62,43 @@ class Preview(BaseModel):
     message: str = Field(min_length=1, max_length=32000)
 
 
+class PreviewAnswer(BaseModel):
+    answer: str
+
+
+class AgentMetadata(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str
+    name: str
+    description: str
+
+
+class PublishedAgent(AgentMetadata):
+    """Members see only enabled, published roles."""
+
+    enabled: Literal[True]
+    active_revision_id: str
+
+
+class RevisionOut(BaseModel):
+    id: str
+    name: str
+    notes: str
+    version: int
+    created_at: AwareDatetime
+
+
+class ManagedAgent(AgentMetadata):
+    """Only workspace admins receive drafts, policy details and revision history."""
+
+    enabled: bool
+    active_revision_id: str | None
+    draft: Draft
+    allowed_user_ids: list[str]
+    allowed_tools: list[str]
+    revisions: list[RevisionOut]
+
+
 def repo(ctx: Member, session: Session) -> RoleRepository:
     return RoleRepository(session, org_id=ctx.org_id, workspace_id=ctx.workspace_id)
 
@@ -103,14 +141,14 @@ async def present(
     return result
 
 
-@router.get("")
+@router.get("", response_model=list[ManagedAgent | PublishedAgent], responses=READ_ERRORS)
 async def list_agents(ctx: Member, roles: Roles) -> list[dict[str, Any]]:
     return [
         item for role in await roles.list(limit=10000) if (item := await present(ctx, roles, role))
     ]
 
 
-@router.get("/{agent_id}")
+@router.get("/{agent_id}", response_model=ManagedAgent | PublishedAgent, responses=READ_ERRORS)
 async def get_agent(agent_id: str, ctx: Member, roles: Roles) -> dict[str, Any]:
     role = await roles.get(agent_id)
     if role and (result := await present(ctx, roles, role)):
@@ -133,7 +171,7 @@ async def save(ctx: RequestContext, roles: RoleRepository, role: AgentDefinition
     return await get_agent(role.id, ctx, roles)
 
 
-@router.post("")
+@router.post("", response_model=ManagedAgent, responses=READ_ERRORS)
 async def create_agent(body: Draft, ctx: Admin, roles: Roles) -> dict[str, Any]:
     role = AgentDefinition(
         org_id=ctx.org_id, workspace_id=ctx.workspace_id, draft=body.model_dump()
@@ -146,13 +184,13 @@ async def create_agent(body: Draft, ctx: Admin, roles: Roles) -> dict[str, Any]:
     return await save(ctx, roles, role)
 
 
-@router.put("/{agent_id}/draft")
+@router.put("/{agent_id}/draft", response_model=ManagedAgent, responses=READ_ERRORS)
 async def edit_draft(body: Draft, ctx: Admin, role: Locked, roles: Roles) -> dict[str, Any]:
     role.draft = body.model_dump()
     return await save(ctx, roles, role)
 
 
-@router.put("/{agent_id}/policy")
+@router.put("/{agent_id}/policy", response_model=ManagedAgent, responses=READ_ERRORS)
 async def update_policy(body: Policy, ctx: Admin, role: Locked, roles: Roles) -> dict[str, Any]:
     policy = await roles.policy(role.id)
     if policy.enabled != body.enabled or policy.allowed_user_ids != body.allowed_user_ids:
@@ -174,7 +212,11 @@ async def update_policy(body: Policy, ctx: Admin, role: Locked, roles: Roles) ->
     return await save(ctx, roles, role)
 
 
-@router.post("/{agent_id}/publish")
+@router.post(
+    "/{agent_id}/publish",
+    response_model=ManagedAgent,
+    responses={**READ_ERRORS, 422: {"model": InputError}},
+)
 async def publish(
     body: Publication, ctx: Admin, role: Locked, roles: Roles, request: Request
 ) -> dict[str, Any]:
@@ -203,7 +245,11 @@ async def publish(
     return await save(ctx, roles, role)
 
 
-@router.post("/{agent_id}/revisions/{revision_id}/restore")
+@router.post(
+    "/{agent_id}/revisions/{revision_id}/restore",
+    response_model=ManagedAgent,
+    responses=READ_ERRORS,
+)
 async def restore(revision_id: str, ctx: Admin, role: Locked, roles: Roles) -> dict[str, Any]:
     for revision in await roles.revisions(role.id):
         if revision.id == revision_id:
@@ -230,7 +276,19 @@ async def _while_connected(request: Request, inference: Coroutine[Any, Any, str]
         await asyncio.gather(watcher, model, return_exceptions=True)
 
 
-@router.post("/{agent_id}/test")
+@router.post(
+    "/{agent_id}/test",
+    response_model=PreviewAnswer,
+    responses={
+        **READ_ERRORS,
+        422: {"model": InputError},
+        499: {"model": ErrorDetail, "description": "Preview client disconnected."},
+        502: {
+            "model": ErrorDetail,
+            "description": "Preview model did not return a complete answer.",
+        },
+    },
+)
 async def preview(
     agent_id: str, body: Preview, ctx: Admin, roles: Roles, request: Request
 ) -> dict[str, str]:
