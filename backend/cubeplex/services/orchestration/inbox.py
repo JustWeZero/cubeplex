@@ -19,7 +19,9 @@ from cubeplex.services.orchestration.tasks import TaskScope
 from cubeplex.streams.conversation_events import append_event
 
 
-async def visible(db: AsyncSession, owner: AgentTask, other_id: str) -> ExecutionAttempt | None:
+async def visible(
+    db: AsyncSession, owner: AgentTask, other_id: str, *, revision: int | None = None
+) -> ExecutionAttempt | None:
     other = await db.scalar(
         select(AgentTask).filter_by(
             id=other_id, org_id=owner.org_id, workspace_id=owner.workspace_id
@@ -30,6 +32,7 @@ async def visible(db: AsyncSession, owner: AgentTask, other_id: str) -> Executio
         or other.conversation_id != owner.conversation_id
         or other.actor_user_id != owner.actor_user_id
         or other.cancelled
+        or (revision is not None and other.goal_revision != revision)
     ):
         return None
     attempt = await db.scalar(
@@ -280,16 +283,13 @@ async def inbox(
     for msg in rows:
         if msg.expires_at and msg.expires_at <= datetime.now(UTC):
             continue
-        if not await visible(db, task, msg.source_task_id):
-            continue
-        source = await db.get(AgentTask, msg.source_task_id)
-        if source and source.goal_revision == msg.source_revision:
+        if await visible(db, task, msg.source_task_id, revision=msg.source_revision):
             result.append(
                 {
                     "message_id": msg.id,
                     "kind": msg.kind,
                     "content": msg.content,
-                    "source_task_id": source.id,
+                    "source_task_id": msg.source_task_id,
                     "sequence": str(msg.sequence),
                     "topic": msg.topic,
                     "request_id": msg.request_id,
