@@ -1106,6 +1106,7 @@ class SendMessageResponse(BaseModel):
 
 
 class WorkerMessageResponse(SendMessageResponse):
+    task_id: str | None
     status: str
     instance_id: str
     session_id: str
@@ -1747,6 +1748,7 @@ async def send_message(
                     session_id=attempt.session_id,
                     attempt_id=attempt.id,
                     agent_id=attempt.agent_id,
+                    task_id=attempt.task_id,
                 )
     except WorkerQueueFullError as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc

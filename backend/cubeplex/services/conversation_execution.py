@@ -1195,6 +1195,19 @@ class ConversationExecutionService:
             created_at=now,
             updated_at=now,
         )
+        from cubeplex.models.agent_task import AgentTask
+
+        task = AgentTask(
+            org_id=self.org_id,
+            workspace_id=self.workspace_id,
+            conversation_id=conversation_id,
+            actor_user_id=actor_user_id,
+            attempt_id=attempt.id,
+            follows=route.task_id,
+        )
+        task.root_task_id = task.id
+        attempt.task_id = task.id
+        self.session.add(task)
         self.session.add(attempt)
         await self.session.flush()
         self.session.add(
