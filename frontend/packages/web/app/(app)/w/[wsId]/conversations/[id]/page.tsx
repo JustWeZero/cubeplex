@@ -3,6 +3,8 @@
 import { use, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import {
+  answerWorkerQuestion,
+  cancelActiveRun,
   createApiClient,
   type Conversation,
   useArtifactStore,
@@ -12,6 +14,8 @@ import {
   usePanelStore,
 } from '@cubeplex/core'
 import { useTranslations } from 'next-intl'
+import { toast } from 'sonner'
+import { AskUserCard } from '@/components/chat/AskUserCard'
 
 import { thinkingFromReasoning } from '@/lib/reasoning-control'
 import {
@@ -204,6 +208,20 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
 
   const currentConvo = conversations.find((c) => c.id === conversationId)
 
+  async function resolveQuestion(request: () => Promise<unknown>) {
+    try {
+      await request()
+    } catch (error) {
+      toast.error(t('questionFailed'))
+      throw error
+    } finally {
+      await useMessageStore.getState().loadMessages(client, conversationId, {
+        force: true,
+        preserveOtherConversationStream: true,
+      })
+    }
+  }
+
   return (
     <AppShell headerTitle={currentConvo?.title} conversationId={conversationId}>
       <ArtifactGallery conversationId={conversationId} />
@@ -211,14 +229,46 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
       <div className="relative z-10 bg-background px-4">
         {execution &&
           (execution.active_runs.length > 0 || execution.pending_approvals.length > 0) && (
-            <div className="max-h-32 overflow-auto py-1 text-sm text-muted-foreground">
+            <div className="max-h-[40dvh] overflow-auto py-1 text-sm text-muted-foreground">
               <p role="status">
                 {t('executionSummary', {
                   queued,
-                  active: execution.active_runs.length - queued,
+                  active: execution.active_runs.filter(
+                    (run) => run.status !== 'waiting' && run.status !== 'queued',
+                  ).length,
                   waiting: execution.pending_approvals.length,
                 })}
               </p>
+              {execution.pending_approvals.map((approval) =>
+                approval.payload?.kind === 'ask' ? (
+                  <AskUserCard
+                    key={approval.approval_id}
+                    pending={{
+                      question_id: approval.question_id,
+                      questions: approval.payload.questions,
+                      run_id: approval.run_id,
+                      timeout_seconds: null,
+                      requestedAt: 0,
+                    }}
+                    onSubmit={(answers) =>
+                      resolveQuestion(() =>
+                        answerWorkerQuestion(
+                          client,
+                          conversationId,
+                          approval,
+                          answers,
+                          `web:${approval.approval_id}`,
+                        ),
+                      )
+                    }
+                    onCancel={() =>
+                      resolveQuestion(() =>
+                        cancelActiveRun(client, conversationId, approval.run_id),
+                      )
+                    }
+                  />
+                ) : null,
+              )}
               {execution.active_runs.map(
                 (run) =>
                   run.text && (

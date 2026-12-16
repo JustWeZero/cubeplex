@@ -7,6 +7,7 @@ import WorkspaceHomePage from '../../app/(app)/w/[wsId]/page'
 import { getPresetSelectionStore } from '../../lib/stores/preset-selection'
 
 const storeMocks = vi.hoisted(() => ({
+  search: '',
   push: vi.fn(),
   createConversation: vi.fn(),
   setConversationState: vi.fn(),
@@ -23,6 +24,7 @@ const storeMocks = vi.hoisted(() => ({
 }))
 
 vi.mock('next/navigation', () => ({
+  useSearchParams: () => new URLSearchParams(storeMocks.search),
   useRouter: () => ({
     push: storeMocks.push,
   }),
@@ -129,6 +131,7 @@ function renderWithIntl(ui: React.ReactElement): ReturnType<typeof render> {
 describe('WorkspaceHomePage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    storeMocks.search = ''
     storeMocks.createConversation.mockResolvedValue({ id: 'conv-1' })
     storeMocks.renameConversation.mockResolvedValue({ id: 'conv-1', title: 'Reply with' })
     storeMocks.send.mockResolvedValue(undefined)
@@ -164,6 +167,28 @@ describe('WorkspaceHomePage', () => {
     })
 
     expect(storeMocks.closePanel).toHaveBeenCalled()
+  })
+
+  it('opens a worker conversation only after the first turn is accepted', async () => {
+    storeMocks.search = 'multi_agent=true'
+    const admission = Promise.withResolvers<void>()
+    storeMocks.send.mockReturnValueOnce(admission.promise)
+    await act(async () => {
+      renderWithIntl(<WorkspaceHomePage params={Promise.resolve({ wsId: 'ws-1' })} />)
+    })
+    const input = await screen.findByTestId('chat-input')
+    fireEvent.change(input, { target: { value: 'Queue this turn' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(storeMocks.send).toHaveBeenCalledOnce())
+    expect(storeMocks.createConversation).toHaveBeenCalledWith(expect.anything(), '', {
+      draft: true,
+      multiAgent: true,
+    })
+    expect(storeMocks.push).not.toHaveBeenCalled()
+    admission.resolve()
+    await waitFor(() =>
+      expect(storeMocks.push).toHaveBeenCalledWith('/w/ws-1/conversations/conv-1'),
+    )
   })
 
   it('eagerly creates a draft conversation on file pick and uploads to it', async () => {

@@ -1,8 +1,41 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { createApiClient } from '../../src/api/client'
 import { ConversationReplay } from '../../src/api/conversationReplay'
+import { answerWorkerQuestion } from '../../src/api/runStreams'
 
 afterEach(() => vi.unstubAllGlobals())
+
+it('keeps the original approval identity across a lost answer response', async () => {
+  const client = createApiClient('')
+  client.setWorkspaceId('w')
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockRejectedValueOnce(new TypeError('connection closed'))
+    .mockResolvedValueOnce(Response.json({ status: 'queued' }, { status: 202 }))
+  vi.stubGlobal('fetch', fetch)
+  const approval = {
+    approval_id: 'a.7',
+    attempt_id: 'a',
+    question_id: 'q',
+    session_id: 's',
+    run_id: 'r',
+    task_id: null,
+    version: 7,
+  }
+  const send = () => answerWorkerQuestion(client, 'c', approval, { choice: 'yes' }, 'reply')
+  await expect(send()).rejects.toThrow('connection closed')
+  await send()
+  for (const [url, init] of fetch.mock.calls) {
+    expect(url).toBe('/api/v1/ws/w/conversations/c/approvals/a.7/answers')
+    expect(JSON.parse(String(init?.body))).toEqual({
+      attempt_id: 'a',
+      question_id: 'q',
+      version: 7,
+      answers: { choice: 'yes' },
+      answer_id: 'reply',
+    })
+  }
+})
 
 const a = '9007199254740992'
 const b = '9007199254740993'

@@ -2003,6 +2003,7 @@
     "notFoundTitle": "Conversation not found",
     "notFoundBody": "It may have been deleted, or it belongs to a different workspace.",
     "notFoundBack": "Back to workspace",
+    "questionFailed": "Could not update this question. Check its current status and try again.",
     "executionSummary": "{queued} queued · {active, plural, one {# active run} other {# active runs}} · {waiting, plural, one {# pending approval} other {# pending approvals}}",
     "noAccessTitle": "No access",
     "noAccessBody": "You are not a member of this workspace.",

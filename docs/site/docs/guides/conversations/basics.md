@@ -27,6 +27,9 @@ for a worker. You can refresh or reopen the conversation while you wait. After a
 disconnect, the page resumes from the last applied event. If access is revoked,
 the page clears the affected conversation and reloads what you can still see.
 
+When a worker asks a question, the form remains available after a refresh.
+Choose **Submit** to queue your reply for the same run or **Cancel** to stop it.
+
 **New Chat** opens a regular conversation. Existing conversations keep their mode.
 
 ## The conversation interface

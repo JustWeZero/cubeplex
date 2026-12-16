@@ -2003,6 +2003,7 @@
     "notFoundTitle": "找不到该对话",
     "notFoundBody": "它可能已被删除，或归属于其他工作区。",
     "notFoundBack": "返回工作区",
+    "questionFailed": "无法更新此问题，请确认当前状态后重试。",
     "executionSummary": "排队中 {queued} 项 · 运行中 {active} 项 · 待审批 {waiting} 项",
     "noAccessTitle": "无权限",
     "noAccessBody": "你不是这个工作区的成员。",
