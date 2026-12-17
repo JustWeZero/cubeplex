@@ -124,6 +124,10 @@ async def schedule(db: AsyncSession, delivery: AgentDelivery, message: AgentMess
         await service.lock_live_admission(source.admission_id)
     except (LookupError, ExecutionRevokedError):
         return
+    # Recovery may have loaded the recipient before cancellation acquired the lock.
+    await db.refresh(target, ["intent"])
+    if target.intent.get("inbox_closed"):
+        return
     if target.autonomous:
         if (
             origin.id not in target.intent.get("awaited_task_ids", [])

@@ -752,6 +752,42 @@ class ConversationExecutionService:
             ),
         )
 
+    async def _stop_generation_workers(
+        self, conversation: Conversation, generation: int, all_generations: bool, now: datetime
+    ) -> None:
+        from cubeplex.models.agent_task import AgentTask
+        from cubeplex.services.orchestration.dependencies import changed
+
+        query = (
+            select(AgentTask, ExecutionAttempt, ConversationExecutionAdmission)
+            .join(ExecutionAttempt, col(AgentTask.attempt_id) == ExecutionAttempt.id)
+            .join(
+                ConversationExecutionAdmission,
+                col(ExecutionAttempt.admission_id) == ConversationExecutionAdmission.id,
+            )
+            .where(
+                col(AgentTask.org_id) == self.org_id,
+                col(AgentTask.workspace_id) == self.workspace_id,
+                col(AgentTask.conversation_id) == conversation.id,
+                col(ExecutionAttempt.conversation_id) == conversation.id,
+                col(ConversationExecutionAdmission.conversation_id) == conversation.id,
+                col(AgentTask.cancelled).is_(False),
+                col(ExecutionAttempt.status).not_in(("cancelled", "failed")),
+            )
+        )
+        if not all_generations:
+            query = query.where(
+                col(ConversationExecutionAdmission.execution_generation) == generation
+            )
+        for task, attempt, admission in await self.session.execute(query):
+            if attempt.status == "completed" and not attempt.awaiting_result:
+                continue
+            task.cancelled = True
+            if attempt.status == "completed":
+                await changed(self.session, task, attempt, status="cancelled")
+            else:
+                await self._stop_worker(admission, now)
+
     async def _close_locked_generation(
         self,
         conversation: Conversation,
@@ -789,6 +825,10 @@ class ConversationExecutionService:
         )
         for admission in admissions:
             admission.revoked_at = admission.revoked_at or now
+        if conversation.multi_agent:
+            await self._stop_generation_workers(
+                conversation, target_generation, close_all_generations, now
+            )
         tasks_query = select(BackgroundTask).where(
             col(BackgroundTask.org_id) == self.org_id,
             col(BackgroundTask.workspace_id) == self.workspace_id,

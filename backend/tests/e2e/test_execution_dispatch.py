@@ -14,7 +14,7 @@ from cubeplex.models import Conversation
 from cubeplex.models.execution_attempt import ExecutionAttempt, ExecutionDispatch
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
 from cubeplex.services.conversation_execution import UserMessageIntent
-from tests.e2e.conftest import DEFAULT_WS_ID
+from tests.e2e.conftest import DEFAULT_WS_ID, publish_test_supervisor
 from tests.e2e.test_background_task_reservation import ReservationContext
 from tests.e2e.test_conversation_execution_control import (
     actor_id,
@@ -36,6 +36,7 @@ async def test_slow_worker_budget_includes_queue_and_renewals(
     conversation = await db_session.get(Conversation, reservation_context.conversation_id)
     assert conversation
     conversation.multi_agent = True
+    conversation.superagent_id = await publish_test_supervisor(DEFAULT_WS_ID)
     now = datetime.now(UTC)
     admitted = await service(db_session).admit_user_message(
         conversation_id=conversation.id,
@@ -73,6 +74,7 @@ async def test_dispatch_recovery(
     conversation = await db_session.get(Conversation, reservation_context.conversation_id)
     assert conversation
     conversation.multi_agent = True
+    conversation.superagent_id = await publish_test_supervisor(DEFAULT_WS_ID)
     now = datetime.now(UTC)
     admitted = await service(db_session).admit_user_message(
         conversation_id=conversation.id,

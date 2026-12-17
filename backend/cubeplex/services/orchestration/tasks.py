@@ -170,6 +170,13 @@ class TaskScope:
                 now=datetime.now(UTC),
             )
             task.cancelled = True
+            if attempt.status == "completed":
+                from cubeplex.services.orchestration.dependencies import changed
+
+                await changed(self.db, task, attempt, status="cancelled")
+        elif attempt.status == "completed":
+            # Preserve delivered evidence while fencing deferred inbox deliveries.
+            attempt.intent = {**attempt.intent, "inbox_closed": True}
         await self.cancel_children(task)
         if task.cancelled:
             from cubeplex.services.orchestration.dependencies import invalidate_waiters
@@ -189,7 +196,8 @@ class TaskScope:
                 ExecutionAttempt.org_id == self.ctx.org_id,
                 ExecutionAttempt.workspace_id == self.ctx.workspace_id,
                 ExecutionAttempt.conversation_id == task.conversation_id,
-                AgentTask.parent_task_id == task.id,
+                AgentTask.root_task_id == task.root_task_id,
+                (col(AgentTask.parent_task_id) == task.id) | (col(AgentTask.follows) == task.id),
                 AgentTask.conversation_id == task.conversation_id,
             )
         )

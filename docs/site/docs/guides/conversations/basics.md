@@ -39,7 +39,8 @@ The card opens while work is active. Select its heading to collapse it. Your cho
 
 - **Follow up** sends a separate task to the same instance. It keeps the original task running.
 - **Delegate** creates a child task for a specialist in a new instance. Under **Dependencies**, choose tasks from the same branch of work. **Wait before starting** delays execution until the selected result is ready. **Wait before submitting** allows preparation but holds the final result.
-- **Cancel task and children** also cancels unfinished tasks delegated from it. Separate follow-ups and other branches continue.
+- **Cancel task and children** stops the selected goal, its unfinished delegations and automatic summaries, including work waiting for a worker. Independent goals and separate follow-up questions continue.
+- **Stop all** closes the current execution generation. Reconnecting or restarting a worker cannot restart stopped tasks. A late reply may provide evidence of a remote action, but cannot trigger another delegation or answer. Check the external status separately before repeating an action.
 - **Retry** starts a new attempt for a failed task. The task keeps its original role version and allows up to three retries.
 
 ### Choose a specialist and instance
