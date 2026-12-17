@@ -7,8 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import cast, func, or_, text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import func, or_, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 from sqlmodel.sql.expression import SelectOfScalar
@@ -22,6 +21,7 @@ from cubeplex.models.conversation_event import ConversationEvent
 from cubeplex.models.conversation_execution import ConversationExecutionAdmission
 from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.repositories import ConversationRepository
+from cubeplex.repositories.agent_access import policy_permits
 from cubeplex.services.history_window import load_history_window
 from cubeplex.streams import worker_fragments
 from cubeplex.utils.time import utc_isoformat
@@ -63,14 +63,8 @@ class ConversationView:
         policy = (
             select(AgentPolicy.id)
             .where(
-                AgentPolicy.org_id == self.ctx.org_id,
-                AgentPolicy.workspace_id == self.ctx.workspace_id,
                 AgentPolicy.agent_id == ExecutionAttempt.agent_id,
-                AgentPolicy.enabled,
-                or_(
-                    func.json_array_length(col(AgentPolicy.allowed_user_ids)) == 0,
-                    cast(col(AgentPolicy.allowed_user_ids), JSONB).contains([self.ctx.user.id]),
-                ),
+                policy_permits(self.ctx.org_id, self.ctx.workspace_id, self.ctx.user.id),
             )
             .exists()
         )

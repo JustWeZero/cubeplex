@@ -139,6 +139,8 @@ def generate_public_id(prefix: str) -> str:
     return f"{prefix}-{body}"
 
 
+PREFIX_ORG_AGENT: str = "oagt"
+PREFIX_ORG_AGENT_REVISION: str = "oarv"
 PREFIX_AGENT_DEFINITION: str = "adef"
 PREFIX_AGENT_REVISION: str = "arev"
 PREFIX_AGENT_POLICY: str = "apol"

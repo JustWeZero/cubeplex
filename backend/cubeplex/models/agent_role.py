@@ -1,6 +1,6 @@
 from typing import Any, ClassVar
 
-from sqlalchemy import JSON, Column, Index, UniqueConstraint
+from sqlalchemy import JSON, Column, ForeignKeyConstraint, Index, UniqueConstraint
 from sqlmodel import Field
 
 from cubeplex.models.mixins import CubeplexBase, OrgScopedMixin, org_scope_index
@@ -9,13 +9,58 @@ from cubeplex.models.public_id import (
     PREFIX_AGENT_INSTANCE,
     PREFIX_AGENT_POLICY,
     PREFIX_AGENT_REVISION,
+    PREFIX_ORG_AGENT,
+    PREFIX_ORG_AGENT_REVISION,
 )
+
+
+class OrganizationAgent(CubeplexBase, table=True):
+    _PREFIX: ClassVar[str] = PREFIX_ORG_AGENT
+    __tablename__ = "organization_agents"
+
+    org_id: str = Field(foreign_key="organizations.id", index=True, ondelete="CASCADE")
+    kind: str = Field(max_length=20)
+    draft: dict[str, Any] = Field(sa_column=Column(JSON, nullable=False))
+    active_revision_id: str | None = Field(default=None, max_length=20)
+    enabled: bool = True
+    distribution: str = Field(default="selected", max_length=10)
+    workspace_ids: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    policy_revision: int = 0
+    member_access: str = Field(default="all", max_length=10)
+    allowed_user_ids: list[str] = Field(
+        default_factory=list, sa_column=Column(JSON, nullable=False)
+    )
+
+
+class OrganizationAgentRevision(CubeplexBase, table=True):
+    _PREFIX: ClassVar[str] = PREFIX_ORG_AGENT_REVISION
+    __tablename__ = "organization_agent_revisions"
+    __table_args__ = (UniqueConstraint("agent_id", "version"),)
+
+    agent_id: str = Field(foreign_key="organization_agents.id", ondelete="CASCADE")
+    version: int
+    name: str = Field(max_length=128)
+    notes: str
+    snapshot: dict[str, Any] = Field(sa_column=Column(JSON, nullable=False))
 
 
 class AgentDefinition(CubeplexBase, OrgScopedMixin, table=True):
     _PREFIX: ClassVar[str] = PREFIX_AGENT_DEFINITION
     __tablename__ = "agent_definitions"
-    __table_args__ = (org_scope_index("agent_definitions"),)
+    __table_args__ = (
+        org_scope_index("agent_definitions"),
+        UniqueConstraint(
+            "org_id", "workspace_id", "source_agent_id", name="uq_workspace_source_agent"
+        ),
+        ForeignKeyConstraint(
+            ["source_agent_id"], ["organization_agents.id"], name="fk_agent_source"
+        ),
+    )
+
+    kind: str = Field(
+        default="native", max_length=20, sa_column_kwargs={"server_default": "native"}
+    )
+    source_agent_id: str | None = Field(default=None, max_length=20)
 
     draft: dict[str, Any] = Field(sa_column=Column(JSON, nullable=False))
     active_revision_id: str | None = Field(default=None, max_length=20)
@@ -27,8 +72,12 @@ class AgentRevision(CubeplexBase, OrgScopedMixin, table=True):
     __table_args__ = (
         org_scope_index("agent_revisions"),
         UniqueConstraint("agent_id", "version"),
+        ForeignKeyConstraint(
+            ["source_revision_id"], ["organization_agent_revisions.id"], name="fk_revision_source"
+        ),
     )
 
+    source_revision_id: str | None = Field(default=None, max_length=20)
     agent_id: str = Field(foreign_key="agent_definitions.id")
     version: int
     name: str = Field(max_length=128)
@@ -46,10 +95,15 @@ class AgentPolicy(CubeplexBase, OrgScopedMixin, table=True):
     allowed_user_ids: list[str] = Field(
         default_factory=list, sa_column=Column(JSON, nullable=False)
     )
+    # Null preserves the legacy private-role convention (empty list means all).
+    member_access: str | None = Field(default=None, max_length=10)
     allowed_tools: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
 
     def permits(self, user_id: str) -> bool:
-        return self.enabled and (not self.allowed_user_ids or user_id in self.allowed_user_ids)
+        access = self.member_access or ("selected" if self.allowed_user_ids else "all")
+        return self.enabled and (
+            access == "all" or (access == "selected" and user_id in self.allowed_user_ids)
+        )
 
 
 class AgentInstance(CubeplexBase, OrgScopedMixin, table=True):
