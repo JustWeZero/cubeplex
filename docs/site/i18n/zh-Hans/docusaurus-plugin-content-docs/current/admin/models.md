@@ -151,7 +151,7 @@ CLIProxyAPI 的模型列表会与 CubePlex 自带的 models.dev 供应商快照�
 
 ## 外部智能体连接
 
-组织管理员使用 `/api/v1/admin/external-agents`，工作空间管理员使用 `/api/v1/ws/{workspace_id}/external-agents`。用 POST 新建、GET 列出或读取，用 PATCH 修改 `/{id}` 的设置或切换 `enabled`。提供名称、类型 `kind`（`workflow`、`chatflow`、`agent`、`hermes` 或 `a2a`）、服务地址和 Bearer 密钥 `api_key`。新连接默认停用且禁止所有人使用。密钥加密保存并以掩码显示。更改地址或私有 CA 时需重新输入密钥。轮换前用 `GET /{id}/references` 查看引用。有角色或待处理任务引用时，DELETE 返回 409。
+组织管理员使用 `/api/v1/admin/external-agents`，工作空间管理员使用 `/api/v1/ws/{workspace_id}/external-agents`。用 POST 新建、GET 列出或读取，用 PATCH 修改 `/{id}` 的设置或切换 `enabled`。提供名称、类型 `kind`（`workflow`、`chatflow`、`agent`、`hermes` 或 `a2a`）、服务地址。Dify 和 Hermes 必须提供 Bearer 密钥 `api_key`。用 POST 创建匿名出站 A2A 连接时可省略该字段。新连接默认停用且禁止所有人使用。密钥加密保存并以掩码显示。PATCH 省略 `api_key` 时保留当前认证方式。使用密钥认证的连接更改地址或私有 CA 时，或从匿名 A2A 切换到其他协议时，必须提供密钥。仅 A2A 可传空字符串清除密钥并改用匿名访问。轮换前用 `GET /{id}/references` 查看引用。有角色或待处理任务引用时，DELETE 返回 409。
 
 默认使用内网地址（RFC 1918 或 IPv6 ULA）。如需例外，在 API 和执行进程上设置 `CUBEPLEX_MULTI_AGENT__TRUSTED_ENDPOINTS`，用 JSON 数组列出完整的基础 URL，协议、主机、端口和路径必须匹配。默认值为 `[]`。公网端点必须使用 HTTPS。回环地址只能填写 `127.0.0.1`，服务必须位于同一网络命名空间。HTTP 会明文传输密钥和内容。建议使用主机名匹配的 HTTPS 证书。可选的 PEM 格式 CA 仅对该连接生效。系统拒绝重定向及包含禁止地址的 DNS 解析结果。
 
