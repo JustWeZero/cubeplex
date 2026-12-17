@@ -97,3 +97,10 @@ async def test_summary_trial_requires_consent_even_when_live_rules_allow(
     view = (await admin.get(path + "/" + parent["trial_id"])).json()
     (approval,) = view["pending_approvals"]
     assert "Send invoice 109" in approval["payload"]["questions"][0]["prompt"]
+    answer = {k: approval[k] for k in ("question_id", "attempt_id", "version")}
+    conversation = f"{base}/conversations/{parent['conversation_id']}"
+    response = await admin.post(
+        f"{conversation}/approvals/{approval['approval_id']}/answers",
+        json={**answer, "answer_id": "reject", "answers": {"decision": "deny"}},
+    )
+    assert response.is_success, response.text

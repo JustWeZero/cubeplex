@@ -9,6 +9,7 @@ from sqlmodel import col
 from cubeplex.llm.snapshot import load_llm_snapshot
 from cubeplex.models import Conversation
 from cubeplex.models.agent_role import AgentDefinition, AgentRevision, SupervisorTrial
+from cubeplex.models.conversation_participant import ConversationParticipant
 from cubeplex.services.agent_profiles import Data, Profiles, Strict, draft_of
 from cubeplex.services.conversation_execution import (
     ConversationExecutionService,
@@ -107,6 +108,14 @@ class Trials:
         conv.attributes = {"trial_id": trial.id}
         s.db.add_all([revision, conv])
         await s.db.flush()
+        s.db.add(
+            ConversationParticipant(
+                org_id=s.org,
+                workspace_id=row.workspace_id,
+                conversation_id=conv.id,
+                user_id=s.actor,
+            )
+        )
         s.db.add(trial)
         await s.db.flush()
         return trial
