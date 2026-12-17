@@ -15,7 +15,7 @@ from cubeplex.models import (
     AgentTask,
     ExecutionAttempt,
 )
-from cubeplex.repositories.agent_role import RoleRepository
+from cubeplex.repositories.agent_access import attempt_permits
 from cubeplex.services.orchestration.tasks import TaskScope
 from cubeplex.streams.conversation_events import append_event
 
@@ -37,16 +37,12 @@ async def visible(
     ):
         return None
     attempt = await db.scalar(
-        select(ExecutionAttempt).filter_by(
-            id=other.attempt_id, org_id=owner.org_id, workspace_id=owner.workspace_id
-        )
+        select(ExecutionAttempt)
+        .where(attempt_permits(owner.org_id, owner.workspace_id, owner.actor_user_id))
+        .filter_by(id=other.attempt_id, org_id=owner.org_id, workspace_id=owner.workspace_id)
     )
     if not attempt or attempt.status == "cancelled":
         return None
-    if attempt.agent_id != "supervisor":
-        roles = RoleRepository(db, org_id=owner.org_id, workspace_id=owner.workspace_id)
-        if not (await roles.policy(attempt.agent_id)).permits(owner.actor_user_id):
-            return None
     return attempt
 
 

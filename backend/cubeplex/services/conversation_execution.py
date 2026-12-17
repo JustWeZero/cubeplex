@@ -1133,19 +1133,27 @@ class ConversationExecutionService:
                         )
                     )
                 ).scalar_one()
-                if attempt.agent_id != "supervisor" or conversation.superagent_id:
-                    from cubeplex.repositories.agent_role import RoleRepository
+                if attempt.intent.get("role_kind") == "external":
+                    from cubeplex.services.agent_adapters.registry import (
+                        Operations,
+                        resolve_operation,
+                    )
 
-                    roles = RoleRepository(
+                    op = await Operations(
                         self.session, org_id=self.org_id, workspace_id=self.workspace_id
+                    ).lookup(attempt.task_id or "")
+                    if not op:
+                        raise LookupError("unknown operation")
+                    await resolve_operation(self.session, attempt, actor_user_id, op.target)
+                from cubeplex.repositories.agent_access import attempt_permits
+
+                if not await self.session.scalar(
+                    select(col(ExecutionAttempt.id)).where(
+                        col(ExecutionAttempt.id) == attempt.id,
+                        attempt_permits(self.org_id, self.workspace_id, actor_user_id),
                     )
-                    role_id = (
-                        conversation.superagent_id
-                        if attempt.agent_id == "supervisor"
-                        else attempt.agent_id
-                    )
-                    if not role_id or not (await roles.policy(role_id)).permits(actor_user_id):
-                        raise LookupError("unknown role")
+                ):
+                    raise LookupError("unknown role")
                 return AdmittedExecution(previous, execution, False, attempt)
             if self._needs_run_start(previous):
                 self._validate_models(execution, snapshot)
@@ -1161,6 +1169,8 @@ class ConversationExecutionService:
             from cubeplex.services.agent_profiles import Profiles
 
             backend = backend or FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
+            if not conversation.superagent_id:
+                raise LookupError("Conversation has no assistant")
             await self.check_worker_capacity()
             binding = await bind_instance(
                 InstanceRepository(
@@ -1173,7 +1183,8 @@ class ConversationExecutionService:
                 conversation.superagent_id,
                 profile_revision_id,
             )
-            supervisor = binding.instance.agent_id == "supervisor"
+            supervisor = binding.kind == "supervisor"
+            external = external or binding.kind == "external"
             if route.model and not supervisor:
                 raise ValueError("Workers use their own model")
             default = binding.revision.snapshot.get("model") if binding.revision else None
@@ -1264,9 +1275,11 @@ class ConversationExecutionService:
             instance_id=binding.instance.id,
             agent_id=binding.instance.agent_id,
             agent_version=binding.revision.version if binding.revision else 1,
+            queue="agent" if binding.kind == "native" else "interactive",
             intent={
                 **intent.model_dump(mode="json"),
                 "route": route.model_dump(mode="json"),
+                "role_kind": binding.kind,
                 "revision_id": binding.instance.revision_id,
                 "system_prompt": binding.prompt,
                 "superagent_id": conversation.superagent_id,
@@ -1292,6 +1305,13 @@ class ConversationExecutionService:
         attempt.task_id = task.id
         self.session.add(task)
         self.session.add(attempt)
+        if binding.kind == "external":
+            from cubeplex.services.agent_adapters.registry import register, resolve_operation
+
+            assert binding.revision
+            target = binding.revision.snapshot["connection_id"]
+            item = await resolve_operation(self.session, attempt, actor_user_id, target)
+            register(self.session, task, attempt, target, item)
         await self.session.flush()
         self.session.add(
             ExecutionDispatch(

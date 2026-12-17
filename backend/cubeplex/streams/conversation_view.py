@@ -16,12 +16,11 @@ from cubeplex import db
 from cubeplex.auth.context import RequestContext
 from cubeplex.auth.dependencies import request_context, require_member
 from cubeplex.models import Conversation, User
-from cubeplex.models.agent_role import AgentPolicy
 from cubeplex.models.conversation_event import ConversationEvent
 from cubeplex.models.conversation_execution import ConversationExecutionAdmission
 from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.repositories import ConversationRepository
-from cubeplex.repositories.agent_access import policy_permits
+from cubeplex.repositories.agent_access import attempt_permits
 from cubeplex.services.history_window import load_history_window
 from cubeplex.streams import worker_fragments
 from cubeplex.utils.time import utc_isoformat
@@ -60,15 +59,7 @@ class ConversationView:
             conditions.append(col(model.task_id) == self.task_id)
         if self.instance_id is not None:
             conditions.append(col(model.instance_id) == self.instance_id)
-        policy = (
-            select(AgentPolicy.id)
-            .where(
-                AgentPolicy.agent_id == ExecutionAttempt.agent_id,
-                policy_permits(self.ctx.org_id, self.ctx.workspace_id, self.ctx.user.id),
-            )
-            .exists()
-        )
-        permitted = or_(col(ExecutionAttempt.agent_id) == "supervisor", policy)
+        permitted = attempt_permits(self.ctx.org_id, self.ctx.workspace_id, self.ctx.user.id)
         if model is ExecutionAttempt:
             conditions.append(permitted)
         else:

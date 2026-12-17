@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from cubeplex.config import config
 from cubeplex.models import ExecutionAttempt
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
-from tests.e2e.conftest import create_worker_conversation
+from tests.e2e.conftest import create_worker_conversation, publish_test_worker
 
 
 async def test_cancel_branch(
@@ -19,6 +19,7 @@ async def test_cancel_branch(
     client, ws = member_client
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     base = f"/api/v1/ws/{ws}"
+    worker_id = await publish_test_worker(ws)
     cid = (await create_worker_conversation(client, f"{base}/conversations")).json()["id"]
     path = f"{base}/conversations/{cid}"
     goal = {"client_message_id": cid, "content": "report"}
@@ -26,7 +27,7 @@ async def test_cancel_branch(
     assert root.get("task_id")
     assert (await client.post(f"{path}/messages", json=goal)).json() == root
     tasks = f"{base}/tasks/{root['task_id']}"
-    body = {"client_message_id": "child", "content": "collect", "agent_id": "supervisor"}
+    body = {"client_message_id": "child", "content": "collect", "agent_id": worker_id}
     child = await client.post(f"{tasks}/delegate", json=body)
     assert child.status_code == 200, child.text
     assert child.json()["parent_task_id"] == root["task_id"]
@@ -56,6 +57,7 @@ async def test_dependencies_and_retry(
     client, ws = member_client
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     base = f"/api/v1/ws/{ws}"
+    worker_id = await publish_test_worker(ws)
     cid = (await create_worker_conversation(client, f"{base}/conversations")).json()["id"]
     root = (
         await client.post(
@@ -69,7 +71,7 @@ async def test_dependencies_and_retry(
         res = await client.post(
             f"{path}/{root['task_id']}/delegate",
             json={
-                "agent_id": "supervisor",
+                "agent_id": worker_id,
                 "client_message_id": key,
                 "content": key,
                 **deps,

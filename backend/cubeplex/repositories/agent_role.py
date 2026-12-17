@@ -18,15 +18,21 @@ from cubeplex.services.agent_distribution import AgentDistribution
 class RoleRepository(ScopedRepository[AgentDefinition]):
     model = AgentDefinition
 
-    async def published(self, actor: str, after: str, limit: int) -> list[dict[str, Any]]:
+    async def published(
+        self, actor: str, after: str, limit: int, allowed: list[str] | None = None
+    ) -> list[dict[str, Any]]:
         """Expose only the public fields of the revision a new assignment would use."""
-        await AgentDistribution(self.session, self.org_id, self.workspace_id).refresh_catalog(actor)
+        if allowed is None:
+            await AgentDistribution(self.session, self.org_id, self.workspace_id).refresh_catalog(
+                actor
+            )
         snapshot = col(AgentRevision.snapshot)
 
         rows = await self.session.execute(
             select(
                 col(AgentDefinition.id).label("agent_id"),
                 col(AgentRevision.version),
+                col(AgentDefinition.kind),
                 snapshot["name"].as_string().label("name"),
                 func.left(snapshot["description"].as_string(), 300).label("description"),
                 snapshot["input_schema"]["properties"].label("input_fields"),
@@ -41,7 +47,10 @@ class RoleRepository(ScopedRepository[AgentDefinition]):
                 col(AgentRevision.workspace_id) == self.workspace_id,
                 col(AgentRevision.agent_id) == AgentDefinition.id,
                 policy_permits(self.org_id, self.workspace_id, actor),
-                col(AgentDefinition.kind) == "native",
+                col(AgentDefinition.id).in_(allowed)
+                if allowed is not None
+                else col(AgentDefinition.kind) == "native",
+                col(AgentDefinition.kind).in_(["native", "external"]),
                 col(AgentDefinition.id) > after,
             )
             .order_by(col(AgentDefinition.id))

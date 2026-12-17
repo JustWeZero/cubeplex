@@ -45,6 +45,17 @@ class ExecutionAttempt(CubeplexBase, OrgScopedMixin, table=True):
         default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
     )
 
+    @property
+    def is_supervisor(self) -> bool:
+        """Only the server-selected conversation profile can grant supervisor tools."""
+        return bool(
+            self.intent.get("role_kind") == "supervisor"
+            and self.intent.get("superagent_id")
+            and self.intent.get("profile_revision_id") == self.intent.get("revision_id")
+            and self.intent.get("revision_id")
+            and self.task_id
+        )
+
 
 class ExecutionDispatch(CubeplexBase, OrgScopedMixin, table=True):
     _PREFIX: ClassVar[str] = PREFIX_EXECUTION_DISPATCH

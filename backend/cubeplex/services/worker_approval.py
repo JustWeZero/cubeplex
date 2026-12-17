@@ -53,7 +53,7 @@ async def answer_worker(
     assert attempt
     if not await permitted(db, attempt, admission):
         raise LookupError
-    if attempt.agent_id != "supervisor":
+    if not attempt.is_supervisor:
         from cubeplex.repositories.agent_role import RoleRepository
 
         roles = RoleRepository(db, org_id=org_id, workspace_id=workspace_id)

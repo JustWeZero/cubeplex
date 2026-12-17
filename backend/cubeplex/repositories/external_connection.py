@@ -4,7 +4,7 @@ from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
-from cubeplex.models import ExternalOperation
+from cubeplex.models import Credential, ExternalOperation
 from cubeplex.models.agent_role import (
     AgentDefinition,
     AgentRevision,
@@ -55,6 +55,30 @@ class Connections:
         if row is None:
             raise HTTPException(404)
         return row
+
+    async def authorized(self, key: str, actor: str | None) -> Connection:
+        """Organization authoring checks the binding before a workspace actor exists."""
+        conn = await self.get(key, lock=True)
+        secret = await self.db.scalar(
+            select(Credential.value_revision).where(
+                Credential.org_id == self.org_id,
+                Credential.id == conn.credential_id,
+                Credential.kind == "agent_adapter",
+                Credential.name == conn.id,
+            )
+        )
+        if secret is None or not conn.settings.get("enabled"):
+            raise ValueError("Connection unavailable")
+        if (
+            actor is not None
+            and conn.settings["member_access"] != "all"
+            and not (
+                conn.settings["member_access"] == "selected"
+                and actor in conn.settings["allowed_user_ids"]
+            )
+        ):
+            raise ValueError("Connection permission required")
+        return conn
 
     async def references(self, key: str) -> dict[str, list[str]]:
         tasks = select(ExternalOperation.task_id).where(

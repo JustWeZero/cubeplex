@@ -17,6 +17,7 @@ from cubeplex.services.orchestration.tasks import TaskScope
 
 class Assignment(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    inputs: dict[str, Any] | None = None
     start_after: list[str] = Field(default_factory=list, max_length=32)
     submit_after: list[str] = Field(default_factory=list, max_length=32)
     agent_id: str = Field(min_length=1, max_length=20)
@@ -47,6 +48,8 @@ async def handoff(
         or source.status not in {"queued", "running", "waiting"}
     ):
         raise HTTPException(409)
+    if body.agent_id == "supervisor":
+        raise HTTPException(404)
     try:
         admitted = await scope.execution.admit_user_message(
             conversation_id=parent.conversation_id,
@@ -57,7 +60,7 @@ async def handoff(
             snapshot=snapshot,
             external=channel == "external",
             profile_revision_id=source.intent.get("profile_revision_id"),
-            route=MessageRoute(agent_id=body.agent_id, instance_policy="new"),
+            route=MessageRoute(agent_id=body.agent_id, inputs=body.inputs, instance_policy="new"),
             now=datetime.now(UTC),
         )
     except WorkerQueueFullError as exc:
@@ -68,8 +71,11 @@ async def handoff(
         raise HTTPException(409) from exc
     attempt = admitted.attempt
     assert attempt and attempt.task_id
+    remote = channel == "external" or attempt.intent.get("role_kind") == "external"
+    if remote and channel == "a2a":
+        raise HTTPException(404)
     if not admitted.created and (
-        ("external_operation" in attempt.intent) != (channel == "external")
+        ("external_operation" in attempt.intent) != remote
         or bool(attempt.intent.get("a2a")) != (channel == "a2a")
     ):
         raise HTTPException(409)
@@ -80,7 +86,7 @@ async def handoff(
         task.depth = parent.depth + 1
         if channel == "a2a":
             attempt.intent = {**attempt.intent, "a2a": True}
-        attempt.queue = "external" if channel == "external" else "agent"
+        attempt.queue = "external" if remote else "agent"
         from cubeplex.services.orchestration.dependencies import changed, ready
 
         for keys, gates in (

@@ -101,7 +101,7 @@ class WorkerInputs:
                 from cubeplex.services.agent_adapters.registry import require_inbound
 
                 require_inbound(attempt.workspace_id, actor, attempt.agent_id)
-            if attempt.agent_id != "supervisor":
+            if not attempt.is_supervisor:
                 await live_tools(db, attempt, actor)
             if self.session is None:
                 return True
@@ -196,7 +196,7 @@ async def _prompt(
             ),
             window,
         )
-        if attempt.task_id and attempt.agent_id == "supervisor":
+        if attempt.task_id and attempt.is_supervisor:
             from cubeplex.workers.collaboration import collaboration_tools, summary_tools
 
             tools.extend(collaboration_tools(lease, snap))

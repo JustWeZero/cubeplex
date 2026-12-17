@@ -2265,3 +2265,25 @@ async def create_worker_conversation(client: httpx.AsyncClient, path: str) -> ht
         agent.active_revision_id = rev.id
         ws.default_superagent_id = agent.id
     return await client.post(path, params={"multi_agent": True})
+
+
+async def publish_test_worker(ws_id: str) -> str:
+    """Give task-control tests a separate, published native target."""
+    from cubeplex.db.engine import async_session_maker
+    from cubeplex.models import Workspace
+    from cubeplex.models.agent_role import AgentDefinition, AgentPolicy, AgentRevision
+
+    async with async_session_maker.begin() as db:
+        ws = await db.get(Workspace, ws_id)
+        assert ws
+        scope = {"org_id": ws.org_id, "workspace_id": ws.id}
+        data = {"name": "Collector", "system_prompt": "Collect", "tools": []}
+        agent = AgentDefinition(**scope, kind="native", draft=data)
+        db.add(agent)
+        await db.flush()
+        rev = AgentRevision(
+            **scope, agent_id=agent.id, version=1, name="v1", notes="", snapshot=data
+        )
+        db.add_all([rev, AgentPolicy(**scope, agent_id=agent.id)])
+        agent.active_revision_id = rev.id
+        return agent.id

@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from sqlmodel import col, select
 
 from cubeplex.llm.snapshot import ModelPreset
-from cubeplex.models import AgentConfig
 from cubeplex.models.agent_role import AgentInstance, AgentRevision
 from cubeplex.repositories.agent_role import InstanceRepository, RoleRepository
 from cubeplex.services.agent_profiles import Profiles
@@ -19,6 +18,7 @@ class Binding:
     prompt: str
     profile: AgentRevision | None
     previous_instance_id: str | None
+    kind: str
 
     def preset(self) -> ModelPreset | None:
         if not self.revision:
@@ -74,6 +74,7 @@ async def bind_instance(
     if target and (not chosen or (route.agent_id and chosen.agent_id != route.agent_id)):
         raise LookupError("unknown recipient")
     agent_id = chosen.agent_id if chosen else route.agent_id or "supervisor"
+    kind = "supervisor"
     revision = None
     profile = None
     if superagent_id:
@@ -98,16 +99,7 @@ async def bind_instance(
         revision = profile
         prompt = profile.snapshot["system_prompt"]
     elif agent_id == "supervisor":
-        # Reading the legacy persona must never commit the admission transaction.
-        prompt = (
-            await instances.session.scalar(
-                select(col(AgentConfig.system_prompt)).where(
-                    col(AgentConfig.org_id) == instances.org_id,
-                    col(AgentConfig.workspace_id) == instances.workspace_id,
-                )
-            )
-            or ""
-        )
+        raise LookupError("A published assistant is required")
     else:
         roles = RoleRepository(
             instances.session, org_id=instances.org_id, workspace_id=instances.workspace_id
@@ -115,13 +107,14 @@ async def bind_instance(
         role = await roles.for_use(agent_id, user_id)
         if (
             not role
-            or role.kind != "native"
+            or role.kind not in ("native", "external")
             or not role.active_revision_id
             or not (await roles.policy(agent_id)).permits(user_id)
         ):
             raise LookupError("unknown role")
+        kind = role.kind
         revision = await roles.revision(agent_id, role.active_revision_id)
-        prompt = revision.snapshot["system_prompt"]
+        prompt = revision.snapshot.get("system_prompt", "")
     revision_id = revision.id if revision else None
     if chosen and chosen.revision_id != revision_id:
         raise ExecutionConflictError("instance belongs to an earlier revision")
@@ -142,4 +135,4 @@ async def bind_instance(
             revision_id=revision_id,
         )
         instances.session.add(chosen)
-    return Binding(chosen, revision, prompt, profile, previous)
+    return Binding(chosen, revision, prompt, profile, previous, kind)

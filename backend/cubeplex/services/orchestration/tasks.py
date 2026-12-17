@@ -16,6 +16,7 @@ from cubeplex.models import (
     ExecutionAttempt,
     ExecutionDispatch,
 )
+from cubeplex.models.agent_role import AgentDefinition
 from cubeplex.services.conversation_execution import ConversationExecutionService
 from cubeplex.streams.conversation_view import ConversationView, project_links
 
@@ -85,6 +86,21 @@ class TaskScope:
         self.execution = ConversationExecutionService(
             db, org_id=ctx.org_id, workspace_id=ctx.workspace_id
         )
+
+    async def workers(self, attempt: ExecutionAttempt) -> list[AgentDefinition]:
+        from cubeplex.config import config
+        from cubeplex.credentials.encryption import FernetBackend
+        from cubeplex.credentials.keys import parse_vault_keys
+        from cubeplex.services.agent_profiles import Profiles
+
+        service = Profiles(
+            self.db,
+            FernetBackend(parse_vault_keys(config.get("auth.vault_key"))),
+            self.ctx.org_id,
+            self.ctx.user.id,
+            self.ctx.workspace_id,
+        )
+        return await service.task_workers(attempt)
 
     async def load(self, task_id: str) -> tuple[AgentTask, ExecutionAttempt]:
         query = select(AgentTask).where(
@@ -175,6 +191,8 @@ class TaskScope:
     ) -> ExecutionAttempt:
         from cubeplex.config import multi_agent_enabled
 
+        if old.intent.get("role_kind") not in ("native", "supervisor"):
+            raise HTTPException(409, "Start a new task with a published role")
         if "external_operation" in old.intent or old.intent.get("a2a"):
             raise HTTPException(409, "Adapter tasks require a new explicit delegation")
         if expected != old.id:

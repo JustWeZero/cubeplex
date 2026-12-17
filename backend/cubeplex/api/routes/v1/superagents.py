@@ -349,6 +349,7 @@ async def workers(ctx: Member, s: Local, agent_id: str) -> list[Data]:
                 "kind": agent.kind,
                 "name": data["name"],
                 "description": data.get("description", ""),
+                "input_fields": list((data.get("input_schema") or {}).get("properties") or {})[:10],
             }
         )
     await s.db.commit()

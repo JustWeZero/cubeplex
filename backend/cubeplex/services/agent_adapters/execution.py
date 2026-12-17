@@ -24,7 +24,8 @@ from cubeplex.services.orchestration.tasks import TaskScope
 from cubeplex.services.orchestration.tls import multi_agent_ssl_context
 
 from . import a2a, cancel, dify, hermes, probe
-from .registry import Binding, Operations, resolve
+from .network import connection_client
+from .registry import Binding, Operations, resolve_operation
 from .wire import Rejected, Run
 
 
@@ -53,7 +54,7 @@ async def authorize(
         raise PermissionError
     scope = TaskScope(db, await request_context(lease.workspace_id, user, db))
     task, current = await scope.load(op.task_id)
-    binding = resolve(op.target, lease.workspace_id, actor, current.agent_id)
+    binding = await resolve_operation(db, current, actor, op.target)
     if stopping and (
         current.lease_epoch != lease.epoch
         or current.status != "running"
@@ -149,15 +150,22 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                 object_key = file.object_key
                 if not object_key:
                     raise PermissionError
-        async with httpx.AsyncClient(
-            base_url=item.endpoint,
-            timeout=httpx.Timeout(20, read=item.timeout_seconds),
-            verify=multi_agent_ssl_context(),
-            trust_env=False,
-            follow_redirects=False,
-            event_hooks={"request": [before_send]},
-            headers={"Accept-Encoding": "identity"},
-        ) as client:
+        client = (
+            await connection_client(
+                item.endpoint, item.settings.get("ca_pem"), item.timeout_seconds, before_send
+            )
+            if item.settings
+            else httpx.AsyncClient(
+                base_url=item.endpoint,
+                timeout=httpx.Timeout(20, read=item.timeout_seconds),
+                verify=multi_agent_ssl_context(),
+                trust_env=False,
+                follow_redirects=False,
+                event_hooks={"request": [before_send]},
+                headers={"Accept-Encoding": "identity"},
+            )
+        )
+        async with client:
             if not await probe(client, item.kind, run, attachment=bool(object_key)):
                 if item.kind in dify.MODES:
                     state = "dify_binding"

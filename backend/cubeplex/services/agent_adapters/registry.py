@@ -6,11 +6,14 @@ from typing import Any, Literal
 import httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from cubeplex.config import config, multi_agent_enabled
 from cubeplex.llm.snapshot import LLMSnapshot
-from cubeplex.models import ExternalOperation
+from cubeplex.models import AgentTask, ExecutionAttempt, ExternalOperation
+from cubeplex.repositories.agent_role import RoleRepository
 from cubeplex.repositories.base import ScopedRepository
+from cubeplex.repositories.external_connection import Connections
 from cubeplex.services.orchestration.delegation import Delegate, handoff
 from cubeplex.services.orchestration.files import authorized_version
 from cubeplex.services.orchestration.tasks import TaskScope
@@ -25,6 +28,7 @@ class Binding(BaseModel):
     endpoint: str
     credential_id: str | None = Field(default=None, min_length=1)
     enabled: bool = False
+    settings: dict[str, Any] | None = Field(None, exclude_if=lambda x: x is None)
     # Default transport options must preserve the binding hash of queued calls.
     allow_loopback_http: bool = Field(False, exclude_if=lambda value: not value)
     allow_anonymous: bool = Field(False, exclude_if=lambda value: not value)
@@ -91,7 +95,7 @@ class Attachment(BaseModel):
 
 
 class ExternalRequest(Delegate):
-    target: str = Field(pattern=r"^[a-z0-9_-]{1,64}$")
+    target: str | None = Field(default=None, pattern=r"^[a-z0-9_-]{1,64}$")
     attachment: Attachment | None = None
     continue_task_id: str | None = None
 
@@ -100,6 +104,14 @@ async def admit(
     scope: TaskScope, parent_id: str, body: ExternalRequest, snapshot: LLMSnapshot
 ) -> dict[str, Any]:
     ctx = scope.ctx
+    if body.target is None:
+        if body.attachment or body.continue_task_id:
+            raise HTTPException(409)
+        result = await handoff(scope, parent_id, body, snapshot, channel="external")
+        _, admitted = await scope.load(result["task_id"])
+        if admitted.intent.get("role_kind") != "external":
+            raise HTTPException(404)
+        return result
     item = resolve(body.target, ctx.workspace_id, ctx.user.id, body.agent_id)
     parent, _ = await scope.load(parent_id)
     ops = Operations(scope.db, org_id=ctx.org_id, workspace_id=ctx.workspace_id)
@@ -124,6 +136,8 @@ async def admit(
         await authorized_version(scope, file.file_id, file.version, parent)
     result = await handoff(scope, parent_id, body, snapshot, channel="external")
     task, attempt = await scope.load(result["task_id"])
+    if attempt.intent.get("role_kind") == "external":
+        raise HTTPException(404)
     existing = await ops.lookup(task.id)
     if existing:
         if (
@@ -135,12 +149,75 @@ async def admit(
         ):
             raise HTTPException(409)
         return result
+    register(scope.db, task, attempt, body.target, item, previous, file)
+    return result
+
+
+async def resolve_operation(
+    db: AsyncSession, attempt: ExecutionAttempt, actor: str, target: str
+) -> Binding:
+    ws, org = attempt.workspace_id, attempt.org_id
+    if attempt.intent.get("role_kind") != "external":
+        return resolve(target, ws, actor, attempt.agent_id)
+    roles = RoleRepository(db, org_id=org, workspace_id=ws)
+    role = await roles.for_use(attempt.agent_id, actor)
+    if (
+        not multi_agent_enabled(ws)
+        or not role
+        or role.kind != "external"
+        or not (await roles.policy(role.id)).permits(actor)
+        or not (await roles.policy(attempt.intent["superagent_id"])).permits(actor)
+    ):
+        raise HTTPException(404)
+    rev = await roles.revision(role.id, attempt.intent["revision_id"])
+    if rev.snapshot["connection_id"] != target:
+        raise HTTPException(404)
+    supervisor = await roles.for_use(attempt.intent["superagent_id"], actor)
+    if not supervisor or supervisor.kind != "supervisor":
+        raise HTTPException(404)
+    profile = await roles.revision(supervisor.id, attempt.intent["profile_revision_id"])
+    worker_key = role.source_agent_id if supervisor.source_agent_id else role.id
+    if worker_key not in profile.snapshot["worker_ids"]:
+        raise HTTPException(404)
+    try:
+        row = await Connections(db, org, None if role.source_agent_id else ws).authorized(
+            target, actor
+        )
+    except ValueError as exc:
+        raise HTTPException(404) from exc
+    data = row.settings
+    return Binding(
+        agent_id=role.id,
+        workspace_id=ws,
+        user_ids=[actor],
+        enabled=True,
+        kind=data["kind"],
+        endpoint=data["endpoint"],
+        credential_id=row.credential_id,
+        allow_loopback_http=False,
+        allow_anonymous=False,
+        variable="query",
+        timeout_seconds=data["timeout_seconds"],
+        allow_attachment=data["allow_attachment"],
+        settings=data,
+    )
+
+
+def register(
+    db: AsyncSession,
+    task: AgentTask,
+    attempt: ExecutionAttempt,
+    target: str,
+    item: Binding,
+    previous: ExternalOperation | None = None,
+    file: Attachment | None = None,
+) -> None:
     op = ExternalOperation(
-        org_id=ctx.org_id,
-        workspace_id=ctx.workspace_id,
+        org_id=task.org_id,
+        workspace_id=task.workspace_id,
         task_id=task.id,
         attempt_id=attempt.id,
-        target=body.target,
+        target=target,
         binding_hash=item.digest(),
         previous_id=previous.id if previous else None,
         remote_user=previous.remote_user if previous else attempt.id,
@@ -148,9 +225,9 @@ async def admit(
         file_id=file.file_id if file else None,
         version=file.version if file else None,
     )
-    scope.db.add(op)
+    db.add(op)
+    attempt.queue = "external"
     attempt.intent = {**attempt.intent, "external_operation": op.id}
-    return result
 
 
 def require_inbound(ws: str, actor: str, agent_id: str) -> None:

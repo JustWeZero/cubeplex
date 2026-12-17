@@ -15,7 +15,7 @@ from cubeplex.models import (
     ExecutionAttempt,
     ExecutionDispatch,
 )
-from cubeplex.repositories.agent_role import RoleRepository
+from cubeplex.repositories.agent_access import attempt_permits
 from cubeplex.services.orchestration.evidence import permitted
 from cubeplex.services.orchestration.inbox import deliver, publish, visible
 from cubeplex.streams.conversation_events import append_event
@@ -69,24 +69,20 @@ async def invalidate_waiters(db: AsyncSession, source: AgentTask) -> None:
 async def ready(db: AsyncSession, task: AgentTask, gates: dict[str, int]) -> bool:
     if not gates:
         return True
-    rows = await db.execute(
-        select(AgentTask, ExecutionAttempt)
+    rows = await db.scalars(
+        select(AgentTask)
         .join(ExecutionAttempt, col(AgentTask.attempt_id) == ExecutionAttempt.id)
         .where(
             AgentTask.conversation_id == task.conversation_id,
             AgentTask.actor_user_id == task.actor_user_id,
             col(AgentTask.id).in_(gates),
             ExecutionAttempt.status == "completed",
+            attempt_permits(task.org_id, task.workspace_id, task.actor_user_id),
         )
     )
-    roles = RoleRepository(db, org_id=task.org_id, workspace_id=task.workspace_id)
     found = 0
-    for source, attempt in rows:
+    for source in rows:
         if source.cancelled or source.goal_revision != gates[source.id]:
-            return False
-        if attempt.agent_id != "supervisor" and not (await roles.policy(attempt.agent_id)).permits(
-            task.actor_user_id
-        ):
             return False
         found += 1
     return found == len(gates)

@@ -54,7 +54,11 @@ async def steer_worker(
     )
     if not attempt:
         raise ExecutionConflictError
-    if attempt.agent_id != "supervisor":
+    from cubeplex.services.orchestration.evidence import permitted
+
+    if not await permitted(db, attempt, admission):
+        raise LookupError
+    if not attempt.is_supervisor:
         from cubeplex.repositories.agent_role import RoleRepository
 
         roles = RoleRepository(db, org_id=org_id, workspace_id=workspace_id)

@@ -382,3 +382,91 @@ async def test_pinned_conversation(
         await db.commit()
         with pytest.raises(ValueError, match="Model unavailable"):
             await load_snapshot_and_release(db, retried.org_id, backend, selected=selected)
+
+
+async def test_external_dispatch_routes(
+    four_layer_admin_and_member: Pair,
+    model: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from cubeplex.config import config
+    from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
+    from tests.e2e.test_supervisor_delivery import call, claim, tools_for
+
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    path = f"/api/v1/ws/{ws}"
+    connection = await admin.post(
+        path + "/external-agents",
+        json={
+            "name": "Gateway",
+            "endpoint": "https://10.0.0.7/v1",
+            "kind": "workflow",
+            "api_key": "hidden",
+            "enabled": True,
+            "member_access": "all",
+        },
+    )
+    key = connection.json()["id"]
+    role = await publish(
+        admin, path + "/external-workers", {"name": "Search", "connection_id": key}
+    )
+    agent = await publish(
+        admin,
+        path + "/superagents",
+        {"name": "Writer", "system_prompt": "v1", "model": model, "worker_ids": [role["id"]]},
+    )
+    conv = await member.post(path + f"/conversations?multi_agent=true&superagent_id={agent['id']}")
+    url = path + f"/conversations/{conv.json()['id']}/messages"
+    body = {"agent_id": role["id"], "content": "search", "client_message_id": "request"}
+    direct = await member.post(url, json=body)
+    assert direct.status_code == 200, direct.text
+    assert (await member.post(url, json=body)).json() == direct.json()
+    task = path + f"/tasks/{direct.json()['task_id']}"
+    root = (await member.get(task)).json()
+    assert root["parent_task_id"] is None and root["root_task_id"] == root["task_id"]
+    assert (await member.get(task + "/external")).json()["state"] == "pending"
+    main = await member.post(url, json={"content": "start", "client_message_id": "parent"})
+    parent = path + f"/tasks/{main.json()['task_id']}"
+    lease = await claim(session_factory, main.json()["attempt_id"])
+    tools = await tools_for(session_factory, member, lease)
+    page = await call(tools["list_agents"])
+    assert [r["agent_id"] for r in page["agents"]] == [role["id"]]
+    assert "hidden" not in str(page) and key not in str(page)
+    assignment = {"agent_id": role["id"], "content": "lookup", "wake_on_result": True}
+    automatic = await call(tools["delegate_task"], **assignment)
+    assert await call(tools["delegate_task"], **assignment) == automatic
+    auto_path = path + f"/tasks/{automatic['task_id']}"
+    assert (await member.get(auto_path + "/external")).json()["state"] == "pending"
+    for suffix in ["/delegate", "/external"]:
+        child = await member.post(parent + suffix, json=body)
+        assert child.status_code == 200, child.text
+        assert child.json()["parent_task_id"] == main.json()["task_id"]
+        assert (await member.post(parent + suffix, json=body)).json() == child.json()
+        evidence = await member.get(path + f"/tasks/{child.json()['task_id']}/external")
+        assert evidence.json()["state"] == "pending"
+    forged = await member.post(parent + "/delegate", json={**body, "agent_id": "supervisor"})
+    assert forged.status_code == 404
+    async with session_factory.begin() as db:
+        assert await ExecutionAttemptRepository(db).finish(lease, "completed")
+    auto_task = (await member.get(auto_path)).json()
+    assert auto_task["parent_task_id"] == main.json()["task_id"]
+    child_lease = await claim(session_factory, auto_task["attempt_id"])
+    async with session_factory.begin() as db:
+        repo = ExecutionAttemptRepository(db)
+        assert await repo.start(child_lease)
+        assert await repo.finish(child_lease, "completed")
+        assert not await repo.finish(child_lease, "completed")
+    result = (await member.get(auto_path)).json()
+    assert result["result_ref"]
+    snapshot = (await member.get(url.removesuffix("/messages") + "/bootstrap")).json()
+    assert [t["follows"] for t in snapshot["tasks"] if t["follows"]] == [main.json()["task_id"]]
+    active = await member.post(url, json={"content": "next", "client_message_id": "second"})
+    parent = path + f"/tasks/{active.json()['task_id']}"
+    changed = await admin.patch(path + "/external-agents/" + key, json={"member_access": "none"})
+    assert changed.status_code == 200
+    assert (await member.post(url, json=body)).status_code == 404
+    blocked = {**body, "client_message_id": "new"}
+    for endpoint in [url, parent + "/delegate", parent + "/external"]:
+        assert (await member.post(endpoint, json=blocked)).status_code == 404

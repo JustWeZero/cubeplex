@@ -15,7 +15,7 @@ from cubeplex.llm.snapshot import load_llm_snapshot
 from cubeplex.models import ExecutionAttempt
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
 from cubeplex.workers.collaboration import collaboration_tools
-from tests.e2e.conftest import create_worker_conversation
+from tests.e2e.conftest import create_worker_conversation, publish_test_worker
 
 Clients = tuple[tuple[httpx.AsyncClient, str, str], tuple[httpx.AsyncClient, str, str]]
 Sessions = async_sessionmaker[AsyncSession]
@@ -294,6 +294,7 @@ async def test_summary_batch_leaves_time_to_claim(
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     monkeypatch.setitem(config.multi_agent, "attempt_timeout_seconds", budget)
     base = f"/api/v1/ws/{ws}"
+    worker_id = await publish_test_worker(ws)
     cid = (await create_worker_conversation(client, base + "/conversations")).json()["id"]
     path = f"{base}/conversations/{cid}"
     root = (
@@ -302,7 +303,7 @@ async def test_summary_batch_leaves_time_to_claim(
     lease = await claim(session_factory, root["attempt_id"])
     tools = await tools_for(session_factory, client, lease)
     child = await call(
-        tools["delegate_task"], content="stock", agent_id="supervisor", wake_on_result=True
+        tools["delegate_task"], content="stock", agent_id=worker_id, wake_on_result=True
     )
     async with session_factory.begin() as db:
         assert await ExecutionAttemptRepository(db).finish(lease, "completed")
@@ -393,6 +394,7 @@ async def test_only_opted_in_results_wake_the_supervisor_once(
     client, ws = member_client
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     base = f"/api/v1/ws/{ws}"
+    worker_id = await publish_test_worker(ws)
     cid = (await create_worker_conversation(client, base + "/conversations")).json()["id"]
     path = f"{base}/conversations/{cid}"
     root = (
@@ -402,11 +404,11 @@ async def test_only_opted_in_results_wake_the_supervisor_once(
     tools = await tools_for(session_factory, client, lease)
     delegate = tools["delegate_task"]
     assert "wake_on_result" in delegate.parameters.model_fields
-    assignment = {"content": "stock", "agent_id": "supervisor", "wake_on_result": True}
+    assignment = {"content": "stock", "agent_id": worker_id, "wake_on_result": True}
     child = await call(delegate, **assignment)
     assert await call(delegate, **assignment) == child
     assert "result" not in child
-    passive = await call(delegate, content="passive", agent_id="supervisor")
+    passive = await call(delegate, content="passive", agent_id=worker_id)
     failed = await call(delegate, **{**assignment, "content": "fail"})
 
     async def finish(child_id: str, success: bool = True) -> dict[str, Any]:
@@ -443,14 +445,14 @@ async def test_only_opted_in_results_wake_the_supervisor_once(
         "enabled": True,
         "kind": "workflow",
         "workspace_id": ws,
-        "agent_id": "supervisor",
+        "agent_id": worker_id,
         "endpoint": "https://example.invalid/v1",
         "user_ids": [actor],
         "credential_id": "test-only",
     }
     monkeypatch.setitem(config.multi_agent, "external", {"test": binding})
     restricted = f"{base}/tasks/{follow['task_id']}"
-    body = {"agent_id": "supervisor", "content": "another", "client_message_id": "another"}
+    body = {"agent_id": worker_id, "content": "another", "client_message_id": "another"}
     assert (await client.post(restricted + "/delegate", json=body)).status_code == 409
     external = await client.post(restricted + "/external", json={**body, "target": "test"})
     assert external.status_code == 409

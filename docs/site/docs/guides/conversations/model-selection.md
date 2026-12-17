@@ -13,6 +13,10 @@ Create a conversation with `POST /api/v1/ws/{workspace_id}/conversations?multi_a
 
 When sending a message, set `model` to an object with `provider_id` and `model_id` from the workspace’s verified model list. You can also include supported `temperature`, `max_tokens` and `reasoning_mode` settings. No preset is required. Your choice applies to your subsequent supervisor tasks in that conversation. Other participants and Workers keep their own settings. To address a Worker, use `agent_id` and optional `inputs` without a model override.
 
+The supervisor can delegate to a Worker in its published profile. Addressing the same Worker directly starts a separate root task. Both paths check your current workspace access. The server selects the execution queue and external connection. For an active parent, send the Worker ID, content and a unique `client_message_id` to `POST /api/v1/ws/{workspace_id}/tasks/{task_id}/delegate` or use `/external` for an external Worker. Omit `target` for a Worker published in Agent Center.
+
+A delegated task can finish after its parent. Follow the task tree and read the child’s `result_ref`. When the supervisor requests a summary, the result can trigger a read-only follow-up. Reusing the message ID with the same request returns the original task.
+
 New tasks use the latest published version. Retries keep the original version and model, subject to current permissions and model availability. If a model is disabled, choose another for a new task. Reuse `client_message_id` only for an identical submission. Changing the model, inputs or target under the same key returns 409.
 
 ## Presets in ordinary conversations

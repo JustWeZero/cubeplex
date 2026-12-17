@@ -69,7 +69,7 @@ async def owned(
     task = await db.get(AgentTask, attempt.task_id)
     if not task or task.attempt_id != attempt.id or task.cancelled:
         raise PermissionError("Task is no longer current")
-    if attempt.agent_id == "supervisor":
+    if attempt.is_supervisor:
         if attempt.intent.get("inbox_for") and tool not in SUMMARY_READS:
             raise PermissionError("Automatic follow-ups can only read delivered evidence")
     else:
@@ -90,9 +90,11 @@ async def owned(
 def collaboration_tools(lease: ExecutionLease, snapshot: LLMSnapshot) -> list[AgentTool[Any]]:
     async def discover(tool_call_id: str, args: ListAgents, **kwargs: Any) -> AgentToolResult:
         async with async_session_maker.begin() as db:
-            _, task = await owned(db, lease)
+            scope, task = await owned(db, lease)
+            _, source = await scope.load(task.id)
+            allowed = await scope.workers(source)
             roles = RoleRepository(db, org_id=task.org_id, workspace_id=task.workspace_id)
-            rows = await roles.published(task.actor_user_id, args.after, 6)
+            rows = await roles.published(task.actor_user_id, args.after, 6, [r.id for r in allowed])
         page = {"agents": rows[:5], "next_after": rows[4]["agent_id"] if len(rows) > 5 else None}
         return AgentToolResult(content=[TextContent(text=json.dumps(page, ensure_ascii=False))])
 

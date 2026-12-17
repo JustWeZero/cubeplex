@@ -8,12 +8,11 @@ from sqlmodel import col, select
 from cubeplex.models import (
     AgentDelivery,
     AgentMessage,
-    AgentPolicy,
     AgentTask,
     ConversationExecutionAdmission,
     ExecutionAttempt,
 )
-from cubeplex.repositories.agent_access import policy_permits
+from cubeplex.repositories.agent_access import attempt_permits
 
 
 async def remember(db: AsyncSession, reader: AgentTask, message_ids: list[str]) -> None:
@@ -43,14 +42,14 @@ async def permitted(
     actor = admission.actor_user_id
     org, ws = attempt.org_id, attempt.workspace_id
     recipient = attempt.intent.get("inbox_for", attempt.task_id)
-    if attempt.agent_id != "supervisor":
+    if not attempt.is_supervisor:
         from cubeplex.services.orchestration.wake import can_read
 
         if not await can_read(db, attempt, actor):
             return False
     # Recheck the original publication without loading its body or result envelope.
     query = (
-        select(AgentMessage.id, ExecutionAttempt.agent_id, policy_permits(org, ws, actor))
+        select(AgentMessage.id, attempt_permits(org, ws, actor))
         .select_from(AgentMessage)
         .join(AgentDelivery, col(AgentDelivery.message_id) == col(AgentMessage.id))
         .join(AgentTask, col(AgentMessage.source_task_id) == col(AgentTask.id))
@@ -59,7 +58,6 @@ async def permitted(
             ConversationExecutionAdmission,
             col(ExecutionAttempt.admission_id) == col(ConversationExecutionAdmission.id),
         )
-        .outerjoin(AgentPolicy, col(AgentPolicy.agent_id) == col(ExecutionAttempt.agent_id))
         .where(
             col(AgentMessage.id).in_(ids),
             AgentMessage.org_id == org,
@@ -92,9 +90,5 @@ async def permitted(
         query = query.where(
             AgentDelivery.checkpoint_attempt_id == attempt.intent.get("inbox_batch", attempt.id)
         )
-    allowed = {
-        message_id
-        for message_id, role, policy in await db.execute(query)
-        if role == "supervisor" or policy
-    }
+    allowed = {message_id for message_id, policy in await db.execute(query) if policy}
     return allowed == set(ids)

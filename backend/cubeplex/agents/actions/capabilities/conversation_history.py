@@ -224,7 +224,7 @@ async def authorized_instance(
     if assistant := attempt.intent.get("superagent_id"):
         if not (await roles.policy(assistant)).permits(user_id):
             raise PermissionError("Assistant access revoked")
-    if instance.agent_id != "supervisor":
+    if not attempt.is_supervisor:
         policy = await roles.policy(instance.agent_id)
         if not policy.permits(user_id):
             raise PermissionError("Role access revoked")

@@ -9,7 +9,7 @@ from sqlmodel import col, select
 
 from cubeplex.credentials.encryption import EncryptionBackend
 from cubeplex.llm.direct import DirectModel, resolve_direct_model
-from cubeplex.models import Credential, Membership, Workspace
+from cubeplex.models import ExecutionAttempt, Membership, Workspace
 from cubeplex.models.agent_role import (
     AgentDefinition,
     AgentPolicy,
@@ -175,25 +175,9 @@ class Profiles:
         owner = (row.source_agent_id if isinstance(row, AgentDefinition) else None) or row.id
         data = draft.model_dump()
         if isinstance(draft, External):
-            conn = await Connections(self.db, self.org, ws).get(draft.connection_id, lock=True)
-            secret = await self.db.scalar(
-                select(Credential.value_revision).where(
-                    Credential.org_id == self.org,
-                    Credential.id == conn.credential_id,
-                    Credential.kind == "agent_adapter",
-                    Credential.name == conn.id,
-                )
+            await Connections(self.db, self.org, ws).authorized(
+                draft.connection_id, self.actor if self.ws else None
             )
-            if secret is None or not conn.settings.get("enabled"):
-                raise ValueError("Connection unavailable")
-            if self.ws and (
-                conn.settings["member_access"] != "all"
-                and not (
-                    conn.settings["member_access"] == "selected"
-                    and self.actor in conn.settings["allowed_user_ids"]
-                )
-            ):
-                raise ValueError("Connection permission required")
             return data
         if not draft.model:
             raise ValueError("Select a verified model")
@@ -249,15 +233,32 @@ class Profiles:
         ):
             raise ValueError("Assistant unavailable")
 
+    async def task_workers(self, attempt: ExecutionAttempt) -> list[AgentDefinition]:
+        key = attempt.intent.get("superagent_id")
+        revision_id = attempt.intent.get("profile_revision_id")
+        if not key or not revision_id:
+            raise HTTPException(404)
+        role = await self.roles.for_use(key, self.actor)
+        if not role:
+            raise HTTPException(404)
+        revision = await self.roles.revision(key, revision_id)
+        try:
+            return await self.authorized_workers(role, revision)
+        except ValueError as exc:
+            raise HTTPException(404) from exc
+
     async def authorized_workers(
         self, role: AgentDefinition, revision: AgentRevision
     ) -> list[AgentDefinition]:
         """Use the pinned supervisor selection with today's membership and policy."""
         await self.require_supervisor(role, revision)
-        return [
-            await self.worker(key, bool(role.source_agent_id))
-            for key in sorted(revision.snapshot.get("worker_ids", []))
-        ]
+        workers = []
+        for key in sorted(revision.snapshot.get("worker_ids", [])):
+            try:
+                workers.append(await self.worker(key, bool(role.source_agent_id)))
+            except (ValueError, HTTPException):
+                continue
+        return workers
 
     async def worker(self, key: str, source: bool) -> AgentDefinition:
         role = (

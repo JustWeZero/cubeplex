@@ -5,7 +5,7 @@ import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from tests.e2e.conftest import create_worker_conversation
+from tests.e2e.conftest import create_worker_conversation, publish_test_worker
 
 Clients = tuple[tuple[httpx.AsyncClient, str, str], tuple[httpx.AsyncClient, str, str]]
 
@@ -343,6 +343,7 @@ async def test_revoked_branch(
     ).json()
     path = base + "/agents/" + role["id"]
     await admin.post(path + "/publish", json={"name": "v1"})
+    worker_id = await publish_test_worker(ws)
     cid = (await create_worker_conversation(member, base + "/conversations")).json()["id"]
     body = {"content": "coordinate", "client_message_id": "root"}
     root = (await member.post(f"{base}/conversations/{cid}/messages", json=body)).json()
@@ -354,7 +355,7 @@ async def test_revoked_branch(
     ).json()
     visible = (
         await member.post(
-            tasks + hidden["task_id"] + "/delegate", json={**body, "agent_id": "supervisor"}
+            tasks + hidden["task_id"] + "/delegate", json={**body, "agent_id": worker_id}
         )
     ).json()
     await admin.put(

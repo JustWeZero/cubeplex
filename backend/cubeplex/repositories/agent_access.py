@@ -2,9 +2,10 @@
 
 from sqlalchemy import ColumnElement, and_, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped
 from sqlmodel import col
 
-from cubeplex.models import Membership, Workspace
+from cubeplex.models import ExecutionAttempt, Membership, Workspace
 from cubeplex.models.agent_role import AgentDefinition, AgentPolicy, OrganizationAgent
 
 
@@ -79,5 +80,37 @@ def policy_permits(org: str, ws: str, actor: str) -> ColumnElement[bool]:
             mode == "all",
             and_(mode.is_(None), func.json_array_length(users) == 0),
             and_(or_(mode.is_(None), mode == "selected"), cast(users, JSONB).contains([actor])),
+        ),
+    )
+
+
+def attempt_permits(org: str, ws: str, actor: str) -> ColumnElement[bool]:
+    intent = col(ExecutionAttempt.intent)
+    assistant = intent["superagent_id"].as_string()
+    supervisor = and_(
+        intent["role_kind"].as_string() == "supervisor",
+        intent["profile_revision_id"].as_string() == intent["revision_id"].as_string(),
+        assistant.is_not(None),
+    )
+
+    def authorized(key: ColumnElement[str] | Mapped[str]) -> ColumnElement[bool]:
+        return (
+            select(col(AgentPolicy.id))
+            .where(col(AgentPolicy.agent_id) == key, policy_permits(org, ws, actor))
+            .correlate(ExecutionAttempt)
+            .exists()
+        )
+
+    # Only unbound historical records lack the server-issued role kind and profile.
+    historical = and_(
+        assistant.is_(None),
+        intent["role_kind"].as_string().is_(None),
+        col(ExecutionAttempt.agent_id) == "supervisor",
+    )
+    return or_(
+        historical,
+        and_(
+            or_(assistant.is_(None), authorized(assistant)),
+            or_(supervisor, authorized(col(ExecutionAttempt.agent_id))),
         ),
     )

@@ -99,7 +99,7 @@ async def schedule(db: AsyncSession, delivery: AgentDelivery, message: AgentMess
             "attachment_ids": [],
             "retries": 0,
         }
-        if target.agent_id == "supervisor":
+        if target.is_supervisor:
             intent["content"] = (
                 f"Summarize updates for task {owner.id}. Call read_task_inbox, then "
                 "read_task_result for each top-level result_ref. Answer the original goal "
@@ -130,7 +130,7 @@ async def can_read(db: AsyncSession, attempt: ExecutionAttempt, actor: str) -> b
     # External operations and inbound A2A work require a fresh explicit mandate.
     if "external_operation" in attempt.intent or attempt.intent.get("a2a"):
         return False
-    if attempt.agent_id == "supervisor":
+    if attempt.is_supervisor:
         return True
     from cubeplex.repositories.agent_role import RoleRepository
 

@@ -85,7 +85,7 @@ async def role_inputs(
     ask: AgentTool[Any],
     context_window: int,
 ) -> tuple[str, list[AgentTool[Any]], list[DeferredToolGroup]]:
-    if attempt.agent_id == "supervisor":
+    if attempt.is_supervisor:
         return attempt.intent.get("system_prompt", ""), [ask, *file_tools(lease)], []
     org, ws = attempt.org_id, attempt.workspace_id
     async with async_session_maker() as db:

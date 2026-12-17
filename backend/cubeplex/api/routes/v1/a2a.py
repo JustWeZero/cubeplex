@@ -45,7 +45,8 @@ async def authorize(scope: TaskScope, parent_id: str, agent_id: str) -> str:
     if source.intent.get("a2a") or "external_operation" in source.intent:
         raise HTTPException(404)
     roles = RoleRepository(scope.db, org_id=ctx.org_id, workspace_id=ctx.workspace_id)
-    role = await roles.get(agent_id)
+    allowed = await scope.workers(source)
+    role = next((r for r in allowed if r.id == agent_id and r.kind == "native"), None)
     if (
         not role
         or not role.active_revision_id
