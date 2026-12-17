@@ -264,7 +264,13 @@ def reconstruct(page: dict[str, Any]) -> dict[str, Any]:
         attempt = event["attempt_id"]
         data = event["data"]
         if attempt not in steps:
-            if event["type"] != "run_queued":
+            # enqueue_attempt records a new attempt on an existing task via task_updated.
+            resumed = (
+                task in nodes
+                and event["type"] == "task_updated"
+                and data.get("status") in ("queued", "blocked")
+            )
+            if event["type"] != "run_queued" and not resumed:
                 complete = False
             steps[attempt] = {
                 "task_id": task,
