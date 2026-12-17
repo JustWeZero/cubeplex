@@ -102,7 +102,12 @@ class RoleRepository(ScopedRepository[AgentDefinition]):
         return {"input_fields": list(constraints), "input_constraints": constraints}
 
     async def published(
-        self, actor: str, after: str, limit: int, allowed: list[str] | None = None
+        self,
+        actor: str,
+        after: str,
+        limit: int,
+        allowed: list[str] | None = None,
+        revisions: dict[str, str] | None = None,
     ) -> list[dict[str, Any]]:
         """Expose only the public fields of the revision a new assignment would use."""
         if allowed is None:
@@ -110,6 +115,11 @@ class RoleRepository(ScopedRepository[AgentDefinition]):
                 actor
             )
         snapshot = col(AgentRevision.snapshot)
+        selected = (
+            col(AgentRevision.id).in_(list(revisions.values()))
+            if revisions is not None
+            else col(AgentRevision.id) == AgentDefinition.active_revision_id
+        )
 
         rows = await self.session.execute(
             select(
@@ -123,7 +133,7 @@ class RoleRepository(ScopedRepository[AgentDefinition]):
                 snapshot["input_schema"]["properties"].label("input_fields"),
                 snapshot["output_schema"]["properties"].label("output_fields"),
             )
-            .join(AgentRevision, col(AgentRevision.id) == AgentDefinition.active_revision_id)
+            .join(AgentRevision, (col(AgentRevision.agent_id) == AgentDefinition.id) & selected)
             .join(AgentPolicy, col(AgentPolicy.agent_id) == AgentDefinition.id)
             .where(
                 col(AgentDefinition.org_id) == self.org_id,

@@ -170,6 +170,9 @@ async def test_read_only_delivered_results_with_live_permissions(
     assert (await admin.post(path + "/publish", json={"name": "v2"})).is_success
     history = f"{base}/tasks/{owner}/replay"
     before = (await member.get(history)).json()["as_of"]
+    assert (await call(tools["list_agents"]))["agents"] == [published]
+    _, fresh = await supervisor()
+    assert (await call(fresh["list_agents"]))["agents"][0]["version"] == 2
     await execute_step(await claim(session_factory, producer["attempt_id"]))
     current = (await member.get(source)).json()
     assert current["status"] == "completed" and current["result"] is None
@@ -229,6 +232,15 @@ async def test_read_only_delivered_results_with_live_permissions(
     assert len(more) + len(preview) == 3
     full = await member.get(f"{base}/tasks/{other}/messages", params={"after": after})
     assert all(item["content"] == body for item in full.json())
+
+    second = await member.post(
+        f"{base}/tasks/{owner}/delegate",
+        json={"agent_id": role, "client_message_id": "two", "content": "audit another stock"},
+    )
+    await execute_step(await claim(session_factory, second.json()["attempt_id"]))
+    assert (await member.get(f"{base}/tasks/{second.json()['task_id']}")).json()[
+        "status"
+    ] == "completed"
 
     revoked = {"enabled": False, "allowed_user_ids": [], "allowed_tools": []}
     assert (await admin.put(path + "/policy", json=revoked)).is_success

@@ -60,6 +60,8 @@ async def handoff(
             snapshot=snapshot,
             external=channel == "external",
             profile_revision_id=source.intent.get("profile_revision_id"),
+            worker_revisions=source.intent.get("worker_revisions"),
+            connection_revisions=source.intent.get("connection_revisions"),
             route=MessageRoute(agent_id=body.agent_id, inputs=body.inputs, instance_policy="new"),
             now=datetime.now(UTC),
         )

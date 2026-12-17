@@ -53,7 +53,8 @@ async def authorize(scope: TaskScope, parent_id: str, agent_id: str) -> str:
         or not (await roles.policy(agent_id)).permits(ctx.user.id)
     ):
         raise HTTPException(404)
-    return str((await roles.revision(agent_id, role.active_revision_id)).snapshot["name"])
+    revision_id = source.intent.get("worker_revisions", {}).get(agent_id, role.active_revision_id)
+    return str((await roles.revision(agent_id, revision_id)).snapshot["name"])
 
 
 @router.get("/.well-known/agent-card.json")

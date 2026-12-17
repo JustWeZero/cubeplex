@@ -292,7 +292,9 @@ class Profiles:
             raise HTTPException(404)
         revision = await self.roles.revision(key, revision_id)
         try:
-            return await self.authorized_workers(role, revision)
+            return await self.authorized_workers(
+                role, revision, attempt.intent.get("worker_revisions")
+            )
         except ValueError as exc:
             raise HTTPException(404) from exc
 
@@ -307,19 +309,24 @@ class Profiles:
         return workers
 
     async def authorized_workers(
-        self, role: AgentDefinition, revision: AgentRevision
+        self,
+        role: AgentDefinition,
+        revision: AgentRevision,
+        revisions: dict[str, str] | None = None,
     ) -> list[AgentDefinition]:
         """Use the pinned supervisor selection with today's membership and policy."""
         await self.require_supervisor(role, revision)
         workers = []
         for key in sorted(revision.snapshot.get("worker_ids", [])):
             try:
-                workers.append(await self.worker(key, bool(role.source_agent_id)))
+                workers.append(await self.worker(key, bool(role.source_agent_id), revisions))
             except (ValueError, HTTPException):
                 continue
         return workers
 
-    async def worker(self, key: str, source: bool) -> AgentDefinition:
+    async def worker(
+        self, key: str, source: bool, revisions: dict[str, str] | None = None
+    ) -> AgentDefinition:
         role = (
             await self.dist.resolve(key, self.actor)
             if source
@@ -332,7 +339,10 @@ class Profiles:
             or not (await self.roles.policy(role.id)).permits(self.actor)
         ):
             raise ValueError("Worker unavailable")
-        revision = await self.roles.revision(role.id, role.active_revision_id)
+        revision_id = role.active_revision_id if revisions is None else revisions.get(role.id)
+        if not revision_id:
+            raise ValueError("Worker outside the original task")
+        revision = await self.roles.revision(role.id, revision_id)
         if "model" in revision.snapshot or role.kind == "external":
             current = await self.snapshot(role, draft_of(revision.snapshot))
             if current.get("mcp_identities") != revision.snapshot.get("mcp_identities"):
