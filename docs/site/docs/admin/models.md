@@ -173,6 +173,10 @@ PATCH `/{entry_id}` with a new `secret_value` to rotate a local value, or DELETE
 
 ## Publish and distribute SuperAgents
 
+In **Edit draft**, search for published Workers and drag them onto the canvas, or use **List** and the Add and Remove buttons with the keyboard. Select a Worker to inspect its available fields and capabilities. Select the lead agent to edit its settings. A line means the Worker can be chosen. Moving nodes, zooming or resetting the layout only changes the current view. Removing a line keeps the Worker.
+
+Save a new draft once to enable autosave. Wait for the draft number before leaving. If saving fails, your changes remain in the editor. On conflict, compare the server draft before choosing to replace it. The details view is read-only. Members see only permitted published Workers. For distributed assistants, make a private copy to edit the candidates.
+
 New SuperAgents default to **Autonomous** (`dispatch_mode: autonomous`). Until the runtime supports autonomous tasks, new autonomous requests return 409. Choose **Delegate then summarize** (`summary_only`) for read-only summaries. Existing drafts, copies and restored revisions without a mode keep this behavior. Publishing affects new tasks. In-flight work keeps its revision.
 
 Save, publish and restore with the current `draft_version` in the `If-Match` header. Each operation advances the version. On 412, copy your edits, reload and reconcile them with the latest draft. Older clients may omit the header but cannot detect stale edits. Publication accepts optional `version_name` and `notes`. A trial is optional, even after edits or a failed trial. Check the live marker in revision history before starting a task.

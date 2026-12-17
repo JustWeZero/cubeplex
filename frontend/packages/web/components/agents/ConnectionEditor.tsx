@@ -114,7 +114,7 @@ export function ConnectionEditor({
             {refs.tasks.map((id) => (
               <p key={id}>{id}</p>
             ))}
-            {blocked && <p role="alert">{t('conflict')}</p>}
+            {blocked && <p role="alert">{t('connectionConflict')}</p>}
           </section>
           <p role="status">
             {t(checkLabel(c))} · {c.last_check?.checked_at}

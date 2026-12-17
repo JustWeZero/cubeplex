@@ -271,3 +271,147 @@ it('only submits a new connection without a key for A2A', async () => {
     expect(writes).toEqual([expect.objectContaining({ kind: 'a2a', api_key: '' })]),
   )
 })
+it('autosaves the same candidates across canvas and list', async () => {
+  vi.stubGlobal('matchMedia', () => ({
+    matches: true,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }))
+  const { OrganizationAgents } = await import('@/components/agents/AgentCenter')
+  const model = { model_id: 'm', provider_id: 'p' }
+  const record = {
+    id: 'main',
+    kind: 'supervisor',
+    name: 'Lead',
+    draft_version: 3,
+    draft: { name: 'Lead', system_prompt: 'Plan', model, worker_ids: ['missing'] },
+  }
+  const writes: unknown[] = []
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/admin/superagents/main/draft')) {
+      const draft = JSON.parse(String(init.body))
+      writes.push([new Headers(init.headers).get('If-Match'), draft.worker_ids])
+      return Response.json({ ...record, draft, draft_version: 3 + writes.length })
+    }
+    if (url.endsWith('/superagents')) return Response.json([record])
+    if (url.endsWith('/agents'))
+      return Response.json([
+        { id: 'writer', kind: 'native', name: 'Writer', active_revision_id: 'r' },
+      ])
+    if (url.endsWith('/superagent-models'))
+      return Response.json([{ ...model, reasoning_modes: [] }])
+    if (url.endsWith('/catalog')) return Response.json({ items: [] })
+    return Response.json([])
+  })
+  render(
+    <NextIntlClientProvider locale="en" messages={en}>
+      <OrganizationAgents id="main" edit />
+    </NextIntlClientProvider>,
+  )
+  const add = await screen.findByRole('button', { name: 'Add Writer' })
+  fireEvent.click(add)
+  await waitFor(() => expect(writes).toEqual([['3', ['missing', 'writer']]]))
+  fireEvent.click(screen.getByRole('button', { name: 'List' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Remove Writer' }))
+  await waitFor(() => expect(writes[1]).toEqual(['4', ['missing']]))
+})
+
+it('keeps workspace edits after a conflict until explicit replacement, even on Enter', async () => {
+  vi.stubGlobal('matchMedia', () => ({
+    matches: true,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }))
+  useWorkspaceStore.setState({
+    workspaces: [{ name: 'Test', org_id: 'org', id: 'conflict', role: 'admin' }],
+  })
+  const writes: unknown[] = []
+  const model = { model_id: 'm', provider_id: 'p' }
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/conflict/superagents/main/draft')) {
+      const draft = JSON.parse(String(init.body))
+      writes.push([new Headers(init.headers).get('If-Match'), draft.name])
+      if (writes.length === 1)
+        return Response.json({ detail: { draft_version: 8 } }, { status: 412 })
+      return Response.json({ id: 'main', draft, draft_version: 9 })
+    }
+    if (url.endsWith('/superagents/manage'))
+      return Response.json([
+        {
+          id: 'main',
+          kind: 'supervisor',
+          name: 'Lead',
+          draft_version: writes.length ? 8 : 3,
+          draft: { name: writes.length ? 'Other' : 'Lead', system_prompt: 'Plan', model },
+        },
+      ])
+    if (url.endsWith('/superagent-models'))
+      return Response.json([{ ...model, reasoning_modes: [] }])
+    if (url.endsWith('/catalog')) return Response.json({ items: [] })
+    if (url.endsWith('/workspace')) return Response.json({ entries: [] })
+    return Response.json([])
+  })
+  render(
+    <NextIntlClientProvider locale="en" messages={en}>
+      <WorkspaceAgents id="main" wsId="conflict" edit />
+    </NextIntlClientProvider>,
+  )
+  const name = (await screen.findByLabelText('Name')) as HTMLInputElement
+  fireEvent.change(name, { target: { value: 'Local' } })
+  const retry = await screen.findByRole('button', { name: 'Replace server draft' })
+  expect(name.value).toBe('Local')
+  expect(screen.getByText(/"Other"/)).toBeTruthy()
+  fireEvent.submit(name.form!)
+  expect(writes).toEqual([['3', 'Local']])
+  fireEvent.click(retry)
+  await waitFor(() => expect(writes[1]).toEqual(['8', 'Local']))
+})
+it('opens published candidates for members without loading or mutating a draft', async () => {
+  vi.stubGlobal('matchMedia', () => ({
+    matches: true,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }))
+  useWorkspaceStore.setState({
+    workspaces: [{ name: 'Test', org_id: 'org', id: 'reader', role: 'member' }],
+  })
+  const calls: string[] = []
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    calls.push(init.method + ' ' + url)
+    if (url.endsWith('/superagents'))
+      return Response.json([
+        {
+          id: 'published',
+          kind: 'supervisor',
+          active_revision_id: 'live',
+          name: 'Lead',
+          available: true,
+        },
+      ])
+    if (url.endsWith('/published/workers'))
+      return Response.json([
+        {
+          id: 'w',
+          kind: 'native',
+          name: 'Worker',
+          description: 'Write articles',
+          input_fields: ['topic'],
+        },
+      ])
+    return Response.json([])
+  })
+  render(
+    <NextIntlClientProvider locale="en" messages={en}>
+      <WorkspaceAgents wsId="reader" id="published" edit />
+    </NextIntlClientProvider>,
+  )
+  fireEvent.click(await screen.findByRole('button', { name: 'List' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Worker' }))
+  expect(screen.getByText(/topic/)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Remove Worker' })).toBeNull()
+  expect(calls.filter((url) => url.includes('/superagents'))).toEqual([
+    'GET /api/v1/ws/reader/superagents',
+    'GET /api/v1/ws/reader/superagents/published/workers',
+  ])
+  expect(calls.every((url) => url.startsWith('GET '))).toBe(true)
+})
