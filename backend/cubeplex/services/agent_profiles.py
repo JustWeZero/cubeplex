@@ -70,6 +70,7 @@ class External(Description):
 
 
 class Profile(Description):
+    risk_rules: dict[str, Literal["read", "draft", "allow", "confirm", "deny"]] = {}
     dispatch_mode: Literal["autonomous", "summary_only"] = "summary_only"
     system_prompt: str = Field(min_length=1, max_length=64000)
     model: DirectModel | None = None
@@ -219,6 +220,8 @@ class Profiles:
             raise HTTPException(422, "Wrong agent kind")
         if isinstance(body, Profile) and "dispatch_mode" not in body.model_fields_set:
             body.dispatch_mode = row.draft.get("dispatch_mode", "summary_only")
+        if isinstance(body, Profile) and "risk_rules" not in body.model_fields_set:
+            body.risk_rules = row.draft.get("risk_rules", {})
         row.draft = body.model_dump()
         row.draft_version += 1
         return await self.save(row)

@@ -68,12 +68,31 @@ async def test_explicit_external_admission(
 
     from cubeplex.workers.files import Publish, mutate
 
-    root_lease = await claim_external(session_factory, parent, root=True)
-    async with session_factory.begin() as db:
-        assert await ExecutionAttemptRepository(db).start(root_lease)
     assert (
         await admin.patch(connection, json={"enabled": True, "allow_attachment": True})
     ).is_success
+    old = (await member.post(url, json={**body, "client_message_id": "old"})).json()
+    with respx.mock(assert_all_called=False) as network:
+        await execute_step(await claim_external(session_factory, old))
+        assert not network.calls
+    old_status = (await member.get(f"{base}/tasks/{old['task_id']}/external")).json()
+    assert old_status["state"] == "target_changed" and "inputs" in old_status["changes"]
+    # Attachment access is part of the connection pinned when the root starts.
+    parent = (
+        await member.post(
+            f"{base}/conversations/{cid}/messages",
+            json={
+                "content": "send report",
+                "client_message_id": "after-grant",
+                "instance_policy": "new",
+            },
+        )
+    ).json()
+    root = parent["task_id"]
+    url = f"{base}/tasks/{root}/external"
+    root_lease = await claim_external(session_factory, parent, root=True)
+    async with session_factory.begin() as db:
+        assert await ExecutionAttemptRepository(db).start(root_lease)
     file = await mutate(
         root_lease, "file", Publish(name="report", content="abc", expected_version=0)
     )

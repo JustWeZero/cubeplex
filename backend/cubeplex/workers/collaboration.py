@@ -124,8 +124,8 @@ def collaboration_tools(lease: ExecutionLease, snapshot: LLMSnapshot) -> list[Ag
             if source.autonomous:
                 workers = await scope.workers(source)
                 worker = next((w for w in workers if w.id == args.agent_id), None)
-                if not worker or worker.kind != "native":
-                    raise PermissionError("Autonomous delegation requires a native worker")
+                if not worker or worker.kind not in {"native", "external"}:
+                    raise PermissionError("Autonomous delegation requires an authorized worker")
                 child = await dispatch_step(
                     scope,
                     task,
