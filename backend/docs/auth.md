@@ -59,7 +59,7 @@ Organization-admin routes remain separate under `/api/v1/admin/...` even when th
 - `POST /api/v1/admin/orgs/invites` and `POST /api/v1/orgs/invites/accept`
 - `/api/v1/ws/{workspace_id}/...` for scoped business operations
 
-Personal-access API key plaintext is returned only once when it is created. Store it immediately; later list responses expose only its prefix and last-use time.
+Personal-access API key plaintext is returned only once when it is created. Store it immediately; later list responses expose its prefix, last-use time and optional expiry. Pass a future, timezone-aware `expires_at` to issue a time-limited key. It cannot mint other keys. Every Bearer request checks expiry, and multi-agent streams recheck the key during delivery.
 
 ## Org invites
 

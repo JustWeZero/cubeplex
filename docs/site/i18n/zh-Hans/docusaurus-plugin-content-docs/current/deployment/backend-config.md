@@ -126,6 +126,8 @@ frontend_base_url: "https://cubeplex.example.com"
 选择工作空间侧边栏中的**开发者文档**，或在 Web 站点打开 `/docs/guide`，即可在浏览器直接阅读。
 按 `/` 搜索路径或字段，选择接口可查看参数和响应。
 
+服务端集成时，以目标工作空间的成员登录，向 `/api/v1/me/api-keys` POST `{"label":"integration"}`。可选的 `expires_at` 须为带时区的 ISO 8601 未来时间。已有密钥和未传此字段的新密钥不会自动到期。设有到期时间的密钥不能签发其他密钥。将仅显示一次的 `token` 存入密钥库，调用时发送 `Authorization: Bearer <token>`。密钥继承持有人的全部成员权限，请使用仅能访问目标空间的账号。调用 DELETE `/api/v1/me/api-keys/{key_id}` 撤销。过期密钥在删除前仍占用十个名额中的一个。
+
 从指南打开 `/docs` 可使用 Swagger UI，打开 `/redoc` 可查阅接口说明，
 从 `/openapi.json` 可获取接口定义。脚本、样式和图片均由后端提供，无需访问公网。
 Swagger 的 **Try it out** 会向当前部署发起真实请求，建议先用 `GET /health/live` 检查连通性。

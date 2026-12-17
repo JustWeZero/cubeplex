@@ -15,7 +15,7 @@ from sqlmodel.sql.expression import SelectOfScalar
 from cubeplex import db
 from cubeplex.auth.context import RequestContext
 from cubeplex.auth.dependencies import request_context, require_member
-from cubeplex.models import Conversation, User
+from cubeplex.models import ApiKey, Conversation, User
 from cubeplex.models.conversation_event import ConversationEvent
 from cubeplex.models.conversation_execution import ConversationExecutionAdmission
 from cubeplex.models.execution_attempt import ExecutionAttempt
@@ -32,11 +32,16 @@ class ConversationView:
     ctx: RequestContext
     task_id: str | None = None
     instance_id: str | None = None
+    api_key_id: str | None = None
 
     async def authorize(self, session: AsyncSession) -> Conversation:
         user = await session.get(User, self.ctx.user.id)
         if user is None or not user.is_active:
             raise HTTPException(403)
+        if self.api_key_id:
+            key = await session.get(ApiKey, self.api_key_id)
+            if key is None or key.user_id != user.id or key.expired:
+                raise HTTPException(403)
         current = await request_context(self.ctx.workspace_id, user, session)
         await require_member(current, session)
         if current.org_id != self.ctx.org_id or current.role != self.ctx.role:

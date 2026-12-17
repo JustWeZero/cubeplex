@@ -2434,6 +2434,7 @@ async def run_graph(
 )
 async def stream_conversation(
     conversation_id: str,
+    raw_request: Request,
     session: Annotated[AsyncSession, Depends(get_session)],
     ctx: Annotated[RequestContext, Depends(require_member)],
     task_id: str | None = None,
@@ -2451,7 +2452,8 @@ async def stream_conversation(
     if not re.fullmatch(CURSOR_PATTERN, last_event_id):
         raise HTTPException(400, "Invalid Last-Event-ID")
     cursor = int(last_event_id)
-    view = ConversationView(conversation_id, ctx, task_id, instance_id)
+    key_id = getattr(raw_request.state, "api_key_id", None)
+    view = ConversationView(conversation_id, ctx, task_id, instance_id, api_key_id=key_id)
     await view.validate(session, cursor)
     await session.close()
     return StreamingResponse(
@@ -2489,7 +2491,12 @@ async def stream_run(
             detail=f"Conversation {conversation_id} not found",
         )
 
-    view = ConversationView(conversation_id, ctx) if conversation.multi_agent else None
+    key_id = getattr(raw_request.state, "api_key_id", None)
+    view = (
+        ConversationView(conversation_id, ctx, api_key_id=key_id)
+        if conversation.multi_agent
+        else None
+    )
     if view is not None:
         await view.authorize_run(session, run_id)
     run_meta = await get_run_meta(rds.client, prefix=rds.key_prefix, run_id=run_id)

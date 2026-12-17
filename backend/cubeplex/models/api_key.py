@@ -6,7 +6,7 @@ creation; the database stores only ``sha256(token)`` so a leaked DB row
 cannot be replayed. Revocation = delete the row.
 """
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import ClassVar
 
 from sqlalchemy import Column, DateTime, Index
@@ -30,7 +30,15 @@ class ApiKey(CubeplexBase, table=True):
     prefix: str = Field(max_length=16)
     # sha256 hex digest of the full plaintext token. 64 chars.
     hashed_key: str = Field(max_length=64)
+    expires_at: datetime | None = Field(
+        default=None,
+        sa_column=Column(DateTime(timezone=True), nullable=True),
+    )
     last_used_at: datetime | None = Field(
         default=None,
         sa_column=Column(DateTime(timezone=True), nullable=True),
     )
+
+    @property
+    def expired(self) -> bool:
+        return self.expires_at is not None and self.expires_at <= datetime.now(UTC)

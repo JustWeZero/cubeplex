@@ -136,6 +136,8 @@ Choose **Developer docs** in the workspace sidebar or open `/docs/guide` on the
 Web host. Press `/` and search for a path or field. Select an operation to read
 its inputs and responses. The guide opens directly in your browser.
 
+For a server integration, sign in as a member of the target workspace and POST to `/api/v1/me/api-keys` with `{"label":"integration"}`. Optionally include `expires_at`, a future ISO 8601 timestamp with a time zone. Existing keys and keys issued without this field have no scheduled expiry. An expiring key cannot issue new keys. Save the returned `token` once in a secret store and send `Authorization: Bearer <token>`. It inherits all of the owner's memberships. Use an account with access only to the intended workspace. Revoke with DELETE `/api/v1/me/api-keys/{key_id}`. Expired keys still count toward the ten-key limit until deleted.
+
 From the guide, open `/docs` for Swagger UI, `/redoc` for the reference or
 `/openapi.json` for the schema. The backend serves the scripts, styles and images
 itself. No internet connection is needed. Swagger's **Try it out** sends real

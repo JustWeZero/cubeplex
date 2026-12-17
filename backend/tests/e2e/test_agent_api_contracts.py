@@ -293,3 +293,28 @@ async def test_agent_schema_separates_member_and_admin_fields(
     write.validate(managed)
     assert not write.is_valid(public)
     assert not read.is_valid({**public, "draft": None})
+
+
+async def test_expired_bearer_cannot_reopen_a_workspace(
+    four_layer_admin_and_member: Clients,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    _, (member, ws, _) = four_layer_admin_and_member
+    keys = "/api/v1/me/api-keys"
+    path = f"/api/v1/ws/{ws}/superagents"
+    deadline = datetime.now(UTC) + timedelta(seconds=3)
+    body = {"label": "demo", "expires_at": deadline.isoformat()}
+    key = (await member.post(keys, json=body)).json()
+    assert key.get("expires_at")
+    headers = {"Authorization": "Bearer " + key["token"]}
+    assert (await member.get(path, headers=headers)).status_code == 200
+    assert (await member.post(keys, json={"label": "clone"}, headers=headers)).status_code == 403
+    async with asyncio.timeout(6):
+        while (await member.get(path, headers=headers)).status_code == 200:
+            await asyncio.sleep(0.1)
+    assert (await member.get(path, headers=headers)).status_code == 401
+    assert (await member.get(path)).status_code == 200
+    assert (await member.post(keys, json=body)).status_code == 422
+    body["expires_at"] = "2099-01-01T10:00:00"
+    assert (await member.post(keys, json=body)).status_code == 422

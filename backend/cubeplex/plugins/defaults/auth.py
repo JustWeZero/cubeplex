@@ -86,12 +86,14 @@ class DefaultAuthProvider:
         async with _db.async_session_maker() as session:
             stmt = select(ApiKey).where(ApiKey.hashed_key == hashed)  # type: ignore[arg-type]
             api_key = (await session.execute(stmt)).scalar_one_or_none()
-            if api_key is None:
+            if api_key is None or api_key.expired:
                 return None
             user_stmt = select(User).where(User.id == api_key.user_id)  # type: ignore[arg-type]
             user = (await session.execute(user_stmt)).scalar_one_or_none()
             if user is None or not user.is_active:
                 return None
+            request.state.api_key_id = api_key.id
+            request.state.api_key_expires_at = api_key.expires_at
             await self._maybe_touch_last_used(session, api_key)
             return user
 

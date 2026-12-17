@@ -10,8 +10,8 @@ import secrets
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
+from pydantic import AwareDatetime, BaseModel, Field, FutureDatetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cubeplex.auth.dependencies import current_active_user, get_desktop_org_id
@@ -43,6 +43,7 @@ def _generate_token() -> tuple[str, str, str]:
 
 
 class CreateApiKeyRequest(BaseModel):
+    expires_at: Annotated[AwareDatetime, FutureDatetime] | None = None
     label: str = Field(min_length=1, max_length=100)
 
 
@@ -52,6 +53,7 @@ class ApiKeyListItem(BaseModel):
     prefix: str
     last_used_at: datetime | None
     created_at: datetime
+    expires_at: datetime | None
 
 
 class ApiKeyCreatedResponse(BaseModel):
@@ -59,6 +61,7 @@ class ApiKeyCreatedResponse(BaseModel):
     label: str
     prefix: str
     created_at: datetime
+    expires_at: datetime | None
     # Plaintext token. Shown ONLY on create — never again.
     token: str
 
@@ -86,6 +89,7 @@ async def list_api_keys(
             prefix=k.prefix,
             last_used_at=k.last_used_at,
             created_at=k.created_at,
+            expires_at=k.expires_at,
         )
         for k in keys
     ]
@@ -93,12 +97,15 @@ async def list_api_keys(
 
 @router.post("", response_model=ApiKeyCreatedResponse, status_code=201)
 async def create_api_key(
+    request: Request,
     user: Annotated[User, Depends(current_active_user)],
     body: Annotated[CreateApiKeyRequest, Body()],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> ApiKeyCreatedResponse:
     _forbid_desktop_session()
     repo = ApiKeyRepository(session)
+    if getattr(request.state, "api_key_expires_at", None) is not None:
+        raise HTTPException(403, "An expiring API key cannot issue other keys")
     existing = await repo.count_by_user(user.id)
     if existing >= MAX_KEYS_PER_USER:
         raise HTTPException(
@@ -111,6 +118,7 @@ async def create_api_key(
         label=body.label,
         prefix=display_prefix,
         hashed_key=hashed,
+        expires_at=body.expires_at,
     )
     key = await repo.add(key)
     return ApiKeyCreatedResponse(
@@ -118,6 +126,7 @@ async def create_api_key(
         label=key.label,
         prefix=key.prefix,
         created_at=key.created_at,
+        expires_at=key.expires_at,
         token=plaintext,
     )
 
