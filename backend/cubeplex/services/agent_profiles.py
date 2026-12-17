@@ -1,6 +1,6 @@
 """Shared authoring and live access checks for supervisors and registered workers."""
 
-from typing import Annotated, Any, Self
+from typing import Annotated, Any, Literal, Self
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -70,6 +70,7 @@ class External(Description):
 
 
 class Profile(Description):
+    dispatch_mode: Literal["autonomous", "summary_only"] = "summary_only"
     system_prompt: str = Field(min_length=1, max_length=64000)
     model: DirectModel | None = None
     worker_ids: list[Id] = []
@@ -120,6 +121,9 @@ class Profiles:
         return row
 
     async def create(self, kind: AgentKind, draft: Draft) -> Data:
+        if kind == "supervisor" and isinstance(draft, Profile):
+            if "dispatch_mode" not in draft.model_fields_set:
+                draft.dispatch_mode = "autonomous"
         if self.ws:
             row: Definition = AgentDefinition(
                 org_id=self.org, workspace_id=self.ws, kind=kind, draft=draft.model_dump()
@@ -145,14 +149,24 @@ class Profiles:
         )
 
     async def managed(self, row: Definition) -> Data:
+        draft = row.draft.copy()
+        if row.kind == "supervisor":
+            draft.setdefault("dispatch_mode", "summary_only")
         info: Data = {
+            "draft_version": row.draft_version,
             "id": row.id,
             "kind": row.kind,
             "name": row.draft["name"],
-            "draft": row.draft,
+            "draft": draft,
             "active_revision_id": row.active_revision_id,
             "revisions": [
-                r.model_dump(include={"id", "name", "version", "created_at", "notes"})
+                {
+                    **r.model_dump(include={"id", "name", "version", "created_at", "notes"}),
+                    "version_name": r.snapshot.get("version_name", ""),
+                    "dispatch_mode": r.snapshot.get("dispatch_mode", "summary_only")
+                    if row.kind == "supervisor"
+                    else None,
+                }
                 for r in await self.history(row)
             ],
         }
@@ -163,6 +177,25 @@ class Profiles:
                 policy_revision=row.policy_revision,
             )
         return info
+
+    @staticmethod
+    def check_version(row: Definition, expected: str | None) -> None:
+        # definition() locks and reloads the editable row before any mutation.
+        if expected is not None and expected not in {
+            str(row.draft_version),
+            f'"{row.draft_version}"',
+        }:
+            raise HTTPException(412, {"draft_version": row.draft_version})
+
+    async def edit(self, row: Definition, body: Draft, expected: str | None) -> Data:
+        self.check_version(row, expected)
+        if isinstance(body, External) != (row.kind == "external"):
+            raise HTTPException(422, "Wrong agent kind")
+        if isinstance(body, Profile) and "dispatch_mode" not in body.model_fields_set:
+            body.dispatch_mode = row.draft.get("dispatch_mode", "summary_only")
+        row.draft = body.model_dump()
+        row.draft_version += 1
+        return await self.save(row)
 
     async def save(self, row: Definition) -> Data:
         await self.db.flush()
@@ -202,8 +235,19 @@ class Profiles:
                 await self.worker(key, org_owned)
             else:
                 worker = await self.definition(key, ("native", "external"))
-                if not worker.active_revision_id:
-                    raise ValueError("Worker unpublished")
+                assert isinstance(worker, OrganizationAgent)
+                if (
+                    not worker.active_revision_id
+                    or not worker.enabled
+                    or worker.member_access == "none"
+                ):
+                    raise ValueError("Worker unavailable")
+                revision = await self.db.get(OrganizationAgentRevision, worker.active_revision_id)
+                if not revision or revision.agent_id != worker.id:
+                    raise ValueError("Worker revision unavailable")
+                current = await self.snapshot(worker, draft_of(revision.snapshot))
+                if current.get("mcp_identities") != revision.snapshot.get("mcp_identities"):
+                    raise ValueError("Worker MCP tools changed")
         if draft.tools:
             pins = await pin_capabilities(
                 self.db, self.org, ws or "", self.actor, {"tools": draft.tools, "skills": []}
@@ -305,9 +349,13 @@ class Profiles:
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
-    async def publish(self, row: Definition, notes: str = "") -> Data:
+    async def publish(
+        self, row: Definition, notes: str = "", version_name: str = "", expected: str | None = None
+    ) -> Data:
+        self.check_version(row, expected)
         draft = draft_of(row.draft)
         data = await self.checked(row, draft)
+        data["version_name"] = version_name.strip()
         policy = draft.policy
         if isinstance(row, OrganizationAgent):
             try:
@@ -334,6 +382,7 @@ class Profiles:
             )
             self.db.add(revision)
             row.active_revision_id = revision.id
+        row.draft_version += 1
         return await self.save(row)
 
     async def apply_local(self, row: AgentDefinition, policy: Policy, tools: list[str]) -> None:
@@ -360,12 +409,14 @@ class Profiles:
             await invalidate_visibility(self.db, local)
         await self.db.flush()
 
-    async def restore(self, row: Definition, revision_id: str) -> Data:
+    async def restore(self, row: Definition, revision_id: str, expected: str | None = None) -> Data:
+        self.check_version(row, expected)
         for rev in await self.history(row):
             if rev.id == revision_id:
                 draft = draft_of(rev.snapshot)
                 await self.checked(row, draft)
                 row.draft = draft.model_dump()
+                row.draft_version += 1
                 return await self.save(row)
         raise HTTPException(404, "Revision unavailable")
 

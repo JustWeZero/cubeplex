@@ -20,6 +20,7 @@ class OrganizationAgent(CubeplexBase, table=True):
 
     org_id: str = Field(foreign_key="organizations.id", index=True, ondelete="CASCADE")
     kind: str = Field(max_length=20)
+    draft_version: int = Field(default=1, sa_column_kwargs={"server_default": "1"})
     draft: dict[str, Any] = Field(sa_column=Column(JSON, nullable=False))
     active_revision_id: str | None = Field(default=None, max_length=20)
     enabled: bool = True
@@ -62,6 +63,7 @@ class AgentDefinition(CubeplexBase, OrgScopedMixin, table=True):
     )
     source_agent_id: str | None = Field(default=None, max_length=20)
 
+    draft_version: int = Field(default=1, sa_column_kwargs={"server_default": "1"})
     draft: dict[str, Any] = Field(sa_column=Column(JSON, nullable=False))
     active_revision_id: str | None = Field(default=None, max_length=20)
 

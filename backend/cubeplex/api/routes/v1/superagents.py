@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, Header, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
@@ -66,6 +66,8 @@ async def targets(s: Org) -> list[Data]:
     return [{"id": row.id, "name": row.name} for row in rows]
 
 
+Match = Annotated[str | None, Header(alias="If-Match")]
+VersionName = Annotated[str, Body(embed=True, max_length=128)]
 Notes = Annotated[str, Body(embed=True, max_length=2000)]
 
 
@@ -91,23 +93,26 @@ def organization_routes(path: str, kinds: tuple[str, ...]) -> None:
         return await s.managed(row)
 
     @router.put(path + "/{agent_id}/draft")
-    async def edit(s: Org, row: Source, body: Draft) -> Data:
-        if isinstance(body, External) != (row.kind == "external"):
-            raise HTTPException(422, "Wrong agent kind")
-        row.draft = body.model_dump()
-        return await s.save(row)
+    async def edit(s: Org, row: Source, body: Draft, expected: Match = None) -> Data:
+        return await s.edit(row, body, expected)
 
     @router.post(path + "/{agent_id}/preview")
     async def preview(s: Org, row: Source) -> Data:
         return await s.checked(row, draft_of(row.draft))
 
     @router.post(path + "/{agent_id}/publish")
-    async def publish(s: Org, row: Source, notes: Notes = "") -> Data:
-        return await s.publish(row, notes)
+    async def publish(
+        s: Org,
+        row: Source,
+        notes: Notes = "",
+        version_name: VersionName = "",
+        expected: Match = None,
+    ) -> Data:
+        return await s.publish(row, notes, version_name, expected)
 
     @router.post(path + "/{agent_id}/revisions/{revision_id}/restore")
-    async def restore(s: Org, row: Source, revision_id: str) -> Data:
-        return await s.restore(row, revision_id)
+    async def restore(s: Org, row: Source, revision_id: str, expected: Match = None) -> Data:
+        return await s.restore(row, revision_id, expected)
 
     @router.post(path + "/{agent_id}/distribution/preview")
     async def plan(s: Org, row: Source, body: Target) -> Data:
@@ -270,23 +275,26 @@ def workspace_routes(path: str, kind: str) -> None:
         return info
 
     @router.put(path + "/{agent_id}/draft")
-    async def edit(s: Local, row: Private, body: Draft) -> Data:
-        if isinstance(body, External) != (kind == "external"):
-            raise HTTPException(422, "Wrong agent kind")
-        row.draft = body.model_dump()
-        return await s.save(row)
+    async def edit(s: Local, row: Private, body: Draft, expected: Match = None) -> Data:
+        return await s.edit(row, body, expected)
 
     @router.post(path + "/{agent_id}/publish")
-    async def publish(s: Local, row: Private, notes: Notes = "") -> Data:
-        return await s.publish(row, notes)
+    async def publish(
+        s: Local,
+        row: Private,
+        notes: Notes = "",
+        version_name: VersionName = "",
+        expected: Match = None,
+    ) -> Data:
+        return await s.publish(row, notes, version_name, expected)
 
     @router.post(path + "/{agent_id}/preview")
     async def preview(s: Local, row: Private) -> Data:
         return await s.checked(row, draft_of(row.draft))
 
     @router.post(path + "/{agent_id}/revisions/{revision_id}/restore")
-    async def restore(s: Local, row: Private, revision_id: str) -> Data:
-        return await s.restore(row, revision_id)
+    async def restore(s: Local, row: Private, revision_id: str, expected: Match = None) -> Data:
+        return await s.restore(row, revision_id, expected)
 
 
 workspace_routes(W, "supervisor")

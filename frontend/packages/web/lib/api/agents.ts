@@ -66,6 +66,7 @@ export interface Audience {
 }
 export type ProfileKind = 'supervisor' | 'native' | 'external'
 export interface ProfileDraft {
+  dispatch_mode?: 'autonomous' | 'summary_only'
   name: string
   description: string
   system_prompt?: string
@@ -84,7 +85,11 @@ export interface ProfileRecord {
   name: string
   description?: string
   active_revision_id: string | null
-  revisions?: ManagedAgent['revisions']
+  draft_version?: number
+  revisions?: (ManagedAgent['revisions'][number] & {
+    version_name?: string
+    dispatch_mode?: ProfileDraft['dispatch_mode']
+  })[]
   available?: boolean
   is_default?: boolean
   source_agent_id?: string
@@ -94,21 +99,31 @@ export interface ProfileRecord {
   workspace_ids?: string[]
 }
 
+export class DraftConflict extends Error {}
+
 export async function profileRequest<T>(
   url: string,
   method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH' = 'GET',
   body: unknown = {},
+  version?: number,
 ): Promise<T> {
   const client = createApiClient('')
-  const response = await (method === 'DELETE'
-    ? client.del(url)
-    : method === 'PATCH'
-      ? client.patch(url, body)
-      : method === 'GET'
-        ? client.get(url)
-        : method === 'PUT'
-          ? client.put(url, body)
-          : client.post(url, body))
+  const response = await (version !== undefined
+    ? client.fetchRaw(url, {
+        method,
+        headers: { 'Content-Type': 'application/json', 'If-Match': String(version) },
+        body: JSON.stringify(body),
+      })
+    : method === 'DELETE'
+      ? client.del(url)
+      : method === 'PATCH'
+        ? client.patch(url, body)
+        : method === 'GET'
+          ? client.get(url)
+          : method === 'PUT'
+            ? client.put(url, body)
+            : client.post(url, body))
+  if (response.status === 412) throw new DraftConflict()
   if (!response.ok) throw await toApiError(response)
   if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
