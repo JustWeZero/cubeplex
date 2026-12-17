@@ -175,6 +175,8 @@ PATCH `/{entry_id}` with a new `secret_value` to rotate a local value, or DELETE
 
 In **Edit draft**, search for published Workers and drag them onto the canvas, or use **List** and the Add and Remove buttons with the keyboard. Select a Worker to inspect its available fields and capabilities. Select the lead agent to edit its settings. A line means the Worker can be chosen. Moving nodes, zooming or resetting the layout only changes the current view. Removing a line keeps the Worker.
 
+For A2A Workers, the canvas and list show skill IDs and default input and output formats from the latest successful connection check. Run the check again after editing the connection or if an earlier check did not record these details. Opening a node does not contact the remote service.
+
 Save a new draft once to enable autosave. Wait for the draft number before leaving. If saving fails, your changes remain in the editor. On conflict, compare the server draft before choosing to replace it. The details view is read-only. Members see only permitted published Workers. For distributed assistants, make a private copy to edit the candidates.
 
 New SuperAgents default to **Autonomous** (`dispatch_mode: autonomous`). When the supervisor delegates to a native or external worker, the original task stays active while it waits. The supervisor resumes on receipt and publishes one final answer. If the worker fails, the supervisor receives the failure status without a result and can explain what is missing. The execution graph shows each attempt separately. Choose **Delegate then summarize** (`summary_only`) for read-only summaries. Existing drafts, copies and restored revisions without a mode keep this behavior. Publishing affects new tasks. In-flight work keeps its revision.

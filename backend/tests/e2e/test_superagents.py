@@ -654,6 +654,23 @@ async def test_direct_supervisor_delegates_to_workspace_preset(
         await execute_step(await claim(session_factory, queued["attempt_id"]))
         final = (await member.get(task_url)).json()
         assert final["status"] == "completed" and final["result"] == "Available: 17"
+        history = (await member.get(task_url + "/timeline")).json()
+        assert history["history_complete"]
+        start = next(
+            int(event["sequence"])
+            for event in history["items"]
+            if event["attempt_id"] == queued["attempt_id"]
+        )
+        replay = task_url + "/replay"
+        before = (await member.get(replay, params={"at": start - 1})).json()
+        assert before["history_complete"] and queued["attempt_id"] not in str(before)
+        resumed = (await member.get(replay, params={"at": start})).json()
+        assert resumed["history_complete"]
+        node = next(n for n in resumed["nodes"] if n["task_id"] == root["task_id"])
+        assert node["attempt_id"] == queued["attempt_id"] and node["status"] == "queued"
+        assert final["result_ref"] not in str(resumed)
+        latest = (await member.get(replay)).json()
+        assert latest["history_complete"] and final["result_ref"] in str(latest)
         assert (await member.get(path + "/results/" + final["result_ref"])).json()[
             "data"
         ] == "Available: 17"
@@ -1517,3 +1534,56 @@ async def test_shared_goal_slots(
         assert await repo.start(active[0])
         assert await repo.finish(active[0], "completed")
     await claim(session_factory, await attempt(batch["steps"][4]["task_id"]))
+
+
+async def test_a2a_candidate_details(
+    four_layer_admin_and_member: Pair, model: dict[str, str]
+) -> None:
+    import respx
+
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    path = f"/api/v1/ws/{ws}"
+    endpoint = "https://10.0.0.7/v1"
+    connection = await admin.post(
+        path + "/external-agents",
+        json={
+            "name": "Calculator",
+            "endpoint": endpoint,
+            "kind": "a2a",
+            "enabled": True,
+            "member_access": "all",
+        },
+    )
+    key = connection.json()["id"]
+    url = path + "/external-agents/" + key
+    workers = path + "/external-workers"
+    role = await publish(admin, workers, {"name": "Math", "connection_id": key})
+    agent = await publish(
+        admin,
+        path + "/superagents",
+        {"name": "Lead", "system_prompt": "v1", "model": model, "worker_ids": [role["id"]]},
+    )
+    interface = {"url": endpoint, "protocolVersion": "1.0", "protocolBinding": "HTTP+JSON"}
+    with respx.mock as network:
+        network.post(url__startswith="http://test/").pass_through()
+        network.get(endpoint + "/.well-known/agent-card.json").respond(
+            json={
+                "supportedInterfaces": [interface],
+                "skills": [{"id": "calculate", "description": "private"}, {"id": {"bad": 1}}],
+                "defaultInputModes": ["text/plain"],
+                "defaultOutputModes": ["application/json"],
+            }
+        )
+        check = await admin.post(url + "/check")
+        assert check.json()["error"] is None, check.text
+    published = path + f"/superagents/{agent['id']}/workers"
+    for response in (await member.get(published), await admin.get(workers + "/manage")):
+        assert response.json()[0]["a2a"] == {
+            "skills": ["calculate"],
+            "inputs": ["text/plain"],
+            "outputs": ["application/json"],
+        }
+        assert endpoint not in response.text and "private" not in response.text
+    assert key not in (await member.get(published)).text
+    assert (await admin.patch(url, json={"timeout_seconds": 22})).is_success
+    assert "calculate" not in (await member.get(published)).text

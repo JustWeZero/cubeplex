@@ -89,6 +89,7 @@ export interface ProfileRecord {
   description?: string
   active_revision_id: string | null
   input_fields?: string[]
+  a2a?: { skills: string[]; inputs: string[]; outputs: string[] }
   draft_version?: number
   revisions?: (ManagedAgent['revisions'][number] & {
     version_name?: string

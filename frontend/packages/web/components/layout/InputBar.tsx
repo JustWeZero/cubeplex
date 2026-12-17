@@ -140,6 +140,7 @@ export function InputBar({
     assistant,
   )
   const target = multiAgent ? picker.target : undefined
+  const modelT = useTranslations('chat.modelPicker')
   const homeT = useTranslations('home')
   const [override, setOverride] = useState<DirectModel>()
   const { data: choices, error: modelsError } = useSWR(
@@ -147,6 +148,7 @@ export function InputBar({
     () => fetchSuperagentModels(createApiClient(''), workspaceId!),
     { refreshInterval: 30000 },
   )
+  const modelsLoading = choices === undefined && !modelsError
   const model = override ?? memberModel ?? assistant?.model
   const validModel =
     !modelsError &&
@@ -718,7 +720,7 @@ export function InputBar({
             <select
               className="max-w-full rounded-md border bg-background px-2 py-1"
               aria-label={homeT('directModel')}
-              disabled={isHandlingSubmit}
+              disabled={isHandlingSubmit || modelsLoading}
               value={validModel ? model?.model_id : ''}
               onChange={(e) => {
                 const selected = choices?.find((choice) => choice.model_id === e.target.value)
@@ -728,7 +730,7 @@ export function InputBar({
             >
               {!validModel && (
                 <option value="" disabled>
-                  {homeT('missingModel')}
+                  {modelsLoading ? modelT('loading') : homeT('missingModel')}
                 </option>
               )}
               {choices?.map((choice) => (
