@@ -45,8 +45,15 @@ async def inventory(db: AsyncSession, org: str) -> dict[str, Any]:
         "roles": "SELECT user_id,role FROM organization_memberships WHERE org_id=:org",
         "attempts": "SELECT workspace_id,status,count(*) FROM execution_attempts "
         "WHERE org_id=:org GROUP BY workspace_id,status",
-        "review": "SELECT workspace_id,id,state FROM external_operations WHERE org_id=:org "
-        "AND state NOT IN ('success','cancelled','rejected','denied')",
+        "review": (
+            "SELECT o.workspace_id,o.id,o.state,o.task_id,o.attempt_id,t.conversation_id,"
+            "c.event_cursor,o.remote_id,o.binding_hash FROM external_operations o "
+            "LEFT JOIN agent_tasks t ON t.id=o.task_id AND t.org_id=o.org_id "
+            "AND t.workspace_id=o.workspace_id "
+            "LEFT JOIN conversations c ON c.id=t.conversation_id AND c.org_id=t.org_id "
+            "AND c.workspace_id=t.workspace_id "
+            "WHERE o.org_id=:org AND o.state NOT IN ('success','cancelled','rejected','denied')"
+        ),
     }
     for table in (
         "conversations",

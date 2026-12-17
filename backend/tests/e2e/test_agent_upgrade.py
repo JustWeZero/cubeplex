@@ -14,6 +14,7 @@ from cubeplex.models import Conversation, Membership, User, Workspace
 from cubeplex.models.agent_config import AgentConfig
 from cubeplex.models.agent_role import AgentDefinition, AgentPolicy, AgentRevision
 from cubeplex.models.agent_task import AgentTask
+from cubeplex.models.external_operation import ExternalOperation
 from tests.e2e.test_initial_setup import installation as installation
 from tests.e2e.test_initial_setup import migrate
 from tests.e2e.test_superagents import Pair
@@ -121,6 +122,25 @@ async def test_resume(
         )
         task_id = task.id
         db.add(task)
+        await db.flush()
+        op = ExternalOperation(
+            org_id=org,
+            workspace_id=ws,
+            task_id=task_id,
+            attempt_id=worker_id,
+            target="legacy",
+            binding_hash="old",
+            remote_user=actor,
+            remote_id="remote-7",
+            state="unknown",
+            output="private",
+        )
+        db.add(op)
+        await db.flush()
+        review = (await inventory(db, org))["review"]
+        assert review == [
+            [ws, op.id, "unknown", task_id, worker_id, history_id, 79, "remote-7", "old"]
+        ]
     async with session_factory() as db:
         with pytest.raises(ValueError):
             await migrate_space(db, org, ws, actor, None, 1)
@@ -136,6 +156,7 @@ async def test_resume(
         revision = await db.get(AgentRevision, role.active_revision_id)
         assert revision and revision.snapshot["model_id"] == model["model_id"]
         assert revision.snapshot["system_prompt"] == "Original workspace persona"
+        assert (await inventory(db, org))["review"] == review
         task_row = await db.get(AgentTask, task_id)
         assert task_row and task_row.goal_revision == 7 and task_row.result == "Original result"
         path = f"/api/v1/ws/{ws}/superagents/{role.id}/workers"

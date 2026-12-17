@@ -232,3 +232,25 @@ Repeat the workspace command for each entry in `remaining` until empty. Each tra
 Keep operations in `review` paused until you verify remote outcomes, targets and credentials. Preserve uncertain records without retrying. Register connections, credentials, roles and grants in the admin UI. An empty legacy external allowlist means nobody. Remove old YAML bindings from deployment after verification. Later connection edits take effect without restarting.
 
 Start the API and consumers on the same version with dispatch paused. Repeat the read-only checks. Run a pilot task and verify rejection for an unauthorized user before restoring traffic. Reproduce the migration in an isolated test worktree with `uv run pytest tests/e2e/test_agent_upgrade.py --no-cov`. Developer seeding is opt-in after setup.
+
+## Rehearse rollback before opening traffic
+
+Keep separate records for a fresh install and an upgrade. In an isolated test worktree run the following from `backend`.
+
+```bash
+uv run pytest tests/e2e/test_initial_setup.py::test_installation \
+  tests/e2e/test_initial_setup.py::test_setup_key_and_rollback \
+  tests/e2e/test_agent_upgrade.py \
+  tests/e2e/test_external_agents.py::test_explicit_external_admission --no-cov
+```
+
+For a fresh install, force the setup transaction to fail. Confirm that no owner or setup receipt survived, then retry with the original key. Exactly one owner can succeed. If setup has committed, preserve the receipt and use account recovery.
+
+For an upgrade, record the following checkpoints.
+
+1. Block release on unauthorized access, missing history, delivery to the wrong target or duplicate execution. Block new submissions at ingress and stop dispatchers and consumers across all replicas. Restrict egress while keeping status, cancellation and audit available. Verify remote cancellation separately.
+2. Save the read-only report above before restoring. Each `review` row lists workspace, operation, state, task, attempt, conversation, last event cursor, remote ID and binding hash in that order. Keep the report restricted. Treat missing evidence as unresolved. Record revocations since the snapshot separately.
+3. Roll back services alone only with proven schema compatibility and no tasks written in the new format. Otherwise restore PostgreSQL, object storage, sandbox volumes and vault material from one checkpoint into an isolated environment with matching service versions. Keep old and new queues separate and consumers stopped.
+4. Reapply revocations and disable unverifiable credentials before permitting egress. Compare both reports with provider records and the audit trail. Reconcile each operation manually, including tasks created after the snapshot. Never replay a queue blindly. Check history, cursor continuity, unauthorized denial and one authorized pilot before reopening traffic.
+
+Record image digests, source commit, migration revision, role aliases, masked task IDs, denials, test scope and recovery times. Mark every untested provider, model and deployment separately. A simulated endpoint cannot establish live delivery.
