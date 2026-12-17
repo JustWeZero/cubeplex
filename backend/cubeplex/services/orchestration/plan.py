@@ -161,5 +161,8 @@ async def dispatch_step(
             "key": key,
         },
     }
+    source = await scope.db.get(ExecutionAttempt, parent.attempt_id)
+    if source:
+        source.intent = {**source.intent, "idle_decisions": 0}
     await scope.db.flush()
     return child

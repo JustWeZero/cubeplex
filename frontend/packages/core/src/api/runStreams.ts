@@ -69,6 +69,14 @@ export interface ExecutionTask {
   inbox_summary?: boolean
   autonomous?: boolean
   external?: boolean
+  timing?: { queue: number; execution: number; waiting: number; remaining: number } | null
+  pause_reason?:
+    | 'queue_timeout'
+    | 'input_timeout'
+    | 'approval_timeout'
+    | 'execution_timeout'
+    | 'no_progress'
+    | null
   queue_wait?: 'dispatcher' | 'broker' | 'worker' | null
   task_id: string
   parent_task_id: string | null

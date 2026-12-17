@@ -112,6 +112,11 @@ async def authorized_result(
         if not message_id:
             raise HTTPException(404)
         await remember(scope.db, reader, [message_id])
+        owner = await scope.db.get(ExecutionAttempt, reader.attempt_id)
+        if owner and owner.autonomous:
+            from cubeplex.services.orchestration.limits import record_evidence
+
+            record_evidence(owner, envelope)
         if deliveries is not None:
             deliveries[task.id] = message_id
     return envelope

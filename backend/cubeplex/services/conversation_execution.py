@@ -397,6 +397,9 @@ class ConversationExecutionService:
             from cubeplex.services.worker_approval import clear_pending
 
             await clear_pending(self.session, attempt, admission.actor_user_id)
+            from cubeplex.services.orchestration import limits
+
+            limits.close(attempt, now)
             attempt.status = "cancelled"
             admission.run_finished_at = admission.run_terminal_at = now
             admission.run_terminal_status = "cancelled"
@@ -1130,6 +1133,7 @@ class ConversationExecutionService:
         worker_revisions: dict[str, str] | None = None,
         connection_revisions: dict[str, dict[str, Any]] | None = None,
         external: bool = False,
+        in_flight: bool = False,
     ) -> AdmittedExecution:
         require_aware(now)
         if namespace not in ("web", "steer", "im") or not 0 < len(source_id) <= 200:
@@ -1223,7 +1227,8 @@ class ConversationExecutionService:
             backend = backend or FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
             if not conversation.superagent_id:
                 raise LookupError("Conversation has no assistant")
-            await self.check_worker_capacity()
+            if not in_flight:
+                await self.check_worker_capacity()
             binding = await bind_instance(
                 InstanceRepository(
                     self.session, org_id=self.org_id, workspace_id=self.workspace_id

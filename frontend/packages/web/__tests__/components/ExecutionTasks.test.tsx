@@ -102,6 +102,19 @@ it('keeps replies, retry and follow-up bound to the selected task after reorderi
       ['/api/v1/ws/ws/tasks/A/retry', { goal_revision: 2, attempt_id: 'latest' }],
     ]),
   )
+  rerender(
+    view([
+      {
+        ...a,
+        status: 'failed',
+        pause_reason: 'execution_timeout',
+        timing: { queue: 6, execution: 900, waiting: 75, remaining: 0 },
+      },
+    ]),
+  )
+  expect(row('A').queryByRole('button', { name: 'Retry' })).toBeNull()
+  expect(row('A').getByText(/Execution time ran out/)).toBeTruthy()
+  expect(row('A').getByText(/Queued 6s · Executing 900s · Waiting for you 75s/)).toBeTruthy()
   const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
   vi.stubGlobal('confirm', confirm)
   rerender(view([{ ...a, status: 'reconciling' }]))
