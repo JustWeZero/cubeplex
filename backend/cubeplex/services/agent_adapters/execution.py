@@ -23,7 +23,7 @@ from cubeplex.services.orchestration.files import authorized_version, record_tra
 from cubeplex.services.orchestration.tasks import TaskScope
 
 from . import a2a, cancel, dify, hermes, probe
-from .network import connection_client
+from .network import apply_auth, connection_client
 from .registry import Binding, Operations, fingerprint, resolve_operation
 from .wire import Rejected, Run
 
@@ -124,9 +124,7 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                 token = await service.get_decrypted(
                     credential_id=item.credential_id, requesting_kind="agent_adapter"
                 )
-                request.headers["Authorization"] = f"Bearer {token}"
-            if item.kind == "a2a":
-                request.headers["A2A-Version"] = "1.0"
+                apply_auth(request, item.kind, token)
             if request.method == "POST" and not stopping and not a2a.is_poll(request):
                 if op.state != "pending":
                     raise PermissionError

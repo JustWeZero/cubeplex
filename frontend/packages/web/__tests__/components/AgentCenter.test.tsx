@@ -240,3 +240,34 @@ it('pins an installed Skill version and distinguishes same-named MCP tools', asy
     }),
   )
 })
+
+it('only submits a new connection without a key for A2A', async () => {
+  const { ConnectionEditor } = await import('@/components/agents/ConnectionEditor')
+  const writes: unknown[] = []
+  vi.stubGlobal('fetch', async (_: string, init: RequestInit) => {
+    writes.push(JSON.parse(String(init.body)))
+    return Response.json({ id: 'saved' })
+  })
+  render(
+    <NextIntlClientProvider locale="en" messages={en}>
+      <ConnectionEditor
+        root="/api/v1/admin"
+        base="/"
+        rows={[]}
+        run={(f) => void f()}
+        open={vi.fn()}
+      />
+    </NextIntlClientProvider>,
+  )
+  fireEvent.change(screen.getByLabelText(en.agentCenter.name), { target: { value: 'Assistant' } })
+  fireEvent.change(screen.getByLabelText(en.agentCenter.endpoint), {
+    target: { value: 'http://127.0.0.1:9999' },
+  })
+  fireEvent.click(screen.getByText('Save connection'))
+  expect(writes).toEqual([])
+  fireEvent.change(screen.getByLabelText(en.agentCenter.protocol), { target: { value: 'a2a' } })
+  fireEvent.click(screen.getByText('Save connection'))
+  await waitFor(() =>
+    expect(writes).toEqual([expect.objectContaining({ kind: 'a2a', api_key: '' })]),
+  )
+})

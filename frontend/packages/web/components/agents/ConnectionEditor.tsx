@@ -39,6 +39,7 @@ interface Check {
 }
 export interface Connection extends Audience {
   id: string
+  anonymous?: boolean
   name: string
   kind: keyof typeof protocols
   description: string
@@ -170,7 +171,7 @@ export function ConnectionEditor({
                 remote_profile: value('remote') || null,
                 input_mapping: mapping,
                 ...audience(form),
-                ...(key ? { api_key: key } : {}),
+                ...(key || (!same && kind === 'a2a') ? { api_key: key } : {}),
               })
               open(saved.id)
             } catch (error) {
@@ -231,13 +232,13 @@ export function ConnectionEditor({
           <Textarea maxLength={65536} value={ca} onChange={(e) => setCa(e.target.value)} />
         </label>
         <label>
-          {t('secret')}
+          {t(kind === 'a2a' && (!same || c?.anonymous) ? 'optionalSecret' : 'secret')}
           <Input
             name="secret"
             type="password"
             autoComplete="new-password"
             maxLength={8192}
-            required={!same}
+            required={kind !== 'a2a' && (!same || c?.anonymous)}
           />
         </label>
         {c && <p className="text-muted-foreground">{t('keepSecret')}</p>}

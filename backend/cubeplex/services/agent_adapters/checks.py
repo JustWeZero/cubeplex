@@ -10,7 +10,7 @@ import httpx
 from cubeplex.utils.time import utc_isoformat
 
 from . import a2a, dify, hermes
-from .network import connection_client
+from .network import apply_auth, connection_client
 from .wire import Run, document
 
 
@@ -63,9 +63,7 @@ async def check_connection(
     async def authorize(request: httpx.Request) -> None:
         if request.method != "GET":
             raise PermissionError
-        request.headers["Authorization"] = "Bearer " + token
-        if settings["kind"] == "a2a":
-            request.headers["A2A-Version"] = "1.0"
+        apply_auth(request, settings["kind"], token)
 
     result: dict[str, Any] = {
         "revision": revision,
@@ -83,7 +81,7 @@ async def check_connection(
                 capabilities = await inspect_capabilities(
                     client, settings["kind"], settings.get("remote_profile")
                 )
-                if token in json.dumps(capabilities, ensure_ascii=False):
+                if token and token in json.dumps(capabilities, ensure_ascii=False):
                     raise ValueError
                 result.update(reachable=True, capabilities=capabilities)
     except PermissionError:

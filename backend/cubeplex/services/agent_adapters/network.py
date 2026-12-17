@@ -8,6 +8,8 @@ from collections.abc import Awaitable, Callable
 
 import httpx
 
+from cubeplex.config import config
+
 _NETWORKS = tuple(
     ipaddress.ip_network(n)
     for n in (
@@ -17,6 +19,38 @@ _NETWORKS = tuple(
         "fc00::/7",
     )
 )
+
+
+def _allowed(endpoint: str, ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if str(ip) in {"fd00:ec2::254", "168.63.129.16"}:
+        return False
+    if any(ip in net for net in _NETWORKS):
+        return True
+    trusted = config.get("multi_agent.trusted_endpoints", [])
+    if not isinstance(trusted, list) or not any(
+        isinstance(entry, str) and entry.removesuffix("/") == endpoint.removesuffix("/")
+        for entry in trusted
+    ):
+        return False
+    url = httpx.URL(endpoint)
+    if ip.is_loopback:
+        return url.host == str(ip) == "127.0.0.1"
+    return (
+        url.scheme == "https"
+        and ip.is_global
+        and not ip.is_multicast
+        and not ip.is_reserved
+        and (ip.version == 4 or ip in ipaddress.ip_network("2000::/3"))
+    )
+
+
+def apply_auth(request: httpx.Request, kind: str, token: str) -> None:
+    if token:
+        request.headers["Authorization"] = "Bearer " + token
+    elif kind != "a2a":
+        raise PermissionError
+    if kind == "a2a":
+        request.headers["A2A-Version"] = "1.0"
 
 
 def checked_url(endpoint: str) -> httpx.URL:
@@ -29,7 +63,7 @@ def checked_url(endpoint: str) -> httpx.URL:
         or url.fragment
         or "%" in endpoint
         or "\\" in endpoint
-        or ".." in endpoint.split("/")
+        or any(part in {".", ".."} for part in endpoint.split("/"))
         or url.port == 0
     ):
         raise ValueError
@@ -37,7 +71,7 @@ def checked_url(endpoint: str) -> httpx.URL:
         address = ipaddress.ip_address(url.host)
     except ValueError:
         return url
-    if not any(address in network for network in _NETWORKS):
+    if not _allowed(endpoint, address):
         raise ValueError
     return url
 
@@ -62,7 +96,7 @@ async def connection_client(
         url.host, url.port or (443 if url.scheme == "https" else 80), type=socket.SOCK_STREAM
     )
     addresses = [ipaddress.ip_address(record[4][0]) for record in records]
-    if not addresses or any(not any(ip in net for net in _NETWORKS) for ip in addresses):
+    if not addresses or any(not _allowed(endpoint, ip) for ip in addresses):
         raise PermissionError
 
     async def pin(request: httpx.Request) -> None:
@@ -70,6 +104,9 @@ async def connection_client(
             request.url.scheme != url.scheme
             or request.url.netloc != url.netloc
             or request.url.userinfo
+            or "%" in request.url.path
+            or "\\" in request.url.path
+            or ".." in request.url.path.split("/")
             or not request.url.path.startswith(url.path.rstrip("/") + "/")
         ):
             raise PermissionError

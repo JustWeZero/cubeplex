@@ -33,7 +33,7 @@ class Settings(BaseModel):
 
 
 class CreateConnection(Settings):
-    api_key: SecretStr
+    api_key: SecretStr = SecretStr("")
 
 
 class ChangeConnection(BaseModel):
@@ -66,7 +66,8 @@ def validate(settings: dict[str, Any], secret: SecretStr | None) -> dict[str, An
             if (
                 not token.isascii()
                 or not token.isprintable()
-                or not 1 <= len(token) <= 8192
+                or len(token) > 8192
+                or (not token and data.kind != "a2a")
                 or " " in token
             ):
                 raise ValueError
@@ -81,7 +82,7 @@ def present(row: Connection) -> dict[str, Any]:
         "id": row.id,
         "revision": row.revision,
         "last_check": row.last_check,
-        "api_key_mask": "********",
+        "api_key_mask": "" if row.settings.get("anonymous") else "********",
         "plaintext_http": httpx.URL(row.settings["endpoint"]).scheme == "http",
     }
 
@@ -97,6 +98,8 @@ class ExternalConnections:
 
     async def create(self, body: CreateConnection) -> dict[str, Any]:
         settings = validate(body.model_dump(exclude={"api_key"}), body.api_key)
+        # Keep vault revision tracking for anonymous A2A and subsequent key rotation.
+        settings["anonymous"] = not body.api_key.get_secret_value()
         row = self.repo.new(settings)
         row.credential_id = await self.vault.stage_create(
             kind="agent_adapter", name=row.id, plaintext=body.api_key.get_secret_value()
@@ -108,12 +111,19 @@ class ExternalConnections:
     async def update(self, key: str, body: ChangeConnection) -> dict[str, Any]:
         row = await self.repo.get(key, lock=True)
         patch = body.model_dump(exclude={"api_key"}, exclude_unset=True)
-        settings = validate({**row.settings, **patch}, body.api_key)
+        merged = {**row.settings, **patch}
+        anonymous = merged.pop("anonymous", False)
+        settings = validate(merged, body.api_key)
+        if body.api_key is not None:
+            anonymous = not body.api_key.get_secret_value()
+        if anonymous and settings["kind"] != "a2a":
+            raise HTTPException(422, "Supply a key for this protocol")
+        settings["anonymous"] = anonymous
         if body.api_key is not None:
             await self.vault.stage_update(
                 credential_id=row.credential_id, plaintext=body.api_key.get_secret_value()
             )
-        elif any(settings[k] != row.settings[k] for k in ("endpoint", "ca_pem")):
+        elif not anonymous and any(settings[k] != row.settings[k] for k in ("endpoint", "ca_pem")):
             raise HTTPException(422, "Supply a new key when changing destination or trust")
         row.settings = settings
         row.revision += 1

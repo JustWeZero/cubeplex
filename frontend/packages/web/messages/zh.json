@@ -165,6 +165,7 @@
     "protocol": "协议",
     "endpoint": "服务地址",
     "timeout": "超时秒数",
+    "optionalSecret": "API 密钥（可选）",
     "secret": "API 密钥",
     "keepSecret": "留空保留现有密钥。更改地址或 CA 时必须输入新密钥。",
     "plaintext": "HTTP 明文传输凭据，仅限可信内网。",

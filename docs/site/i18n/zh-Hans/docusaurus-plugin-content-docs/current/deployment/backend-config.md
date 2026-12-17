@@ -328,6 +328,7 @@ multi_agent:
 
 将 PEM 格式的 CA 公共证书以只读方式挂载到 API、派发器和两个 Worker 池中的上述路径，再重启各服务。不要将 CA 私钥放到这些主机上。也可以用 `CUBEPLEX_MULTI_AGENT__CA_FILE` 指定每个容器内的文件路径。请使用主机名与服务器证书匹配的 HTTPS 地址。
 
+- 在 API 与 Worker 上将 `CUBEPLEX_MULTI_AGENT__TRUSTED_ENDPOINTS` 设置为精确基地址的 JSON 数组，例如 `["http://127.0.0.1:9999/","http://127.0.0.1:8642","https://dify.example.com/v1"]`。默认值为 `[]`。例外仅匹配指定协议、主机、端口及基路径。回环地址只接受字面值 `127.0.0.1`，公网服务必须使用 HTTPS。允许回环前请确认服务位于同一网络命名空间。HTTP 会明文传输数据和密钥。检查与调用均拒绝重定向并校验 DNS 结果。若出站 A2A 服务允许匿名访问，创建时可留空密钥，检查与调用均省略 Authorization 请求头。Dify 与 Hermes 仍需密钥。
 - `ca_file` 在 HTTP 客户端默认信任的根证书之外，为 Dify、Hermes 和出站 A2A 增加信任。设置 `allowed_model_base_urls` 后，原生多智能体调用、摘要和草稿测试也使用该证书。单智能体对话、模型发现和通用提供商检查仍使用各自的信任配置。
 - 客户端仍校验证书链与主机名，忽略环境代理并拒绝重定向。配置的证书文件不可读或无效时，受影响的客户端会在发送请求前停止。省略该设置可使用默认信任库。TLS 失败后不会改用明文 HTTP 重试。
 - 在隔离测试环境的 `backend/` 下运行 `uv run pytest tests/e2e/test_multi_agent_tls.py --no-cov`，通过临时 CA 和回环 HTTPS 服务验证客户端。随后使用草稿测试和已获授权的外部任务核实实际内网服务。

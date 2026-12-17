@@ -165,6 +165,7 @@
     "protocol": "Protocol",
     "endpoint": "Service URL",
     "timeout": "Timeout in seconds",
+    "optionalSecret": "API key (optional)",
     "secret": "API key",
     "keepSecret": "Leave blank to keep the current key. Changing the URL or CA requires a new key.",
     "plaintext": "HTTP sends credentials in plain text. Only use on trusted networks.",

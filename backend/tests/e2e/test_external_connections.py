@@ -73,3 +73,23 @@ async def test_manage_connection(
     async with session_factory.begin() as db:
         assert await db.get(Credential, connection.credential_id) is None
     assert (await admin.get(url)).status_code == 404
+
+
+async def test_only_a2a_allows_anonymous_access(four_layer_admin_and_member: Clients) -> None:
+    (admin, ws, _), _ = four_layer_admin_and_member
+    path = f"/api/v1/ws/{ws}/external-agents"
+    base = "http://10.2.3.4"
+    payload = {"name": "anonymous", "endpoint": base}
+    for kind in ("workflow", "chatflow", "agent", "hermes"):
+        assert (await admin.post(path, json={**payload, "kind": kind})).status_code == 422
+    response = await admin.post(path, json={**payload, "kind": "a2a"})
+    assert response.is_success, response.text
+    url = path + "/" + response.json()["id"]
+    assert (await admin.patch(url, json={"kind": "hermes"})).status_code == 422
+    with respx.mock as network:
+        network.post(url__startswith="http://test/").pass_through()
+        route = network.get(base + "/.well-known/agent-card.json")
+        interface = {"url": base, "protocolVersion": "1.0", "protocolBinding": "JSONRPC"}
+        route.respond(json={"supportedInterfaces": [interface]})
+        assert (await admin.post(url + "/check")).json()["capabilities"]["agent_card"]
+        assert "Authorization" not in route.calls.last.request.headers
