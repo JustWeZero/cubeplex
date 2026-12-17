@@ -71,12 +71,14 @@ async def test_write_requires_current_consent(
     parent = goal.json()
     from tests.e2e.test_supervisor_delivery import call, claim, tools_for
 
-    tools = await tools_for(
-        session_factory, member, await claim(session_factory, parent["attempt_id"])
-    )
+    root_lease = await claim(session_factory, parent["attempt_id"])
+    tools = await tools_for(session_factory, member, root_lease)
     receipt = await call(tools["delegate_task"], agent_id=worker, content="Send invoice 109")
     replay = await call(tools["delegate_task"], agent_id=worker, content="Please send invoice 109")
     assert replay["task_id"] == receipt["task_id"]
+    if case == "deny":
+        async with session_factory.begin() as db:
+            assert await ExecutionAttemptRepository(db).finish(root_lease, "completed")
     child = (await member.get(f"{base}/tasks/{receipt['task_id']}")).json()
     lease = await claim_external(session_factory, child)
     with respx.mock(assert_all_called=False) as network:
@@ -197,6 +199,13 @@ async def test_write_requires_current_consent(
     if case == "deny":
         evidence = (await member.get(f"{base}/tasks/{child['task_id']}/external")).json()
         assert evidence["state"] == "denied"
+        path = f"{base}/tasks/{parent['task_id']}"
+        resumed = (await member.get(path)).json()
+        assert resumed["status"] == "queued"
+        await execute_step(await claim(session_factory, resumed["attempt_id"]))
+        final = (await member.get(path)).json()
+        assert final["business_status"] == final["status"] == "failed"
+        assert not final["final_result_ref"] and final["unmet_requirements"]
 
 
 async def test_native_write_resumes_exact_checkpoint(

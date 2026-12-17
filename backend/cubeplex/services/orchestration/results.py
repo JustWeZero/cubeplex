@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 from fastapi import HTTPException
+from sqlalchemy import select as sql_select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
@@ -116,6 +117,29 @@ async def authorized_result(
     return envelope
 
 
+async def public_answer(db: AsyncSession, task: AgentTask, answer: str) -> str:
+    # A voucher may itself be a UUID. Remove only actual internal identifiers for this goal.
+    rows = await db.execute(
+        sql_select(
+            col(AgentTask.id),
+            col(AgentTask.result_ref),
+            col(ExecutionAttempt.id),
+            col(ExecutionAttempt.run_id),
+            col(ExecutionAttempt.session_id),
+            col(ExecutionAttempt.instance_id),
+        )
+        .join(ExecutionAttempt, col(AgentTask.id) == ExecutionAttempt.task_id)
+        .where(
+            col(AgentTask.root_task_id) == task.id,
+            col(AgentTask.conversation_id) == task.conversation_id,
+            col(AgentTask.actor_user_id) == task.actor_user_id,
+        )
+    )
+    for token in {value for row in rows for value in row if value}:
+        answer = answer.replace(token, "")
+    return answer.strip()
+
+
 async def finalize(db: AsyncSession, task: AgentTask, a: ExecutionAttempt) -> bool:
     rows = await db.execute(
         select(AgentTask, ExecutionAttempt)
@@ -161,6 +185,8 @@ async def finalize(db: AsyncSession, task: AgentTask, a: ExecutionAttempt) -> bo
         if direct:
             task.result = child.result
     missing = [reason for key, reason in gaps.items() if key not in replaced]
+    if not direct and task.result:
+        task.result = await public_answer(db, task, task.result)
     if direct and not sources:
         missing.append("Original unavailable")
     failed = not sources and (bool(children) or not (task.result or "").strip())

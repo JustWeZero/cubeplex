@@ -594,7 +594,7 @@ async def test_direct_supervisor_delegates_to_workspace_preset(
             )
         if autonomous and len(calls) == 5:
             assert "17 units" in str(messages[-1])
-            return faux_assistant_message("Available: 17")
+            return faux_assistant_message(f"Available: 17\n{root['task_id']}\n{root['run_id']}")
         return faux_assistant_message(
             "17 units" if len(calls) == (2 if autonomous else 3) else "intermediate"
         )
