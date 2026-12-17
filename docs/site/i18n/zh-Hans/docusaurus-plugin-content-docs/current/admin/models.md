@@ -205,6 +205,8 @@ API 调用方可以向 `POST /api/v1/ws/{workspace_id}/tasks/{root_task_id}/inpu
 
 在 `/superagents/{id}` 下，向 `/draft` 发送 PUT 保存完整草稿。POST `/preview` 检查配置，不运行模型、不创建对话、不向远端 Worker 发送数据。POST `/publish` 发布新版。POST `/revisions/{revision_id}/restore` 只恢复经校验的草稿。空间管理员通过 `GET /superagents/manage` 读取草稿和历史版本。成员通过 `GET /superagents` 查看已发布信息，通过 `GET /superagents/{id}/workers` 查看有权使用的 Worker。
 
+工作空间管理员可在已保存的私有主智能体编辑器中打开**试运行草稿**，等待修改保存后发送消息。试运行使用你的权限、真实模型和连接，可能产生费用。写入和风险不明的操作需要逐次确认，即使配置了 `allow`。你可以继续试运行，或选择**清空上下文**另开一次测试，旧记录不会被删除，进行中的任务也不会取消。编辑后请开启新的试运行。仍有权限时，你可以在个人试运行历史中查看旧快照和回复。试运行消息不进入正式会话、搜索、分享和持久记忆。发布不受试运行结果影响。
+
 1. 在组织助手或 Worker 下 POST `/distribution/preview`，提交已发布的 `revision_id`、`scope: selected` 和 `workspace_ids`。使用 `scope: all` 且不填 ID 可覆盖未来空间，包括 Personal。指定空列表可撤销分发。
 2. 逐个检查工作空间和 `future` 项。已有授权显示 `satisfied`。确认每个 `grantable` ID 和标注 `needs_grant: true` 的连接器。`personal` 连接器仍需每位成员单独授权。先修复 `unavailable` 依赖。同名工具不能替换所选连接器。
 3. PUT `/distribution`，提交相同目标、预览 `token` 和 `confirmed_ids`。遇到 409 请重新预览。撤销一个助手会保留共享依赖。新增依赖需单独确认。

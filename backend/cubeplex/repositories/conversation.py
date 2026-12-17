@@ -16,9 +16,11 @@ from cubeloop.checkpointer.exceptions import (
 )
 from sqlalchemy import and_, case, desc, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import col
 
 from cubeplex.agents.checkpointer import shared_checkpointer
-from cubeplex.models import Conversation
+from cubeplex.models import Conversation, Membership, Role
+from cubeplex.models.agent_role import SupervisorTrial
 from cubeplex.models.conversation_participant import ConversationParticipant
 from cubeplex.models.public_id import generate_public_id
 from cubeplex.models.topic import Topic, TopicParticipant
@@ -52,11 +54,34 @@ class ConversationRepository(ScopedRepository[Conversation]):
         org_id: str,
         workspace_id: str,
         user_id: str,
+        execution: bool = False,
     ) -> None:
         super().__init__(session, org_id=org_id, workspace_id=workspace_id)
         self.user_id = user_id
+        self.execution = execution
 
     def _scoped_select(self) -> Any:
+        trial = select(cast(Any, SupervisorTrial.conversation_id)).where(
+            col(SupervisorTrial.workspace_id) == self.workspace_id,
+            col(SupervisorTrial.org_id) == self.org_id,
+        )
+        visible = ~cast(Any, Conversation.id).in_(trial)
+        if self.execution:
+            admin = (
+                select(cast(Any, Membership.user_id))
+                .where(
+                    col(Membership.workspace_id) == self.workspace_id,
+                    col(Membership.user_id) == self.user_id,
+                    col(Membership.role) == Role.ADMIN,
+                )
+                .exists()
+            )
+            visible |= and_(
+                admin,
+                cast(Any, Conversation.id).in_(
+                    trial.where(col(SupervisorTrial.actor_user_id) == self.user_id)
+                ),
+            )
         topic_member_subq = (
             select(cast(Any, TopicParticipant.topic_id))
             .join(Topic, cast(Any, Topic.id) == TopicParticipant.topic_id)
@@ -88,6 +113,7 @@ class ConversationRepository(ScopedRepository[Conversation]):
             super()
             ._scoped_select()
             .where(
+                visible,
                 cast(Any, Conversation.deleted_at).is_(None),
                 or_(
                     # B1: personal conv, caller is the creator

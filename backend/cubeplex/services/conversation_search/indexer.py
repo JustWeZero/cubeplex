@@ -28,6 +28,16 @@ async def enqueue_index_job(
     """
     try:
         async with async_session_maker() as session:
+            from sqlalchemy import select
+
+            from cubeplex.models.agent_role import SupervisorTrial
+
+            if await session.scalar(
+                select(SupervisorTrial).filter_by(
+                    conversation_id=conversation_id, org_id=org_id, workspace_id=workspace_id
+                )
+            ):
+                return
             repo = EmbeddingJobRepository(
                 session,
                 org_id=org_id,

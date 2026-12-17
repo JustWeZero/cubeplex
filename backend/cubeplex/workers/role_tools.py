@@ -73,6 +73,9 @@ async def live_tools(db: AsyncSession, attempt: ExecutionAttempt, user_id: str) 
     policy = await repo.policy(attempt.definition_id)
     if not policy.permits(user_id):
         raise PermissionError("Role access revoked")
+    if attempt.is_supervisor and attempt.intent.get("trial_id"):
+        revision = await repo.revision(attempt.definition_id, attempt.intent["revision_id"])
+        return set(revision.snapshot.get("tools", []))
     return set(policy.allowed_tools)
 
 
@@ -214,7 +217,7 @@ async def role_inputs(
                 raise PermissionError("Action already attempted")
             current.intent = {**current.intent, "consumed_actions": [*consumed, token]}
 
-    consent = approve if attempt.intent.get("autonomous") else None
+    consent = approve if attempt.enforce_write_policy else None
 
     @asynccontextmanager
     async def memory() -> AsyncIterator[MemoryService]:
@@ -257,8 +260,12 @@ async def role_inputs(
         parameters=InstancePage,
         execute=read_page,
     )
-    memories = create_memory_tools(
-        service_factory=memory, conversation_id=attempt.conversation_id, run_id=attempt.run_id
+    memories = (
+        []
+        if attempt.intent.get("trial_id")
+        else create_memory_tools(
+            service_factory=memory, conversation_id=attempt.conversation_id, run_id=attempt.run_id
+        )
     )
     from cubeplex.workers.collaboration import inbox_tool
 

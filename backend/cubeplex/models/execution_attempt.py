@@ -46,6 +46,10 @@ class ExecutionAttempt(CubeplexBase, OrgScopedMixin, table=True):
     )
 
     @property
+    def enforce_write_policy(self) -> bool:
+        return bool(self.intent.get("autonomous") or self.intent.get("trial_id"))
+
+    @property
     def autonomous(self) -> bool:
         return bool(
             self.is_supervisor

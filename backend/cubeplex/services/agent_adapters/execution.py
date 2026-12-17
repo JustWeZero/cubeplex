@@ -148,7 +148,7 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
             if request.method == "POST" and not stopping and not a2a.is_poll(request):
                 if op.state != "pending":
                     raise PermissionError
-                if attempt.intent.get("autonomous"):
+                if attempt.enforce_write_policy:
                     from cubeplex.services.worker_approval import resume_answer
                     from cubeplex.services.write_approval import external_question
 

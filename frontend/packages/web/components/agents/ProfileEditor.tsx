@@ -1,5 +1,6 @@
 'use client'
 
+import { WorkspaceTrials } from './WorkspaceTrials'
 import { CandidateBoard } from './CandidateBoard'
 import { DraftConflict, profileRequest } from '@/lib/api/agents'
 import { useState, useRef, useEffect } from 'react'
@@ -241,7 +242,7 @@ export function ProfileEditor({
       <AudienceFields policy={draft?.policy} />
     </>
   )
-  return (
+  const editor = (
     <form
       ref={formRef}
       className="grid min-w-0 gap-4"
@@ -360,5 +361,19 @@ export function ProfileEditor({
       </Button>
       <button ref={submitRef} hidden type="submit" disabled={!!failure} />
     </form>
+  )
+  return (
+    <>
+      {editor}
+      {auto && root.startsWith('/api/v1/ws/') && (
+        <WorkspaceTrials
+          key={source.id}
+          root={root}
+          id={source.id}
+          version={version}
+          disabled={pending || !!saving || !!failure}
+        />
+      )}
+    </>
   )
 }

@@ -11,6 +11,7 @@ from cubeplex.models.public_id import (
     PREFIX_AGENT_REVISION,
     PREFIX_ORG_AGENT,
     PREFIX_ORG_AGENT_REVISION,
+    PREFIX_SUPERVISOR_TRIAL,
 )
 
 
@@ -122,3 +123,20 @@ class AgentInstance(CubeplexBase, OrgScopedMixin, table=True):
     actor_user_id: str = Field(max_length=20)
     agent_id: str = Field(max_length=20)
     revision_id: str | None = Field(default=None, foreign_key="agent_revisions.id")
+
+
+class SupervisorTrial(CubeplexBase, OrgScopedMixin, table=True):
+    _PREFIX: ClassVar[str] = PREFIX_SUPERVISOR_TRIAL
+    __tablename__ = "supervisor_trials"
+    __table_args__ = (
+        org_scope_index("supervisor_trials"),
+        UniqueConstraint("agent_id", "actor_user_id", "client_message_id"),
+        Index("ix_trials_actor", "agent_id", "actor_user_id", "created_at"),
+    )
+
+    conversation_id: str = Field(foreign_key="conversations.id", unique=True, ondelete="CASCADE")
+    actor_user_id: str = Field(max_length=20)
+    agent_id: str = Field(foreign_key="agent_definitions.id")
+    revision_id: str = Field(foreign_key="agent_revisions.id", unique=True)
+    draft_version: int
+    client_message_id: str = Field(max_length=128)
