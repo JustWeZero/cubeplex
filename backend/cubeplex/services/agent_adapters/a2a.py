@@ -209,13 +209,24 @@ async def execute(client: httpx.AsyncClient, run: Run) -> str:
     if "message" in result:
         return _reply(result["message"], run)
     task = result["task"]
-    remote = await run.accept(task["id"])
+    await run.accept(task["id"])
     while not _completed(task, run):
         await asyncio.sleep(1)
-        if run.a2a_rpc:
-            task = await _rpc(client, run, "GetTask", {"id": remote})
-        else:
-            task = await document(client, f"tasks/{remote}")
-        if task["id"] != remote:
-            raise ValueError("Task identifier changed")
+        task = await read_task(client, run)
     return _output(task)
+
+
+async def read_task(client: httpx.AsyncClient, run: Run) -> dict[str, Any]:
+    remote = identifier(run.remote_id)
+    if run.a2a_rpc:
+        task = await _rpc(client, run, "GetTask", {"id": remote})
+    else:
+        task = await document(client, f"tasks/{remote}")
+    if task["id"] != remote:
+        raise ValueError("Task identifier changed")
+    return task
+
+
+async def query(client: httpx.AsyncClient, run: Run) -> str | None:
+    task = await read_task(client, run)
+    return _output(task) if _completed(task, run) else None

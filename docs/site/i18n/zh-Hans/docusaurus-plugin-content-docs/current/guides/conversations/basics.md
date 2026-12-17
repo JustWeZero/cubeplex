@@ -220,7 +220,11 @@ JSON-RPC 适配器仅接受文本。使用 `HTTP+JSON` 时，若 `allow_attachme
 
 续聊 Dify 或 A2A 会话时，Worker 会核对原会话和响应中的标识。若标识冲突或最终答复缺失原会话标识，Worker 会保留原绑定，报告 `unknown`，并停止发布成果。
 
-通过 `GET /tasks/{child_id}/external` 单独查询远端状态。`remote_id_received` 表示 Worker 是否已收到远端 ID。即便该字段为 false，服务也可能已经开始执行。本地取消会阻止发布成果。只有收到远端取消确认，外部状态才会变为 `cancelled`。状态为 `unknown` 时，请先与服务方核实再发起新请求。系统禁止自动重试。
+通过 `GET /tasks/{child_id}/external` 单独查询远端状态。`remote_id_received` 表示 Worker 是否已收到远端 ID。即便该字段为 false，服务也可能已经开始执行。本地取消会阻止发布成果。只有收到远端取消确认，外部状态才会变为 `cancelled`。状态为 `unknown` 时，请先与服务方核实再发起新请求。只有临时连接失败且确定未发送时才会自动重试一次。没有收到响应不会触发重新发送。
+
+派发器会在五分钟内按已知的 A2A 任务 ID 或 Hermes 运行 ID 进行只读查询。若仍未获得可信回执，`verification` 变为 `manual`。自主任务保持核实状态，依赖该结果的工作不能继续。你可以取消任务及其子任务。
+
+发起人必须仍有权访问原 Worker 和连接。向 `POST /tasks/{child_id}/reconcile` 提交状态响应中的当前 `operation_id`、`state_version`、唯一的 `client_message_id` 和 `action`。使用 `query` 再次查询，或使用 `record` 登记结论 `conclusion`（`executed`、`not_executed` 或 `unknown`）和依据 `evidence_ref`（如回执编号）。请勿在依据中填写密钥。同一请求重试时复用消息 ID。版本冲突返回 409。人工记录保留操作人和时间，不能作为下游所需的结果。取消后收到的依据不会恢复任务。
 
 如需允许已认证的入站请求，请设置 `public_base_url`，使用同一工作空间 API 下的 `/tasks/{parent_id}/a2a/{agent_id}`。父任务所有者可通过 `GET /.well-known/agent-card.json` 读取能力卡，通过 `POST /message:send` 发送一个 `ROLE_USER` 文本片段，通过 `GET /tasks/{id}` 轮询，通过 `POST /tasks/{id}:cancel` 取消。此接口不接受文件或推送通知。开放生产流量前，请在目标部署上验证这些行为。
 

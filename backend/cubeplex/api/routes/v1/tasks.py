@@ -23,6 +23,7 @@ from cubeplex.auth.dependencies import require_member
 from cubeplex.llm.snapshot import load_llm_snapshot
 from cubeplex.services.agent_adapters import dify
 from cubeplex.services.agent_adapters.confirmation import Confirmation, confirm, summary
+from cubeplex.services.agent_adapters.reconciliation import Check, reconcile, verification
 from cubeplex.services.agent_adapters.registry import ExternalRequest, Operations, admit
 from cubeplex.services.orchestration.delegation import Delegate, handoff
 from cubeplex.services.orchestration.inbox import inbox, publish, subscribe
@@ -108,6 +109,7 @@ async def external_status(task_id: str, ctx: Member) -> dict[str, Any]:
             "state": op.state,
             "remote_id_received": op.remote_id is not None,
         }
+        evidence.update(verification(op))
         if op.state in ("target_changed", "needs_input"):
             evidence.update(await summary(scope, attempt, op))
         elif op.state == "unsupported_file":
@@ -117,6 +119,17 @@ async def external_status(task_id: str, ctx: Member) -> dict[str, Any]:
         elif op.state in dify.REASONS.values():
             evidence.update(state="rejected", reason=op.state)
         return evidence
+
+
+@router.post(
+    "/{task_id}/reconcile",
+    response_model=ExternalOperationOut,
+    response_model_exclude_unset=True,
+    responses=WRITE_ERRORS,
+)
+async def verify_external(task_id: str, body: Check, ctx: Member) -> dict[str, Any]:
+    await reconcile(ctx, task_id, body)
+    return await external_status(task_id, ctx)
 
 
 @router.post("/{task_id}/confirm-target", response_model=TaskOut, responses=WRITE_ERRORS)

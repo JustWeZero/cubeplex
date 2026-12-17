@@ -3,6 +3,7 @@
 import asyncio
 from datetime import UTC, datetime
 
+import httpx
 import pytest
 import respx
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -17,7 +18,19 @@ from tests.e2e.test_superagents import publish
 
 
 @pytest.mark.parametrize(
-    "case", ["approve", "deny", "expire", "revoke", "change", "target", "restricted", "read"]
+    "case",
+    [
+        "approve",
+        "deny",
+        "expire",
+        "revoke",
+        "change",
+        "target",
+        "restricted",
+        "read",
+        "recover",
+        "stop",
+    ],
 )
 async def test_write_requires_current_consent(
     four_layer_admin_and_member: Clients,
@@ -123,11 +136,64 @@ async def test_write_requires_current_consent(
             }
         )
         sent = network.post(endpoint + "/message:send").respond(400)
-        await execute_step(resumed)
-        await execute_step(resumed)
-        assert sent.call_count == int(case == "approve")
-        if case != "approve":
+        if case in ("recover", "stop"):
+            sent.respond(
+                json={
+                    "task": {
+                        "id": "invoice",
+                        "contextId": "context",
+                        "status": {"state": "TASK_STATE_WORKING"},
+                    }
+                }
+            )
+            poll = network.get(endpoint + "/tasks/invoice").mock(side_effect=httpx.ReadTimeout)
+            await execute_step(resumed)
+            await execute_step(resumed)
+            assert sent.call_count == poll.call_count == 1
+        else:
+            await execute_step(resumed)
+            await execute_step(resumed)
+            assert sent.call_count == int(case == "approve")
+        if case not in ("approve", "recover", "stop"):
             assert not network.calls
+    if case in ("recover", "stop"):
+        from cubeplex.services.agent_adapters.reconciliation import recover
+
+        path = f"{base}/tasks/{child['task_id']}"
+        status = (await member.get(path)).json()
+        assert status["status"] == "reconciling"
+        assert status["result_ref"] is None
+        if case == "stop":
+            stopped = await member.post(
+                path + "/cancel", json={k: child[k] for k in ("attempt_id", "goal_revision")}
+            )
+            assert stopped.is_success, stopped.text
+            op = (await member.get(path + "/external")).json()
+            command = {
+                "client_message_id": "after-stop",
+                "operation_id": op["operation_id"],
+                "state_version": op["state_version"],
+                "action": "record",
+                "conclusion": "executed",
+                "evidence_ref": "receipt-109",
+            }
+            recorded = await member.post(path + "/reconcile", json=command)
+            assert recorded.is_success, recorded.text
+            assert recorded.json()["records"][-1]["evidence_ref"] == "receipt-109"
+            assert (await member.get(path)).json()["status"] == "cancelled"
+            return
+        with respx.mock as network:
+            network.get(endpoint + "/tasks/invoice").respond(
+                json={
+                    "id": "invoice",
+                    "contextId": "context",
+                    "status": {"state": "TASK_STATE_COMPLETED"},
+                    "artifacts": [{"parts": [{"text": "invoice-109"}]}],
+                }
+            )
+            await recover()
+        final = (await member.get(path)).json()
+        assert final["status"] == "completed" and final["result"] == "invoice-109"
     if case == "deny":
         evidence = (await member.get(f"{base}/tasks/{child['task_id']}/external")).json()
         assert evidence["state"] == "denied"
