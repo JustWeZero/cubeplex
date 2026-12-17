@@ -67,9 +67,10 @@ async def apply_input(
             now=now,
         )
     intent = old.intent.copy()
-    for field in ("receipt", "child_failure", "awaited_task_id", "retry_of", "revision_of"):
+    for field in ("receipt", "child_failure", "retry_of", "revision_of"):
         intent.pop(field, None)
     if body.kind == "change_goal":
+        intent.pop("awaited_task_ids", None)
         await invalidate_waiters(scope.db, task)
         await scope.cancel_children(task)
         task.goal_revision += 1

@@ -307,17 +307,9 @@ async def test_revising_read_evidence_fences_only_its_readers(
     ] == "completed"
 
 
-@pytest.mark.parametrize(("budget", "delay"), [(30, 15), (60, 30), (900, 60)])
-async def test_summary_batch_leaves_time_to_claim(
-    member_client: tuple[httpx.AsyncClient, str],
-    session_factory: Sessions,
-    monkeypatch: pytest.MonkeyPatch,
-    budget: int,
-    delay: int,
-) -> None:
-    client, ws = member_client
-    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
-    monkeypatch.setitem(config.multi_agent, "attempt_timeout_seconds", budget)
+async def queue_summary(
+    client: httpx.AsyncClient, ws: str, session_factory: Sessions
+) -> tuple[str, dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
     base = f"/api/v1/ws/{ws}"
     worker_id = await publish_test_worker(ws)
     cid = (await create_worker_conversation(client, base + "/conversations")).json()["id"]
@@ -340,6 +332,22 @@ async def test_summary_batch_leaves_time_to_claim(
         assert await repo.finish(owned, "completed")
     snapshot = (await client.get(path + "/bootstrap")).json()
     (follow,) = [row for row in snapshot["tasks"] if row["follows"]]
+    return path, root, current, snapshot, follow
+
+
+@pytest.mark.parametrize(("budget", "delay"), [(30, 15), (60, 30), (900, 60)])
+async def test_summary_batch_leaves_time_to_claim(
+    member_client: tuple[httpx.AsyncClient, str],
+    session_factory: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+    budget: int,
+    delay: int,
+) -> None:
+    client, ws = member_client
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    monkeypatch.setitem(config.multi_agent, "attempt_timeout_seconds", budget)
+    path, root, current, snapshot, follow = await queue_summary(client, ws, session_factory)
+    cid = path.rsplit("/", 1)[-1]
     assert follow["root_task_id"] == root["task_id"]
     assert follow["inbox_summary"] and "read_task_inbox" not in follow["goal"]
     assert follow["status"] == "queued"
@@ -645,3 +653,115 @@ async def test_history_shares_only_completed_root_answers(
     assert "final answer" in str(public["messages"])
     for private in ("private input", root["run_id"], root["task_id"], "result_ref", "tool_call"):
         assert private not in str(public["messages"])
+
+
+@pytest.mark.parametrize("stop_all", [False, True])
+async def test_stop_before_summary_pickup(
+    member_client: tuple[httpx.AsyncClient, str],
+    session_factory: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+    stop_all: bool,
+) -> None:
+    client, ws = member_client
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    path, root, child, snapshot, follow = await queue_summary(client, ws, session_factory)
+    async with session_factory.begin() as db:
+        attempt = await db.get(ExecutionAttempt, follow["attempt_id"])
+        assert attempt
+        queue = attempt.queue = uuid4().hex
+        now = datetime.now(UTC) + timedelta(seconds=61)
+        command = await ExecutionAttemptRepository(db, clock=lambda: now).reserve(queue)
+        assert command
+    if stop_all:
+        response = await client.post(
+            path + "/stop-all", json={"execution_generation": snapshot["execution_generation"]}
+        )
+    else:
+        response = await client.post(
+            f"{base}/tasks/{root['task_id']}/cancel",
+            json={"goal_revision": 1, "attempt_id": root["attempt_id"]},
+        )
+    assert response.is_success, response.text
+    snapshot = (await client.get(path + "/bootstrap")).json()
+    assert not snapshot["active_runs"]
+    async with session_factory.begin() as db:
+        repo = ExecutionAttemptRepository(db, clock=lambda: now)
+        assert not await repo.claim(command)
+        now += timedelta(seconds=40)
+        assert not await repo.reserve(queue)
+    snapshot = (await client.get(path + "/bootstrap")).json()
+    assert {row["task_id"]: row["status"] for row in snapshot["tasks"]} == {
+        root["task_id"]: "completed",
+        child["task_id"]: "completed",
+        follow["task_id"]: "cancelled",
+    }
+
+
+@pytest.mark.parametrize("stop_all", [False, True])
+async def test_stopped_goal_cannot_resume_from_late_worker(
+    member_client: tuple[httpx.AsyncClient, str],
+    session_factory: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+    stop_all: bool,
+) -> None:
+    client, ws = member_client
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    worker = await publish_test_worker(ws)
+    sibling = await publish_test_worker(ws)
+    created = await create_worker_conversation(client, base + "/conversations", autonomous=True)
+    path = base + "/conversations/" + created.json()["id"]
+
+    async def start(goal: str) -> dict[str, Any]:
+        response = await client.post(
+            path + "/messages", json={"content": goal, "client_message_id": goal}
+        )
+        assert response.is_success, response.text
+        return dict(response.json())
+
+    root = await start("review")
+    other = await start("independent")
+    lease = await claim(session_factory, root["attempt_id"])
+    tools = await tools_for(session_factory, client, lease)
+    batch = await call(
+        tools["delegate_task"],
+        content="stock",
+        agent_id=worker,
+        additional_steps=[{"agent_id": sibling, "content": "price"}],
+    )
+    child, parallel = batch["steps"]
+    async with session_factory.begin() as db:
+        assert await ExecutionAttemptRepository(db).finish(lease, "completed")
+    current = (await client.get(f"{base}/tasks/{child['task_id']}")).json()
+    owned = await claim(session_factory, current["attempt_id"])
+    async with session_factory.begin() as db:
+        assert await ExecutionAttemptRepository(db).start(owned)
+
+    snapshot = (await client.get(path + "/bootstrap")).json()
+    if stop_all:
+        response = await client.post(
+            path + "/stop-all", json={"execution_generation": snapshot["execution_generation"]}
+        )
+    else:
+        response = await client.post(
+            f"{base}/tasks/{root['task_id']}/cancel",
+            json={"goal_revision": 1, "attempt_id": root["attempt_id"]},
+        )
+    assert response.is_success, response.text
+    async with session_factory.begin() as db:
+        repo = ExecutionAttemptRepository(db)
+        assert not await repo.renew(owned)
+        assert not await repo.finish(owned, "completed")
+        await repo.finish_stopped(owned)
+    state = (await client.get(path + "/bootstrap")).json()
+    assert {item["task_id"]: item["status"] for item in state["tasks"]} == {
+        root["task_id"]: "cancelled",
+        child["task_id"]: "cancelled",
+        parallel["task_id"]: "cancelled",
+        other["task_id"]: "cancelled" if stop_all else "queued",
+    }
+    assert all(not item["result_ref"] for item in state["tasks"])
+    assert {item["attempt_id"] for item in state["active_runs"]} == (
+        set() if stop_all else {other["attempt_id"]}
+    )

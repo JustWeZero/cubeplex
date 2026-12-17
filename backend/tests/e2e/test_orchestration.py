@@ -1,5 +1,6 @@
 """Task controls operate on authorized branches, independently of foreground turns."""
 
+import asyncio
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -36,13 +37,19 @@ async def test_cancel_branch(
         await client.post(f"{path}/messages", json={**goal, "client_message_id": cid + "-other"})
     ).json()
     expected = {"goal_revision": 1, "attempt_id": root["attempt_id"]}
-    assert (await client.post(f"{tasks}/cancel", json=expected)).status_code == 200
+    raced, stopped = await asyncio.gather(
+        client.post(f"{tasks}/delegate", json={**body, "client_message_id": "racing-child"}),
+        client.post(f"{tasks}/cancel", json=expected),
+    )
+    assert stopped.status_code == 200
+    assert raced.status_code in {200, 409}
     assert (await client.post(f"{tasks}/cancel", json=expected)).status_code == 200
     snapshot = (await client.get(f"{path}/bootstrap")).json()
     assert {t["task_id"]: t["status"] for t in snapshot["tasks"]} == {
         root["task_id"]: "cancelled",
         child.json()["task_id"]: "cancelled",
         other["task_id"]: "queued",
+        **({raced.json()["task_id"]: "cancelled"} if raced.is_success else {}),
     }
 
 

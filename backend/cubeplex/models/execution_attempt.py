@@ -59,7 +59,7 @@ class ExecutionAttempt(CubeplexBase, OrgScopedMixin, table=True):
 
     @property
     def awaiting_result(self) -> bool:
-        return self.autonomous and bool(self.intent.get("awaited_task_id"))
+        return self.autonomous and bool(self.intent.get("awaited_task_ids"))
 
     @property
     def definition_id(self) -> str:

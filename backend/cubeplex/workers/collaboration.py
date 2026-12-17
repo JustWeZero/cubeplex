@@ -65,9 +65,21 @@ class ReadResult(BaseModel):
     offset: int = Field(default=0, ge=0)
 
 
-class DelegateTask(Assignment):
+class PlanStep(Assignment):
     reason: str = Field(default="", max_length=500, description="Public reason for this step")
     required: bool = Field(default=True, strict=True)
+
+
+class DelegateTask(PlanStep):
+    additional_steps: list[PlanStep] = Field(
+        default_factory=list,
+        max_length=31,
+        description=(
+            "Autonomous only. Submit independent steps together to run concurrently. "
+            "Use start_after or submit_after with earlier task IDs or $0 (first task), "
+            "$1 (first additional step), etc. for dependencies."
+        ),
+    )
     wake_on_result: bool = Field(
         default=False, strict=True, description="Resume for a read-only summary after completion."
     )
@@ -122,37 +134,57 @@ def collaboration_tools(lease: ExecutionLease, snapshot: LLMSnapshot) -> list[Ag
             scope, task = await owned(db, lease)
             _, source = await scope.load(task.id)
             if source.autonomous:
-                workers = await scope.workers(source)
-                worker = next((w for w in workers if w.id == args.agent_id), None)
-                if not worker or worker.kind not in {"native", "external"}:
-                    raise PermissionError("Autonomous delegation requires an authorized worker")
-                child = await dispatch_step(
-                    scope,
-                    task,
-                    args,
-                    snapshot,
-                    pending=source.intent.get("awaited_task_id"),
-                    external=worker.kind == "external",
-                    reason=args.reason,
-                    required=args.required,
-                )
+                workers = {w.id: w.kind for w in await scope.workers(source)}
+                children: list[dict[str, Any]] = []
+                pending = list(source.intent.get("awaited_task_ids", []))
+                aliases: dict[str, str] = {}
+                for step in [args, *args.additional_steps]:
+                    kind = workers.get(step.agent_id)
+                    if kind not in {"native", "external"}:
+                        raise PermissionError("Autonomous delegation requires an authorized worker")
+                    proposal = step.model_copy(
+                        update={
+                            "start_after": [aliases.get(k, k) for k in step.start_after],
+                            "submit_after": [aliases.get(k, k) for k in step.submit_after],
+                        }
+                    )
+                    child = await dispatch_step(
+                        scope,
+                        task,
+                        proposal,
+                        snapshot,
+                        external=kind == "external",
+                        reason=step.reason,
+                        required=step.required,
+                    )
+                    child_id = child["task_id"]
+                    aliases[f"${len(children)}"] = child_id
+                    children.append(child)
+                    if child["status"] not in {"completed", "failed", "cancelled"}:
+                        if child_id not in pending:
+                            await subscribe(scope, task.id, child_id, "result", 0)
+                            pending.append(child_id)
+                source.intent = {**source.intent, "awaited_task_ids": pending}
+                terminate = bool(pending)
             else:
-                job = args.model_dump(exclude={"wake_on_result", "reason", "required"})
+                if args.additional_steps:
+                    raise PermissionError("Batch delegation requires autonomous mode")
+                job = args.model_dump(
+                    exclude={"wake_on_result", "reason", "required", "additional_steps"}
+                )
                 for gate in ("start_after", "submit_after"):
                     job[gate] = sorted(set(job[gate]))
                 key = json.dumps([task.goal_revision, job], sort_keys=True).encode()
                 body = Delegate(client_message_id=sha256(key).hexdigest(), **job)
                 child = await handoff(scope, task.id, body, snapshot)
-            terminate = source.autonomous and child["status"] not in {
-                "completed",
-                "failed",
-                "cancelled",
-            }
-            if terminate or (not source.autonomous and args.wake_on_result):
-                await subscribe(scope, task.id, child["task_id"], "result", 0)
-            if terminate:
-                source.intent = {**source.intent, "awaited_task_id": child["task_id"]}
-        receipt = {key: child[key] for key in ("task_id", "agent_id", "status")}
+                if args.wake_on_result:
+                    await subscribe(scope, task.id, child["task_id"], "result", 0)
+                children = [child]
+                terminate = False
+        receipts = [
+            {key: item[key] for key in ("task_id", "agent_id", "status")} for item in children
+        ]
+        receipt = receipts[0] if len(receipts) == 1 else {"steps": receipts}
         return AgentToolResult(content=[TextContent(text=json.dumps(receipt))], terminate=terminate)
 
     return [
