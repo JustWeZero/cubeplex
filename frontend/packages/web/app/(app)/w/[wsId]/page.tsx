@@ -1,10 +1,15 @@
 'use client'
 
+import Link from 'next/link'
+import { useSuperagents } from '@/hooks/useSuperagents'
 import { use, useState, useCallback, useEffect } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 import {
   type AgentTarget,
+  type DirectModel,
+  useWorkspaceStore,
+  useAuthStore,
   createApiClient,
   useAttachmentStore,
   useConversationStore,
@@ -27,10 +32,33 @@ export default function WorkspaceHomePage({
 }: {
   params: Promise<{ wsId: string }>
 }): React.ReactElement {
-  const t = useTranslations('home')
   const { wsId } = use(params)
+  const user = useAuthStore((s) => s.user?.id)
+  const startAssistant = useSearchParams().get('multi_agent') === 'true'
+  return (
+    <Home
+      key={JSON.stringify([wsId, user, startAssistant])}
+      wsId={wsId}
+      startAssistant={startAssistant}
+    />
+  )
+}
+
+function Home({ wsId, startAssistant }: { wsId: string; startAssistant: boolean }) {
+  const t = useTranslations('home')
+  const admin = useWorkspaceStore((s) => s.workspaces.find((w) => w.id === wsId)?.role === 'admin')
+  const { assistants, ready, error, refresh } = useSuperagents(wsId)
+  const [selected, setSelected] = useState<string | null>(startAssistant ? null : '')
+  // Pin the initial selection even if the workspace default changes while composing.
+  if (selected === null && ready && !error && assistants.length) {
+    setSelected((assistants.find((a) => a.is_default) ?? assistants[0]).id)
+  }
+  const assistantId = selected ?? ''
+  const assistant = assistants.find((a) => a.id === assistantId)
+  const [busy, setBusy] = useState(false)
+  const [sending, setSending] = useState(false)
   const router = useRouter()
-  const multiAgent = useSearchParams().get('multi_agent') === 'true'
+  const multiAgent = !!assistantId || (startAssistant && selected === null)
   const [unavailable, setUnavailable] = useState(false)
   const { create: createConversation, rename: renameConversation } = useConversationStore()
   const send = useMessageStore((s) => s.send)
@@ -47,22 +75,28 @@ export default function WorkspaceHomePage({
     if (draftConvId) return draftConvId
     const client = createApiClient('')
     client.setWorkspaceId(wsId)
+    if (multiAgent && !assistant) throw new Error(t('multiAgentUnavailable'))
+    setBusy(true)
+    setSelected(assistantId)
     const convo = await createConversation(client, '', {
       draft: true,
-      ...(multiAgent ? { multiAgent } : {}),
-    }).catch((error: unknown) => {
-      if (multiAgent) setUnavailable(true)
-      throw error
+      ...(multiAgent ? { multiAgent, superagentId: assistantId } : {}),
     })
+      .catch((error: unknown) => {
+        if (multiAgent) setUnavailable(true)
+        throw error
+      })
+      .finally(() => setBusy(false))
     useConversationStore.setState({ activeId: convo.id })
     setDraftConvId(convo.id)
     return convo.id
-  }, [draftConvId, wsId, createConversation, multiAgent])
+  }, [draftConvId, wsId, createConversation, multiAgent, assistant, assistantId, t])
 
   const handleSubmit = async (
     content: string,
     _files: File[],
     target?: AgentTarget,
+    model?: DirectModel,
   ): Promise<void> => {
     const client = createApiClient('')
     client.setWorkspaceId(wsId)
@@ -70,9 +104,14 @@ export default function WorkspaceHomePage({
       // The home page bypasses InputBar's normal send path. Fail closed only
       // once the presets endpoint has confirmed there are no usable choices.
       const currentSelection = getPresetSelectionStore(wsId).getState()
-      if (currentSelection.presetFetchStatus === 'ready' && currentSelection.presets.length === 0) {
+      if (
+        !multiAgent &&
+        currentSelection.presetFetchStatus === 'ready' &&
+        currentSelection.presets.length === 0
+      ) {
         return
       }
+      setSending(true)
       const convId = await ensureConversation()
 
       const stagingItems = useAttachmentStore.getState().staging[convId] ?? []
@@ -117,11 +156,12 @@ export default function WorkspaceHomePage({
       // and looked correct, which made the bug look like "the model picked
       // a different mode between turns."
       const selection = getPresetSelectionStore(wsId).getState()
-      const sendOptions = {
-        ...(target ? { target } : {}),
-        model_key: validatedModelKey(selection),
-        reasoning: reasoningFromThinking(selection.thinking),
-      }
+      const sendOptions = multiAgent
+        ? { multiAgent, ...(target ? { target } : { model }) }
+        : {
+            model_key: validatedModelKey(selection),
+            reasoning: reasoningFromThinking(selection.thinking),
+          }
       const sent = send(client, convId, content, attachedIds, optimisticAttachments, sendOptions)
       if (multiAgent) await sent
       else
@@ -133,30 +173,89 @@ export default function WorkspaceHomePage({
       // The composer already holds the user's choice for this brand-new
       // conversation; tell the conversation page to skip its open-sync so a
       // not-yet-committed model_setting read doesn't reset the picker.
-      markConversationLocallyCreated(convId)
+      if (!multiAgent) markConversationLocallyCreated(convId)
       router.push(`/w/${wsId}/conversations/${convId}`)
     } catch (err) {
       console.error('Failed to create conversation:', err)
       // Rethrow so InputBar's handleSubmit doesn't clear the composer on a
       // failed send — the user's message would otherwise silently vanish.
       throw err
+    } finally {
+      setSending(false)
     }
   }
 
   return (
     <AppShell headerVariant="minimal" conversationId={draftConvId ?? undefined}>
       <div className="flex-1 flex flex-col items-center justify-center gap-8 px-4 pb-12">
-        <div className="text-center">
+        <div className="max-w-full text-center">
           <CubePlexLogo className="mb-3" markClassName="size-11" wordmarkClassName="text-2xl" />
           <p className="text-sm text-muted-foreground">
             {multiAgent ? t('multiAgent') : t('subtitle')}
           </p>
-          {multiAgent && unavailable && <p role="alert">{t('multiAgentUnavailable')}</p>}
+          <select
+            aria-label="SuperAgent"
+            disabled={busy || sending}
+            className="mt-3 max-w-full rounded-md border bg-background p-2 text-sm"
+            value={selected ?? 'pending'}
+            onChange={(e) => {
+              setSelected(e.target.value)
+              setDraftConvId(null)
+              setUnavailable(false)
+            }}
+          >
+            {selected === null && (
+              <option value="pending" disabled>
+                SuperAgent
+              </option>
+            )}
+            <option value="">{t('regular')}</option>
+            {assistantId && !assistant && (
+              <option disabled value={assistantId}>
+                {t('multiAgentUnavailable')}
+              </option>
+            )}
+            {assistants.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
+          </select>
+          {error || unavailable || (assistantId && !assistant) ? (
+            <button
+              type="button"
+              className="block text-sm text-destructive"
+              onClick={() =>
+                void refresh().then(
+                  () => setUnavailable(false),
+                  () => setUnavailable(true),
+                )
+              }
+            >
+              {t('multiAgentUnavailable')}
+            </button>
+          ) : (
+            ready &&
+            !assistants.length && (
+              <p className="mt-2 text-sm text-muted-foreground">
+                {admin ? (
+                  <Link className="underline" href={'/w/' + wsId + '/agents/new-supervisor/edit'}>
+                    {t('createAssistant')}
+                  </Link>
+                ) : (
+                  t('emptyAssistants')
+                )}
+              </p>
+            )
+          )}
         </div>
         {/* Home composer stays the pre-widen max-w-2xl; conversation pages use
             the wider CHAT_COLUMN_CLASS from InputBar itself. */}
         <div className="w-full max-w-2xl">
           <InputBar
+            isLoading={busy}
+            key={assistantId}
+            assistant={assistant}
             multiAgent={multiAgent}
             conversationId={draftConvId ?? undefined}
             onCreateConversation={ensureConversation}

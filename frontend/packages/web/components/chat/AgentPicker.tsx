@@ -30,7 +30,8 @@ export function AgentPicker({
         )}
         {agents.map((a) => (
           <option key={a.id} value={a.id}>
-            {a.name}
+            @{a.name}
+            {a.kind === 'external' && ' · ' + t('externalTarget')}
           </option>
         ))}
       </select>

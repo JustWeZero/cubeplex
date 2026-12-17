@@ -404,6 +404,9 @@ async def test_pinned_conversation(
     second = await admin.post(url, json={**body, "model": {**model, "max_tokens": 256}})
     assert second.status_code == 200, second.text
     assert second.json()["instance_id"] != first.json()["instance_id"]
+    detail = f"{conv}/{created.json()['id']}"
+    assert (await member.get(detail)).json()["member_model"]["max_tokens"] == 128
+    assert (await admin.get(detail)).json()["member_model"]["max_tokens"] == 256
     assert (await member.post(url, json={**body, "inputs": {"x": 1}})).status_code == 409
     single = (await member.post(conv)).json()
     assert (await member.post(f"{conv}/{single['id']}/messages", json=body)).status_code == 409

@@ -1,32 +1,37 @@
 import { useState } from 'react'
 import useSWR from 'swr'
 import { useAuthStore, type AgentTarget } from '@cubeplex/core'
-import { agentApi } from '@/lib/api/agents'
+import type { Assistant, WorkerChoice } from './useSuperagents'
+import { agentApi, profileRequest } from '@/lib/api/agents'
 
 export function useAgentTarget(
   wsId?: string | null,
   cid?: string,
   last?: { agent_id?: string; instance_id: string | null },
+  assistant?: Assistant,
 ) {
   const user = useAuthStore((s) => s.user?.id)
-  const scope = JSON.stringify([wsId, user, cid])
+  const scope = JSON.stringify([wsId, user, cid, assistant?.id])
   const [choice, setChoice] = useState<{ scope: string; value?: AgentTarget }>()
   const { data, error, mutate } = useSWR(
-    wsId && user ? ['agentTargets', scope, last?.instance_id] : null,
+    wsId && user && assistant
+      ? ['agentTargets', scope, assistant.active_revision_id, last?.instance_id]
+      : null,
     async () => {
       const api = agentApi(wsId!)
-      const [agents, instances] = await Promise.all([api.list(), cid ? api.instances(cid) : []])
-      return {
-        agents: agents.filter(
-          (a) =>
-            a.enabled &&
-            a.active_revision_id &&
-            (!a.allowed_user_ids?.length || (!!user && a.allowed_user_ids.includes(user))),
+      const [agents, instances] = await Promise.all([
+        profileRequest<WorkerChoice[]>(
+          '/api/v1/ws/' +
+            encodeURIComponent(wsId!) +
+            '/superagents/' +
+            encodeURIComponent(assistant!.id) +
+            '/workers',
         ),
-        instances,
-      }
+        cid ? api.instances(cid) : [],
+      ])
+      return { agents, instances }
     },
-    { shouldRetryOnError: false },
+    { refreshInterval: 30000, shouldRetryOnError: false },
   )
   const target: AgentTarget | undefined =
     choice?.scope === scope

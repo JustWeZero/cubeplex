@@ -4,6 +4,8 @@ export interface Conversation {
   id: string
   title: string
   multi_agent?: boolean
+  superagent_id?: string | null
+  member_model?: import('../api/superagentModels').DirectModel | null
   is_pinned: boolean
   topic_id?: string | null
   is_group_chat: boolean

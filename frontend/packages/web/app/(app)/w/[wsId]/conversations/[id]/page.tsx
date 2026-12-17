@@ -24,6 +24,7 @@ import {
   getPresetSelectionStore,
 } from '@/lib/stores/preset-selection'
 
+import { useSuperagents } from '@/hooks/useSuperagents'
 import { AppShell } from '@/components/layout/AppShell'
 import { MessageList } from '@/components/chat/MessageList'
 import { ConversationTaskProgress } from '@/components/chat/TaskProgressStrip'
@@ -55,6 +56,10 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
   const execution = useMessageStore((s) => s.executions[conversationId])
   const [host, setHost] = useState<HTMLDivElement | null>(null)
   const queued = execution?.active_runs.filter((run) => run.status === 'queued').length ?? 0
+  const [metadata, setMetadata] = useState<Conversation>()
+  const bound = metadata?.id === conversationId ? metadata : undefined
+  const { assistants } = useSuperagents(bound?.multi_agent ? wsId : undefined)
+  const assistant = assistants.find((a) => a.id === bound?.superagent_id)
   const modelSyncPending = syncedConvId !== conversationId
 
   const client = useMemo(() => {
@@ -121,8 +126,9 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
           if (cancelled) return
           // Anchor the sidebar to this conversation's topic so it can
           // auto-expand even when the conversation is outside the flat list.
+          setMetadata(convo)
           setActiveTopic(convo.topic_id ?? null)
-          if (!consumeLocallyCreatedConversation(conversationId)) {
+          if (!convo.multi_agent && !consumeLocallyCreatedConversation(conversationId)) {
             const store = getPresetSelectionStore(wsId).getState()
             if (store.modelKey === before.modelKey && store.thinking === before.thinking) {
               store.setModelKey(convo.model_key ?? null)
@@ -248,6 +254,7 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
                 })}
               </p>
               <ExecutionTasks
+                assistant={assistant}
                 key={conversationId}
                 host={host}
                 execution={execution}
@@ -290,7 +297,10 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
         <ConversationTaskProgress conversationId={conversationId} />
         <div className="py-3">
           <InputBar
-            multiAgent={!!execution}
+            key={JSON.stringify([conversationId, userId])}
+            assistant={assistant}
+            memberModel={bound?.member_model}
+            multiAgent={bound?.multi_agent ?? !!execution}
             conversationId={conversationId}
             modelSyncPending={modelSyncPending}
           />

@@ -9,6 +9,10 @@ CubePlex lets you choose which AI model powers each message. Different models ha
 
 ## Models in SuperAgent conversations
 
+On the workspace home page, keep **Regular chat** or select a published assistant from **SuperAgent**. The **SuperAgents** sidebar link starts with the workspace default if you can use it. If none are available, workspace administrators can create one in Agent Center. Members can contact an administrator. Choose the assistant before uploading a file. The first upload creates a draft bound to that assistant. Switching assistants starts a new conversation, so add the files again.
+
+Choose a **Supervisor model** and send a message. Reloading restores the bound assistant and your last submitted model in that conversation. Changing workspaces or another member sending a message leaves your selection intact. To address a Worker directly, select **@name** in the specialist list. **External** means the task goes to the configured external service. Addressing a Worker leaves your supervisor model unchanged. If access changes and a target becomes unavailable, refresh and choose again.
+
 Create a conversation with `POST /api/v1/ws/{workspace_id}/conversations?multi_agent=true&superagent_id=…`. If you omit the ID, you need access to a published default assistant. Otherwise the API returns 409 and asks you to choose one. Start a new conversation to switch assistants.
 
 When sending a message, set `model` to an object with `provider_id` and `model_id` from the workspace’s verified model list. You can also include supported `temperature`, `max_tokens` and `reasoning_mode` settings. No preset is required. Your choice applies to your subsequent supervisor tasks in that conversation. Other participants and Workers keep their own settings. To address a Worker, use `agent_id` and optional `inputs` without a model override.

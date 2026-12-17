@@ -1,6 +1,8 @@
 'use client'
 
 import { useState, useRef, useEffect, useCallback, useMemo, useId } from 'react'
+import Link from 'next/link'
+import type { Assistant } from '@/hooks/useSuperagents'
 import { useRouter } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 import { useShallow } from 'zustand/react/shallow'
@@ -13,6 +15,8 @@ import {
   compactConversation,
   ApiError,
   type AgentTarget,
+  type DirectModel,
+  fetchSuperagentModels,
   type Message,
   type SkillSummary,
 } from '@cubeplex/core'
@@ -63,7 +67,14 @@ type ComposerPanel = 'slash' | 'plus' | 'skills' | 'mcp' | null
 interface InputBarProps {
   conversationId?: string
   multiAgent?: boolean
-  onSubmit?: (content: string, files: File[], target?: AgentTarget) => void | Promise<void>
+  assistant?: Assistant
+  memberModel?: DirectModel | null
+  onSubmit?: (
+    content: string,
+    files: File[],
+    target?: AgentTarget,
+    model?: DirectModel,
+  ) => void | Promise<void>
   onCreateConversation?: () => Promise<string>
   isLoading?: boolean
   // True while the opened conversation's stored model selection is still being
@@ -81,6 +92,8 @@ function isInteractiveTarget(target: EventTarget): boolean {
 export function InputBar({
   conversationId,
   multiAgent = false,
+  assistant,
+  memberModel,
   onSubmit,
   onCreateConversation,
   isLoading = false,
@@ -115,8 +128,22 @@ export function InputBar({
     multiAgent ? workspaceId : null,
     onSubmit ? undefined : conversationId,
     last,
+    assistant,
   )
   const target = multiAgent ? picker.target : undefined
+  const homeT = useTranslations('home')
+  const [override, setOverride] = useState<DirectModel>()
+  const { data: choices, error: modelsError } = useSWR(
+    assistant && workspaceId ? ['chatModels', workspaceId, assistant.id] : null,
+    () => fetchSuperagentModels(createApiClient(''), workspaceId!),
+    { refreshInterval: 30000 },
+  )
+  const model = override ?? memberModel ?? assistant?.model
+  const validModel =
+    !modelsError &&
+    choices?.some(
+      (choice) => choice.model_id === model?.model_id && choice.provider_id === model.provider_id,
+    )
   const agentsT = useTranslations('specialists')
   // Keep subscriptions unconditional: tests and non-workspace shells may have
   // no workspace id, but a workspace composer still needs fresh preset state.
@@ -126,8 +153,9 @@ export function InputBar({
   )
   const presetFetchStatus = presetStore((s) => s.presetFetchStatus)
   const presets = presetStore((s) => s.presets)
-  const noUsablePresets =
-    Boolean(workspaceId) && presetFetchStatus === 'ready' && presets.length === 0
+  const selectionBlocked = multiAgent
+    ? !assistant || (!target && !validModel)
+    : Boolean(workspaceId) && presetFetchStatus === 'ready' && presets.length === 0
   const requestOpenShare = useComposerChromeStore((s) => s.requestOpenShare)
   const requestRename = useComposerChromeStore((s) => s.requestRename)
   const consumeRenameRequest = useComposerChromeStore((s) => s.consumeRenameRequest)
@@ -265,7 +293,7 @@ export function InputBar({
       isCancelling ||
       isCompacting ||
       modelSyncPending ||
-      noUsablePresets ||
+      selectionBlocked ||
       !canSendPayload
     )
       return
@@ -275,7 +303,8 @@ export function InputBar({
     try {
       setIsHandlingSubmit(true)
       if (onSubmit) {
-        if (target) await onSubmit(submittedText, [...pendingFiles], target)
+        if (multiAgent)
+          await onSubmit(submittedText, [...pendingFiles], target, target ? undefined : override)
         else await onSubmit(submittedText, [...pendingFiles])
         setContent('')
         setPendingFiles([])
@@ -325,7 +354,7 @@ export function InputBar({
         submittedText,
         ids,
         optimisticAttachments,
-        target ? { target } : sendOptions,
+        multiAgent ? { multiAgent, ...(target ? { target } : { model: override }) } : sendOptions,
       )
       if (multiAgent) {
         clearStaging(conversationId!)
@@ -388,7 +417,7 @@ export function InputBar({
       workspaceId: workspaceId ?? null,
       isStreaming: messageIsStreaming,
       effortAvailable: Boolean(workspaceId),
-      modelPickerAvailable: Boolean(workspaceId),
+      modelPickerAvailable: !multiAgent && Boolean(workspaceId),
       compactAvailable: !isCompacting,
       cancelStream: (id: string) => {
         const client = createApiClient('')
@@ -461,6 +490,7 @@ export function InputBar({
     [
       conversationId,
       workspaceId,
+      multiAgent,
       messageIsStreaming,
       isCompacting,
       cancelStream,
@@ -661,7 +691,43 @@ export function InputBar({
 
   return (
     <div className={cn(CHAT_COLUMN_CLASS, 'pb-[env(safe-area-inset-bottom)]')}>
-      {multiAgent && <AgentPicker picker={picker} disabled={isHandlingSubmit} />}
+      {multiAgent && (
+        <div className="flex flex-wrap items-center gap-2 pb-2 text-sm">
+          {!onSubmit && (
+            <>
+              <span>{assistant?.name ?? homeT('multiAgentUnavailable')}</span>
+              <Link className="text-primary underline" href={'/w/' + workspaceId}>
+                {homeT('changeAssistant')}
+              </Link>
+            </>
+          )}
+          <AgentPicker picker={picker} disabled={isHandlingSubmit} />
+          {!target && assistant && (
+            <select
+              className="max-w-full rounded-md border bg-background px-2 py-1"
+              aria-label={homeT('directModel')}
+              disabled={isHandlingSubmit}
+              value={validModel ? model?.model_id : ''}
+              onChange={(e) => {
+                const selected = choices?.find((choice) => choice.model_id === e.target.value)
+                if (selected)
+                  setOverride({ provider_id: selected.provider_id, model_id: selected.model_id })
+              }}
+            >
+              {!validModel && (
+                <option value="" disabled>
+                  {homeT('missingModel')}
+                </option>
+              )}
+              {choices?.map((choice) => (
+                <option value={choice.model_id} key={choice.model_id}>
+                  {choice.provider_name} · {choice.display_name}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      )}
       {conversationId && <PendingSteers conversationId={conversationId} />}
       {conversationId && <UploadDropzone conversationId={conversationId} />}
       {conversationId && <AttachmentChips conversationId={conversationId} />}
@@ -762,7 +828,7 @@ export function InputBar({
         }
         rightActions={
           <>
-            {workspaceId && !target && (
+            {workspaceId && !multiAgent && (
               <ModelPicker
                 wsId={workspaceId}
                 open={modelPickerOpen}
@@ -784,7 +850,7 @@ export function InputBar({
                   uploadInFlight ||
                   isCancelling ||
                   isCompacting ||
-                  (!shouldSteer && (modelSyncPending || noUsablePresets))
+                  (!shouldSteer && (modelSyncPending || selectionBlocked))
                 }
                 active={canSendPayload && !isCancelling && !isCompacting}
                 loading={isSubmitting}

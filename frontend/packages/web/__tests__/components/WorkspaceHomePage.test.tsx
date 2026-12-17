@@ -47,8 +47,17 @@ vi.mock('@cubeplex/core', () => {
     ApiError: class ApiError extends Error {},
     createApiClient: () => ({
       setWorkspaceId: storeMocks.setWorkspaceId,
-      get: async () =>
-        Response.json([{ id: 'expert', name: 'Analyst', enabled: true, active_revision_id: 'v1' }]),
+      get: async (path: string) =>
+        path.endsWith('/workers')
+          ? Response.json([{ id: 'expert', name: 'Analyst', kind: 'external' }])
+          : Response.json([
+              {
+                id: 'writer',
+                name: 'Writer',
+                available: true,
+                model: { provider_id: 'p', model_id: 'm' },
+              },
+            ]),
     }),
     useAttachmentStore,
     useConversationStore: Object.assign(
@@ -83,6 +92,11 @@ vi.mock('@cubeplex/core', () => {
         }),
       { getState: () => ({ close: storeMocks.closePanel }) },
     ),
+    useWorkspaceStore: () => false,
+    fetchSuperagentModels: async () => [
+      { provider_id: 'p', model_id: 'm', display_name: 'Default' },
+      { provider_id: 'p', model_id: 'other', display_name: 'Other' },
+    ],
     useAuthStore: () => 'user',
     useMessageStore: (
       selector: (state: {
@@ -173,15 +187,17 @@ describe('WorkspaceHomePage', () => {
   })
 
   it('opens a worker conversation only after the first turn is accepted', async () => {
-    storeMocks.search = 'multi_agent=true'
     const admission = Promise.withResolvers<void>()
     storeMocks.send.mockReturnValueOnce(admission.promise)
     await act(async () => {
       renderWithIntl(<WorkspaceHomePage params={Promise.resolve({ wsId: 'ws-1' })} />)
     })
+    const assistant = await screen.findByRole('combobox', { name: 'SuperAgent' })
+    await screen.findByRole('option', { name: 'Writer' })
+    fireEvent.change(assistant, { target: { value: 'writer' } })
     const input = await screen.findByTestId('chat-input')
     const role = await screen.findByRole('combobox', { name: en.specialists.role })
-    await screen.findByRole('option', { name: 'Analyst' })
+    await screen.findByRole('option', { name: /Analyst.*External/ })
     fireEvent.change(role, { target: { value: 'expert' } })
     fireEvent.change(screen.getByRole('combobox', { name: en.specialists.instance }), {
       target: { value: 'new' },
@@ -192,7 +208,9 @@ describe('WorkspaceHomePage', () => {
     expect(storeMocks.createConversation).toHaveBeenCalledWith(expect.anything(), '', {
       draft: true,
       multiAgent: true,
+      superagentId: 'writer',
     })
+    expect(storeMocks.send.mock.calls[0][5]).not.toHaveProperty('model')
     expect(storeMocks.send.mock.calls[0][5].target).toEqual({
       agent_id: 'expert',
       instance_policy: 'new',
@@ -202,6 +220,45 @@ describe('WorkspaceHomePage', () => {
     await waitFor(() =>
       expect(storeMocks.push).toHaveBeenCalledWith('/w/ws-1/conversations/conv-1'),
     )
+  })
+
+  it('binds the first attachment and direct model to the same draft without presets', async () => {
+    let view!: ReturnType<typeof render>
+    await act(async () => {
+      view = renderWithIntl(<WorkspaceHomePage params={Promise.resolve({ wsId: 'ws-1' })} />)
+    })
+    await screen.findByRole('option', { name: 'Writer' })
+    fireEvent.change(screen.getByLabelText('SuperAgent'), { target: { value: 'writer' } })
+    await screen.findByRole('option', { name: /Other/ })
+    fireEvent.change(screen.getByLabelText('Supervisor model'), { target: { value: 'other' } })
+    act(() => getPresetSelectionStore('ws-1').setState({ presetFetchStatus: 'ready' }))
+    const file = new File(['hello'], 'hello.txt', { type: 'text/plain' })
+    fireEvent.change(view.container.querySelector('input[type="file"]')!, {
+      target: { files: [file] },
+    })
+    await waitFor(() =>
+      expect(storeMocks.upload).toHaveBeenCalledWith(expect.anything(), 'conv-1', [file]),
+    )
+    fireEvent.click(screen.getByTestId('send-button'))
+    await waitFor(() =>
+      expect(storeMocks.send).toHaveBeenCalledWith(
+        expect.anything(),
+        'conv-1',
+        '',
+        ['file-1'],
+        [],
+        {
+          multiAgent: true,
+          model: { provider_id: 'p', model_id: 'other' },
+        },
+      ),
+    )
+    expect(storeMocks.createConversation).toHaveBeenCalledOnce()
+    expect(storeMocks.createConversation).toHaveBeenCalledWith(expect.anything(), '', {
+      draft: true,
+      multiAgent: true,
+      superagentId: 'writer',
+    })
   })
 
   it('eagerly creates a draft conversation on file pick and uploads to it', async () => {

@@ -358,6 +358,8 @@ export interface MessageStore {
     attachments?: import('../types').MessageAttachment[],
     options?: {
       target?: AgentTarget
+      model?: import('../api/superagentModels').DirectModel
+      multiAgent?: boolean
       model_key?: string | null
       reasoning?: ReasoningControl | null
     },
@@ -3379,6 +3381,8 @@ export const useMessageStore = create<MessageStore>((set, get) => ({
     attachments?: import('../types').MessageAttachment[],
     options?: {
       target?: AgentTarget
+      model?: import('../api/superagentModels').DirectModel
+      multiAgent?: boolean
       model_key?: string | null
       reasoning?: ReasoningControl | null
     },
@@ -3387,16 +3391,17 @@ export const useMessageStore = create<MessageStore>((set, get) => ({
       throw new ApiError('Previous turn is still finishing.', 409, 'active_run_conflict', null)
     }
     const workerConversation =
+      options?.multiAgent ||
       get().executions[conversationId] ||
       useConversationStore.getState().conversations.find((c) => c.id === conversationId)
         ?.multi_agent
-    if (options?.target && !workerConversation)
+    if ((options?.target || options?.model) && !workerConversation)
       throw new ApiError('Invalid conversation', 409, 'invalid_target', null)
     if (workerConversation) {
       const epoch = accessEpoch.get(conversationId)
       const user = useAuthStore.getState().user?.id
       await startMessageRun(client, conversationId, content, attachmentIds, {
-        ...(options?.target ?? options),
+        ...(options?.target ?? (options?.multiAgent ? { model: options.model } : options)),
         client_message_id: globalThis.crypto.randomUUID(),
       })
       if (epoch === accessEpoch.get(conversationId) && user === useAuthStore.getState().user?.id) {
