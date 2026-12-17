@@ -73,6 +73,9 @@ export interface ProfileDraft {
   model?: import('@cubeplex/core').DirectModel | null
   connection_id?: string
   worker_ids?: string[]
+  tools?: string[]
+  input_schema?: { properties?: Record<string, unknown> }
+  output_schema?: { properties?: Record<string, unknown> }
   avatar?: string
   env_ids?: string[]
   skill_version_ids?: string[]
@@ -85,6 +88,7 @@ export interface ProfileRecord {
   name: string
   description?: string
   active_revision_id: string | null
+  input_fields?: string[]
   draft_version?: number
   revisions?: (ManagedAgent['revisions'][number] & {
     version_name?: string

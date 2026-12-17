@@ -1,6 +1,8 @@
 'use client'
 
-import { useState } from 'react'
+import { CandidateBoard } from './CandidateBoard'
+import { DraftConflict, profileRequest } from '@/lib/api/agents'
+import { useState, useRef, useEffect } from 'react'
 import { useTranslations } from 'next-intl'
 import { ProfileResources } from './ProfileResources'
 import { selectDirectModel, type GenerationParameters, type SuperagentModel } from '@cubeplex/core'
@@ -65,6 +67,8 @@ export function ProfileEditor({
   connections,
   workers,
   save,
+  onSaved,
+  done,
 }: {
   root: string
   id?: string
@@ -73,6 +77,8 @@ export function ProfileEditor({
   models: SuperagentModel[]
   connections: Option[]
   workers: ProfileRecord[]
+  onSaved?: (saved: ProfileRecord) => void
+  done?: () => void
   save: (body: ProfileDraft, version?: number) => void
 }) {
   const t = useTranslations('agentCenter')
@@ -85,44 +91,40 @@ export function ProfileEditor({
   const [current, setCurrent] = useState(selected)
   const model = models[current]
   const params = selected === current ? draft?.model : null
-  return (
-    <form
-      className="grid gap-4"
-      onSubmit={(e) => {
-        e.preventDefault()
-        const form = new FormData(e.currentTarget)
-        const value = (key: string) => String(form.get(key) ?? '').trim()
-        const body: ProfileDraft = {
-          ...draft,
-          name: value('name'),
-          avatar: value('avatar'),
-          description: value('description'),
-          policy: audience(form),
-        }
-        if (kind === 'external') body.connection_id = value('connection')
-        else {
-          body.system_prompt = value('prompt')
-          body.model = selectDirectModel(model, {
-            temperature: value('temperature') ? Number(value('temperature')) : undefined,
-            max_tokens: value('tokens') ? Number(value('tokens')) : undefined,
-            reasoning_mode: (value('reasoning') ||
-              undefined) as GenerationParameters['reasoning_mode'],
-          })
-          body.mcp_tools = form.getAll('mcp').map((v) => JSON.parse(String(v)))
-          body.skill_version_ids = form.getAll('skills').map(String)
-          body.env_ids = form.getAll('env').map(String)
-          if (kind === 'supervisor') {
-            body.worker_ids = form.getAll('workers').map(String)
-            body.dispatch_mode = value('dispatch') as ProfileDraft['dispatch_mode']
-          }
-        }
-        save(body, source?.draft_version)
-      }}
-    >
+  const [ids, setIds] = useState(draft?.worker_ids ?? [])
+  const [name, setName] = useState(draft?.name ?? '')
+  const [version, setVersion] = useState(source?.draft_version)
+  const [changes, mark] = useState(0)
+  const [saved, ack] = useState(0)
+  const [saving, setSaving] = useState<'manual' | 'auto' | null>(null)
+  const [failure, fail] = useState('')
+  const [remote, compare] = useState<ProfileRecord>()
+  const auto = kind === 'supervisor' && !!source && version !== undefined
+  const pending = auto && changes !== saved
+  const formRef = useRef<HTMLFormElement>(null)
+  const submitRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!pending || saving || failure) return
+    const timer = setTimeout(() => {
+      const form = formRef.current
+      if (form?.checkValidity() && submitRef.current) form.requestSubmit(submitRef.current)
+    }, 450)
+    return () => clearTimeout(timer)
+  }, [pending, changes, saving, failure])
+  useEffect(() => {
+    if (!pending && !saving) return
+    function warn(e: BeforeUnloadEvent) {
+      e.preventDefault()
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [pending, saving])
+  const fields = (
+    <>
       {kind === 'supervisor' && (
         <label>
           {t('dispatch')}
-          {source && ' · ' + t('draftNumber', { version: source.draft_version ?? 1 })}
+          {source && ' · ' + t('draftNumber', { version: version ?? 1 })}
           <select
             className={selectClass}
             name="dispatch"
@@ -234,34 +236,129 @@ export function ProfileEditor({
             </div>
           )}
           <ProfileResources root={root} id={id} draft={draft} />
-          {kind === 'supervisor' && (
-            <fieldset className="grid gap-2">
-              <legend>{t('workerAgents')}</legend>
-              {workers.map((w) => (
-                <label key={w.id}>
-                  <input
-                    type="checkbox"
-                    name="workers"
-                    value={w.id}
-                    defaultChecked={draft?.worker_ids?.includes(w.id)}
-                  />{' '}
-                  {w.name}
-                </label>
-              ))}
-              {draft?.worker_ids
-                ?.filter((id) => !workers.some((w) => w.id === id))
-                .map((id) => (
-                  <label key={id}>
-                    <input type="checkbox" name="workers" value={id} defaultChecked />{' '}
-                    {t('unavailable')} · {id}
-                  </label>
-                ))}
-            </fieldset>
-          )}
         </>
       )}
       <AudienceFields policy={draft?.policy} />
-      <Button>{t('save')}</Button>
+    </>
+  )
+  return (
+    <form
+      ref={formRef}
+      className="grid min-w-0 gap-4"
+      onChange={(e) => {
+        if (e.target instanceof HTMLInputElement && e.target.name === 'name')
+          setName(e.target.value)
+        if (auto && e.target.getAttribute('name')) mark((n) => n + 1)
+      }}
+      onSubmit={async (e) => {
+        e.preventDefault()
+        if (saving) return
+        const submitter = (e.nativeEvent as SubmitEvent).submitter
+        if (remote && !submitter?.hasAttribute('data-replace')) return
+        const manual = submitter !== submitRef.current
+        const form = new FormData(e.currentTarget)
+        const value = (key: string) => String(form.get(key) ?? '').trim()
+        const body: ProfileDraft = {
+          ...draft,
+          name: value('name'),
+          avatar: value('avatar'),
+          description: value('description'),
+          policy: audience(form),
+        }
+        if (kind === 'external') body.connection_id = value('connection')
+        else {
+          body.system_prompt = value('prompt')
+          body.model = selectDirectModel(model, {
+            temperature: value('temperature') ? Number(value('temperature')) : undefined,
+            max_tokens: value('tokens') ? Number(value('tokens')) : undefined,
+            reasoning_mode: (value('reasoning') ||
+              undefined) as GenerationParameters['reasoning_mode'],
+          })
+          body.mcp_tools = form.getAll('mcp').map((v) => JSON.parse(String(v)))
+          body.skill_version_ids = form.getAll('skills').map(String)
+          body.env_ids = form.getAll('env').map(String)
+          if (kind === 'supervisor') {
+            body.worker_ids = ids
+            body.dispatch_mode = value('dispatch') as ProfileDraft['dispatch_mode']
+          }
+        }
+
+        if (!auto) {
+          if (source) save(body, version)
+          else save(body)
+          return
+        }
+        const path = root + '/superagents'
+        setSaving(manual ? 'manual' : 'auto')
+        fail('')
+        try {
+          const result = await profileRequest<ProfileRecord>(
+            path + '/' + source.id + '/draft',
+            'PUT',
+            body,
+            remote?.draft_version ?? version,
+          )
+          setVersion(result.draft_version)
+          compare(undefined)
+          ack(changes)
+          onSaved?.(result)
+          if (manual) done?.()
+        } catch (err) {
+          if (err instanceof DraftConflict) {
+            fail(t('draftChanged'))
+            compare(undefined)
+            const rows = await profileRequest<ProfileRecord[]>(
+              path + (root === '/api/v1/admin' ? '' : '/manage'),
+            ).catch(() => [])
+            compare(rows.find((r) => r.id === source.id))
+          } else fail(t('saveFailed'))
+        } finally {
+          setSaving(null)
+        }
+      }}
+    >
+      <fieldset disabled={saving === 'manual'} className="grid min-w-0 gap-4">
+        {kind === 'supervisor' ? (
+          <CandidateBoard
+            workers={workers}
+            name={name}
+            ids={ids}
+            onChange={(next) => {
+              setIds(next)
+              mark((n) => n + 1)
+            }}
+          >
+            {fields}
+          </CandidateBoard>
+        ) : (
+          fields
+        )}
+      </fieldset>
+      {auto && (
+        <p role="status">
+          {saving ? t('saving') : pending ? t('pending') : t('draftNumber', { version: version! })}
+        </p>
+      )}
+      {failure && (
+        <p role="alert" className="text-destructive">
+          {failure}
+        </p>
+      )}
+      {remote && (
+        <details open>
+          <summary>
+            {t('serverCopy')} · {t('draftNumber', { version: remote.draft_version! })}
+          </summary>
+          <pre className="max-h-64 overflow-auto text-xs">
+            {JSON.stringify(remote.draft, null, 2)}
+          </pre>
+        </details>
+      )}
+      {remote && <button hidden type="submit" disabled />}
+      <Button disabled={!!saving} data-replace={remote ? 'true' : undefined}>
+        {t(remote ? 'replaceDraft' : 'save')}
+      </Button>
+      <button ref={submitRef} hidden type="submit" disabled={!!failure} />
     </form>
   )
 }

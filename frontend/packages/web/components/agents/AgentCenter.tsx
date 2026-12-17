@@ -21,6 +21,7 @@ import { RailCard } from '@/components/shared/RailCard'
 import { SectionHeader } from '@/components/shared/SectionHeader'
 import { ConnectionEditor, type Connection, checkLabel } from './ConnectionEditor'
 import { Distribution } from './Distribution'
+import { CandidateBoard, PublishedCandidates } from './CandidateBoard'
 import { AudienceFields, audience, ProfileEditor, selectClass, type Option } from './ProfileEditor'
 
 type Selection = { id?: string; edit?: boolean }
@@ -360,7 +361,7 @@ function CatalogView(props: CatalogProps) {
     <fieldset
       key={[id, generation].join('/')}
       disabled={busy}
-      className="grid h-fit w-full min-w-0 max-w-3xl gap-4 break-words p-6 text-sm"
+      className="grid h-fit w-full min-w-0 max-w-7xl gap-4 break-words p-6 text-sm"
     >
       {failure && (
         <p role="alert" className="text-destructive">
@@ -385,6 +386,19 @@ function CatalogView(props: CatalogProps) {
           models={models}
           workers={workers}
           connections={connections}
+          onSaved={(saved) =>
+            void mutate(
+              (current) =>
+                current && {
+                  ...current,
+                  rows: current.rows.map((item) =>
+                    item.id === saved.id ? { ...item, ...saved } : item,
+                  ),
+                },
+              { revalidate: false },
+            )
+          }
+          done={() => open(row!.id)}
           save={(body, version) =>
             void run(async () => {
               const saved = await profileRequest<ProfileRecord>(
@@ -402,6 +416,12 @@ function CatalogView(props: CatalogProps) {
           <h2 className="text-lg font-semibold">{row.name}</h2>
           <p className="text-muted-foreground">{status(row)}</p>
           <p>{row.draft?.description ?? row.description}</p>
+          {kind === 'supervisor' &&
+            (row.draft ? (
+              <CandidateBoard workers={workers} ids={row.draft.worker_ids ?? []} name={row.name} />
+            ) : (
+              <PublishedCandidates path={path} name={row.name} />
+            ))}
           {manage && row.draft && !native && (
             <>
               <Link className="text-primary" href={base + '/' + row.id + '/edit'}>
