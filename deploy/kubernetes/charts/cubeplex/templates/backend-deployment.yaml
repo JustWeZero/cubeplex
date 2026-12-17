@@ -77,6 +77,12 @@ spec:
             - name: {{ $k }}
               value: {{ $v | quote }}
             {{- end }}
+            {{- include "cubeplex.brokerEnv" . | nindent 12 }}
+            - name: CUBEPLEX_AUTH__SETUP_KEY_SHA256
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-setup
+                  key: sha256
           ports:
             - name: http
               containerPort: 8000

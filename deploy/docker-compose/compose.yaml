@@ -11,6 +11,7 @@
 #   cp config/config.production.secrets.yaml.example config/config.production.secrets.yaml
 #   cp config/opensandbox.toml.example config/opensandbox.toml
 #   $EDITOR .env config/config.production.{local,secrets}.yaml config/opensandbox.toml
+#   bash scripts/prepare.sh
 #   docker compose -f compose.yaml -f compose.tempo.yaml up -d
 #   # or: scripts/up.sh  (includes Tempo unless TEMPO_ENABLED=false)
 #
@@ -26,6 +27,7 @@ x-restart-policy: &restart-policy
 x-backend-env: &backend-env
   ENV_FOR_DYNACONF: production
   # Unset values must leave the mounted production YAML in control.
+  CUBEPLEX_MULTI_AGENT__BROKER_URL: redis://:${BROKER_PASSWORD:?run scripts/prepare.sh}@broker:6379/0
   CUBEPLEX_MULTI_AGENT__ALLOWED_MODEL_BASE_URLS:
   CUBEPLEX_MULTI_AGENT__CA_FILE:
   CUBEPLEX_MULTI_AGENT__MODEL_READ_TIMEOUT_SECONDS:
@@ -33,9 +35,16 @@ x-backend-env: &backend-env
 
 x-worker: &worker
   <<: *restart-policy
-  profiles: [workers]
   image: ${IMAGE_REGISTRY:-ghcr.io}/${IMAGE_REPO:-cubeplexai}/cubeplex-backend:${BACKEND_TAG}
   depends_on:
+    redis:
+      condition: service_healthy
+    broker:
+      condition: service_healthy
+    bucket-init:
+      condition: service_completed_successfully
+    opensandbox-server:
+      condition: service_healthy
     backend-migrate:
       condition: service_completed_successfully
   environment:
@@ -91,7 +100,7 @@ services:
       timeout: 3s
       retries: 12
 
-  redis:
+  redis: &redis
     image: redis:7-alpine
     <<: *restart-policy
     command: >
@@ -108,6 +117,14 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+
+  broker:
+    <<: *redis
+    environment:
+      REDIS_PASSWORD: ${BROKER_PASSWORD}
+    command: ["redis-server", "--requirepass", "${BROKER_PASSWORD}", "--appendonly", "yes"]
+    volumes:
+      - broker-data:/data
 
   # S3-compatible object store. We use rustfs (smaller / pure-Rust) over
   # minio for the compose mode. config.production.secrets.yaml points
@@ -181,13 +198,15 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      rustfs:
-        condition: service_healthy
+      bucket-init:
+        condition: service_completed_successfully
       backend-migrate:
         condition: service_completed_successfully
       opensandbox-server:
         condition: service_healthy
-    environment: *backend-env
+    environment:
+      <<: *backend-env
+      CUBEPLEX_AUTH__SETUP_KEY_SHA256: ${SETUP_KEY_SHA256:?run scripts/prepare.sh}
     volumes:
       - ./config/config.production.local.yaml:/app/config.production.local.yaml:ro
       - ./config/config.production.secrets.yaml:/app/config.production.secrets.yaml:ro
@@ -240,4 +259,5 @@ services:
 volumes:
   postgres-data:
   redis-data:
+  broker-data:
   rustfs-data:

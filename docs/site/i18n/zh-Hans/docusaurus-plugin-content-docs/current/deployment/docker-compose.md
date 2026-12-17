@@ -76,15 +76,16 @@ deploy/kubernetes/scripts/build-and-push.sh
 
 ### 离线主机
 
-将镜像带入离线网络前，运行构建脚本时设置 `NEXT_PUBLIC_MCP_ALLOW_REMOTE_ICONS=false`。完成[离线部署检查](./backend-config.md#离线部署)，在密钥 YAML 的 `production.multi_agent.broker_url` 中配置专用 Redis broker。后端启动后，使用[运维命令](./backend-config.md#适配器凭据)保存适配器令牌。
+将镜像带入离线网络前，运行构建脚本时设置 `NEXT_PUBLIC_MCP_ALLOW_REMOTE_ICONS=false`。完成[离线部署检查](./backend-config.md#离线部署)。后端启动后，使用[运维命令](./backend-config.md#适配器凭据)保存适配器令牌。
 
 如需使用[内网 CA 证书](./backend-config.md#内网-ca-证书)，将公开 PEM 证书包放在 `config/intranet-ca.pem`，并将 `production.multi_agent.ca_file` 设为 `/etc/cubeplex/intranet-ca.pem`。随附的 `compose.ca.yaml` 会将该文件只读挂载到 API、派发器和两个 Worker 池。未使用此证书包时，省略下列命令中的 `-f compose.ca.yaml`。
 
 完成下文配置后，在 `deploy/docker-compose/` 下列出所需镜像，预装到主机后用第二条命令启动。标准 `up.sh` 会执行 `docker compose pull`。如果使用[内网慢模型](./backend-config.md#内网慢模型)，请在启动前检查任务时限和停机宽限期。
 
 ```bash
-docker compose -f compose.yaml -f compose.ca.yaml --profile workers config --images
-docker compose -f compose.yaml -f compose.ca.yaml --profile workers up -d --pull never
+bash scripts/prepare.sh
+docker compose -f compose.yaml -f compose.ca.yaml config --images
+docker compose -f compose.yaml -f compose.ca.yaml up -d --pull never
 ```
 
 ## 4. 配置（`.env` + 两个 YAML 文件 + `opensandbox.toml`）
@@ -189,11 +190,14 @@ production:
 
 ## 5. 启动 / 停止 / 日志
 
+安装器调用 `scripts/prepare.sh`，通过 OpenSSL 生成 Broker 密码和首次 Owner 密钥，将密码和密钥的 SHA-256 摘要写入 `.env`。通过受限渠道读取 `deploy/docker-compose/.setup-key`（权限 0600），单租户初始化完成后删除此文件，保留 `.env`。重复安装会保留凭据和初始化状态。预加载镜像后可设置 `PULL_POLICY=never`。
+
 ```bash
 # 启动（同时会拉取最新的 tag；除非 TEMPO_ENABLED=false，否则包含 Tempo）
 deploy/docker-compose/scripts/up.sh
 
 # 等价的原始 compose（默认安装始终传两个文件）
+bash deploy/docker-compose/scripts/prepare.sh
 docker compose -f deploy/docker-compose/compose.yaml \
   -f deploy/docker-compose/compose.tempo.yaml up -d
 

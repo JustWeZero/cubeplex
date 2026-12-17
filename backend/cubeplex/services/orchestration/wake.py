@@ -162,9 +162,7 @@ async def pending(
 
 async def recover_inbox(db: AsyncSession) -> None:
     """Revisit deliveries deferred by queue limits or active recipients, in bounded batches."""
-    enabled = config.get("multi_agent.workspace_ids", [])
-    if not enabled:
-        return
+    enabled = config.get("multi_agent.workspace_ids")
     rows = await db.execute(
         select(AgentDelivery, AgentMessage)
         .join(AgentMessage, col(AgentMessage.id) == AgentDelivery.message_id)
@@ -173,7 +171,7 @@ async def recover_inbox(db: AsyncSession) -> None:
         .join(Conversation, col(Conversation.id) == AgentTask.conversation_id)
         .join(User, col(User.id) == AgentTask.actor_user_id)
         .where(
-            col(AgentDelivery.workspace_id).in_(enabled),
+            *([] if enabled is None else [col(AgentDelivery.workspace_id).in_(enabled)]),
             col(AgentDelivery.checkpoint_attempt_id).is_(None),
             ExecutionAttempt.status == "completed",
             col(AgentDelivery.created_at) >= col(ExecutionAttempt.created_at),

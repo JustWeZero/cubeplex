@@ -137,7 +137,7 @@ The script:
 
 ### Isolated clusters
 
-Follow the [offline checklist](./backend-config.md#isolated-deployments) before installation. Mirror all chart and sandbox images internally or preload each node. Use `tempo.enabled: false`. For independent workers, enable `workers.enabled`, set `workers.brokerSecret` to a Secret with key `broker_url` for a dedicated Redis broker and configure `backend.configOverrides.multi_agent`.
+Follow the [offline checklist](./backend-config.md#isolated-deployments) before installation. Mirror all chart and sandbox images internally or preload each node. Use `tempo.enabled: false`. The dispatcher, both worker pools and a dedicated broker start by default.
 
 For a [private CA](./backend-config.md#private-ca-certificates), create a ConfigMap in the release namespace. Replace `cubeplex` below with the namespace you use.
 
@@ -732,6 +732,8 @@ backend:
 ```
 
 ## 5. Install
+
+The source installer runs `bash deploy/kubernetes/scripts/prepare-setup.sh` automatically. Before using Helm directly run this script with the same context, `NAMESPACE` and `RELEASE` (both default to `cubeplex`). It creates the namespace if needed and preserves an existing `<release>-setup` Secret. For single-tenant setup use a restricted Secret viewer to retrieve `key` and decode base64 privately. The API receives only `sha256`. Remove the `key` field after setup and retain the digest. Repeat installs cannot reopen setup.
 
 ### Recommended: from the published chart
 

@@ -19,6 +19,14 @@ probe_backend_health() {
   grep -q '"status":"ok"' <<<"$body" || fail "unexpected /health/live response"
 }
 
+probe_offline_docs() {
+  for path in docs/guide docs/assets/swagger/swagger-ui-bundle.js \
+              docs/assets/redoc/redoc.standalone.js; do
+    curl -fsS "${CURL_OPTS[@]}" "$FRONTEND_BASE/$path" -o /dev/null \
+      || fail "offline resource /$path unavailable"
+  done
+}
+
 probe_system_info() {
   local body
   body=$(curl -fsS "${CURL_OPTS[@]}" "$BACKEND_BASE/api/v1/system/info") \

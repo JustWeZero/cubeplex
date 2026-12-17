@@ -1,5 +1,4 @@
 {{- if .Values.workers.enabled }}
-{{- $broker := required "workers.brokerSecret is required" .Values.workers.brokerSecret }}
 {{- $backend := .Values.backend }}
 {{- $config := dig "configOverrides" "multi_agent" "attempt_timeout_seconds" 900 $backend }}
 {{- $attempt := dig "env" "CUBEPLEX_MULTI_AGENT__ATTEMPT_TIMEOUT_SECONDS" $config $backend }}
@@ -79,11 +78,7 @@ spec:
             - name: {{ $k }}
               value: {{ $v | quote }}
             {{- end }}
-            - name: CUBEPLEX_MULTI_AGENT__BROKER_URL
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $broker | quote }}
-                  key: broker_url
+            {{- include "cubeplex.brokerEnv" $ | nindent 12 }}
           volumeMounts: *mounts
           readinessProbe:
             exec:

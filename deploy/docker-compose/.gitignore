@@ -1,5 +1,6 @@
 # Operator-local secrets.
 .env
+.setup-key
 config/config.production.local.yaml
 config/config.production.secrets.yaml
 config/opensandbox.toml

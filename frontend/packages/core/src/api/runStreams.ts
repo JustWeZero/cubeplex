@@ -64,6 +64,7 @@ export interface ExecutionRun {
 }
 
 export interface ExecutionTask {
+  queue_wait?: 'dispatcher' | 'broker' | 'worker' | null
   task_id: string
   parent_task_id: string | null
   root_task_id: string | null

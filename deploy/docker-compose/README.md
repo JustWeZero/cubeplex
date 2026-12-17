@@ -2,7 +2,7 @@
 
 Single-host deployment of CubePlex (backend, frontend, Postgres, Redis,
 rustfs object store, Tempo, and an optional OpenSandbox service) with
-`docker compose -f compose.yaml -f compose.tempo.yaml up -d`.
+`bash scripts/up.sh`.
 
 - **Install guide:** [cubeplex.ai/docs/deployment/docker-compose](https://cubeplex.ai/docs/deployment/docker-compose)
   — covers sandbox provider configuration (CubePod default in example configs,
