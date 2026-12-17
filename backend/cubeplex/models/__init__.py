@@ -37,6 +37,7 @@ from cubeplex.models.im_connector import (
     IMThreadLink,
     IMWebhookReceipt,
 )
+from cubeplex.models.initial_setup import InitialSetup
 from cubeplex.models.mcp import (
     MCPConnector,
     MCPConnectorTemplate,
@@ -144,6 +145,7 @@ __all__ = [
     "OrgSettings",
     "OrgSkillInstall",
     "OrgInviteToken",
+    "InitialSetup",
     "Organization",
     "OrganizationMembership",
     "PresentedFile",

@@ -7,6 +7,9 @@ from pydantic import BaseModel
 
 class SystemInfoResponse(BaseModel):
     deployment_mode: Literal["single_tenant", "multi_tenant"]
+    setup_state: Literal["required", "ready", "recovery", "not_applicable"]
+    setup_key_required: bool
+    setup_email_verification_required: bool
     version: str
     # Whether sandbox support is enabled; gates sandbox-only UI (e.g. the
     # browser live-view button) so it isn't shown where it can't work.

@@ -504,6 +504,11 @@ async def lifespan(_app: FastAPI):  # type: ignore
                     "multi_tenant, or clean up the DB before starting."
                 )
 
+        from cubeplex.services.initial_setup import reconcile_defaults
+
+        async with async_session_maker() as _session:
+            await reconcile_defaults(_session)
+
     # SSO configured with nothing to serve it strands that org; log it rather
     # than refusing to boot. See report_unserviceable_sso for why.
     from cubeplex.auth.external_login import report_unserviceable_sso

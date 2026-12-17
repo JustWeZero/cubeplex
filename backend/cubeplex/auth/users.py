@@ -180,28 +180,9 @@ class UserManager(BaseUserManager[User, str]):
         logger.info("User registered: {}", user.email)
         session = self.user_db.session  # type: ignore[attr-defined]
 
-        from cubeplex.auth.singleton_org import (
-            acquire_setup_lock,
-            get_singleton_org_id,
-            org_count,
-            user_count,
-        )
-
-        # When called without an HTTP request (e.g. CLI / test fixtures), default to
-        # multi_tenant so programmatic user creation always performs a full bootstrap.
-        mode = "multi_tenant"
-        if request is not None:
-            mode = getattr(request.app.state, "deployment_mode", "multi_tenant")
-
+        mode = request.app.state.deployment_mode if request is not None else "multi_tenant"
         if mode == "single_tenant":
-            await self._on_register_single_tenant(
-                user=user,
-                session=session,
-                acquire_setup_lock=acquire_setup_lock,
-                get_singleton_org_id=get_singleton_org_id,
-                org_count_fn=org_count,
-                user_count_fn=user_count,
-            )
+            await self._on_register_single_tenant(user=user, session=session)
         else:
             await self._on_register_multi_tenant(user=user, session=session)
 
@@ -226,51 +207,13 @@ class UserManager(BaseUserManager[User, str]):
         *,
         user: User,
         session: AsyncSession,
-        acquire_setup_lock: object,
-        get_singleton_org_id: object,
-        org_count_fn: object,
-        user_count_fn: object,
     ) -> None:
-        """First user → pending owner; subsequent → attach to singleton org.
-
-        The advisory lock guards against two concurrent /register requests both
-        reading org_count == 0 and both treating themselves as the first user.
-        The user_count check guards against sequential registrations where the
-        first user is in pending-owner state (no org yet, but user row exists).
-        """
-        from collections.abc import Callable, Coroutine
-        from typing import Any
-
+        """Registration only joins an initialized organization."""
+        from cubeplex.auth.singleton_org import get_singleton_org_id
         from cubeplex.models import OrgRole
         from cubeplex.repositories import OrganizationMembershipRepository
 
-        # Type aliases to satisfy mypy — the callables are injected for testability
-        _acquire_fn: Callable[[AsyncSession], Coroutine[Any, Any, bool]] = acquire_setup_lock  # type: ignore[assignment]
-        _org_count_fn: Callable[[AsyncSession], Coroutine[Any, Any, int]] = org_count_fn  # type: ignore[assignment]
-        _user_count_fn: Callable[[AsyncSession], Coroutine[Any, Any, int]] = user_count_fn  # type: ignore[assignment]
-        _get_org_fn: Callable[[AsyncSession], Coroutine[Any, Any, str | None]] = (
-            get_singleton_org_id  # type: ignore[assignment]
-        )
-
-        locked = await _acquire_fn(session)
-        if not locked:
-            await self._best_effort_cleanup_register(user=user, org=None, session=session)
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="setup_in_progress")
-
-        count = await _org_count_fn(session)
-        if count == 0:
-            # No org yet. Check if another user is already in pending-owner state
-            # (user_count includes the just-inserted user, so > 1 means someone else exists).
-            ucount = await _user_count_fn(session)
-            if ucount > 1:
-                await self._best_effort_cleanup_register(user=user, org=None, session=session)
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT, detail="setup_in_progress"
-                )
-            user._default_workspace_id = None
-            return
-
-        singleton_org_id = await _get_org_fn(session)
+        singleton_org_id = await get_singleton_org_id(session)
         if singleton_org_id is None:
             await self._best_effort_cleanup_register(user=user, org=None, session=session)
             raise HTTPException(

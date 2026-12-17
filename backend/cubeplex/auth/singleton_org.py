@@ -1,14 +1,9 @@
-"""Singleton-org helpers for single_tenant mode.
-
-The advisory lock serializes the pending-owner window and the /setup write,
-so concurrent /register POSTs don't both reach `org_count == 0` and try to
-create the singleton.
-"""
+"""Single-tenant helpers. Setup and additional organization creation share a transaction lock."""
 
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from cubeplex.models import Organization, User
+from cubeplex.models import Organization
 
 _ADVISORY_LOCK_KEY = "cubeplex-singleton-org-setup"
 
@@ -32,11 +27,6 @@ async def get_singleton_org_id(session: AsyncSession) -> str | None:
 async def org_count(session: AsyncSession) -> int:
     """Return the total number of organizations."""
     return int((await session.execute(select(func.count()).select_from(Organization))).scalar_one())
-
-
-async def user_count(session: AsyncSession) -> int:
-    """Return the total number of registered users."""
-    return int((await session.execute(select(func.count()).select_from(User))).scalar_one())
 
 
 class MultiOrgNotLicensedError(Exception):

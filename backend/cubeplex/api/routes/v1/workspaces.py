@@ -108,6 +108,10 @@ async def create_workspace(
         org_id = await get_singleton_org_id(session)
         if org_id is None:
             raise HTTPException(status_code=409, detail="setup_required")
+        if not await OrganizationMembershipRepository(session).get_role(
+            user_id=user.id, org_id=org_id
+        ):
+            raise HTTPException(403, "not a member of this org")
     else:
         org_id = body.org_id
         if not await OrganizationMembershipRepository(session).get_role(

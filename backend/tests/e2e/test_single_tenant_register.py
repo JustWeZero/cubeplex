@@ -1,74 +1,70 @@
-"""E2E: single_tenant register branches on org_count."""
+"""No public registration before the first owner claims the installation."""
 
 import secrets
 
 import httpx
 import pytest
-from sqlalchemy import select
+from fastapi_users.db import SQLAlchemyUserDatabase
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from cubeplex.models import Membership, Organization, OrganizationMembership, User
-from tests.e2e.helpers import csrf_cookie_name
-
-pytestmark = pytest.mark.e2e
-
-
-async def _login(client: httpx.AsyncClient, email: str, password: str) -> None:
-    """Log in on a fresh client; sets auth + CSRF cookies."""
-    # GET /me to seed the CSRF cookie (returns 401 but sets cookie)
-    await client.get("/api/v1/auth/me")
-    csrf = client.cookies.get(csrf_cookie_name()) or ""
-    r = await client.post(
-        "/api/v1/auth/login",
-        data={"username": email, "password": password},
-        headers={"X-CSRF-Token": csrf},
-    )
-    assert r.status_code in (200, 204), f"login failed: {r.status_code} {r.text}"
-    client.headers["X-CSRF-Token"] = client.cookies.get(csrf_cookie_name()) or csrf
+from cubeplex.auth.email_otp import issue_otp
+from cubeplex.auth.users import UserManager
+from cubeplex.config import config
+from cubeplex.models import User
+from cubeplex.sso.identity import SSOLoginRejected, resolve_identity
 
 
-async def test_first_register_pending_owner(
-    fresh_db_unauth_client_single_tenant: httpx.AsyncClient, session_factory
-):
-    """Fresh DB, single_tenant: first register creates ONLY the User row."""
-    email = f"first-{secrets.token_hex(4)}@example.com"
-    resp = await fresh_db_unauth_client_single_tenant.post(
-        "/api/v1/auth/register",
-        json={"email": email, "password": "password123"},
-    )
-    assert resp.status_code == 201, resp.text
-
-    await _login(fresh_db_unauth_client_single_tenant, email, "password123")
-
-    me = await fresh_db_unauth_client_single_tenant.get("/api/v1/auth/me")
-    assert me.status_code == 200, me.text
-    assert me.json()["needs_onboarding"] is True
-
-    async with session_factory() as session:
-        user = (await session.execute(select(User).where(User.email == email))).scalar_one()
-        assert (await session.execute(select(Organization))).first() is None
-        assert (
-            await session.execute(
-                select(OrganizationMembership).where(OrganizationMembership.user_id == user.id)
-            )
-        ).first() is None
-        assert (
-            await session.execute(select(Membership).where(Membership.user_id == user.id))
-        ).first() is None
-
-
-async def test_second_register_during_setup_returns_409(
+async def test_first_register_cannot_claim(
     fresh_db_unauth_client_single_tenant: httpx.AsyncClient,
-):
-    e1 = f"first-{secrets.token_hex(4)}@example.com"
-    await fresh_db_unauth_client_single_tenant.post(
-        "/api/v1/auth/register",
-        json={"email": e1, "password": "password123"},
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    response = await fresh_db_unauth_client_single_tenant.post(
+        "/api/v1/auth/register", json={"email": "owner@example.com", "password": "password123"}
     )
+    assert response.status_code == 409 and "setup_required" in response.text
+    async with session_factory() as db:
+        previous = config.get("deployment.mode")
+        try:
+            config.set("deployment.mode", "single_tenant")
+            with pytest.raises(SSOLoginRejected, match="setup_required"):
+                await resolve_identity(
+                    db,
+                    user_manager=UserManager(SQLAlchemyUserDatabase(db, User)),
+                    provider_type="google",
+                    provider_id="google",
+                    external_id="first",
+                    external_email="first@example.com",
+                    email_verified=True,
+                )
+        finally:
+            config.set("deployment.mode", previous)
+        assert await db.scalar(text("SELECT count(*) FROM users")) == 0
 
-    e2 = f"second-{secrets.token_hex(4)}@example.com"
-    resp = await fresh_db_unauth_client_single_tenant.post(
-        "/api/v1/auth/register",
-        json={"email": e2, "password": "password123"},
-    )
-    assert resp.status_code == 409, resp.text
-    assert "setup_in_progress" in resp.text
+
+async def test_setup_verifies_email_and_password(
+    fresh_db_unauth_client_single_tenant: httpx.AsyncClient,
+) -> None:
+    client = fresh_db_unauth_client_single_tenant
+    previous = config.get("auth.email_verification.enabled")
+    body = {
+        "email": f"setup-{secrets.token_hex(6)}@example.com",
+        "password": "Passphrase123!",
+        "workspace_name": "Company",
+        "org_name": "Example",
+        "org_slug": "example",
+        "display_name": "Example",
+    }
+    try:
+        config.set("auth.email_verification.enabled", True)
+        assert (await client.get("/api/v1/system/info")).json()["setup_email_verification_required"]
+        url = "/api/v1/system/setup"
+        weak = await client.post(url, json={**body, "password": "x"})
+        assert weak.status_code == 400 and "weak_password" in weak.text
+        assert (await client.post(url, json=body)).status_code == 400
+        code = await issue_otp(body["email"])
+        result = await client.post(url, json={**body, "otp": code})
+        assert result.status_code == 201, result.text
+        assert (await client.get("/api/v1/auth/me")).json()["is_verified"]
+    finally:
+        config.set("auth.email_verification.enabled", previous)

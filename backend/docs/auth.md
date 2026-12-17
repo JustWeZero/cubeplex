@@ -16,7 +16,9 @@ CSRF uses double-submit cookies. `CSRFMiddleware` creates the configurable `cube
 
 ## Registration and onboarding
 
-Registration creates the user; it does not use a system setup endpoint. The authenticated user's `GET /api/v1/auth/me` response includes `needs_onboarding`, which is true until the user has a workspace membership.
+For a new single-tenant installation, use `POST /api/v1/system/setup` before registration. The installation key is required outside development and tests. Configure only the lowercase SHA-256 hex digest in `CUBEPLEX_AUTH__SETUP_KEY_SHA256`. Never log the plaintext. When email verification is enabled, request a code from `POST /api/v1/auth/resend-otp` and include it as `otp` in setup. A pre-existing pending owner must first sign in and use the same email and password. A used installation missing its owner reports `recovery` and requires operator intervention.
+
+After setup, registration creates a member in single-tenant mode. In multi-tenant mode it creates a user who needs onboarding. The authenticated user's `GET /api/v1/auth/me` response includes `needs_onboarding`, which is true until the user has a workspace membership.
 
 `POST /api/v1/onboarding` provisions the first usable workspace:
 
@@ -24,7 +26,19 @@ Registration creates the user; it does not use a system setup endpoint. The auth
 - With an organization membership but no workspace membership, it needs only `workspace_name`; it creates a workspace in that organization.
 - A user who already has a workspace receives `409 onboarding_not_required`.
 
-The deployment mode remains available for product configuration, and onboarding is the setup flow. In a single-tenant deployment, creating an additional organization may require the multi-org license; concurrent first organization creation is protected by the bootstrap guard.
+Multi-tenant deployments skip initial setup. In a single-tenant deployment, creating an additional organization may require the multi-org license; the setup guard serializes owner creation.
+
+### Reproduce first-install checks
+
+From `backend/` with isolated PostgreSQL, Redis and object storage, run
+`uv run pytest tests/e2e/test_initial_setup.py tests/e2e/test_single_tenant_register.py tests/e2e/test_onboarding.py --no-cov`.
+The PostgreSQL test role must be able to create temporary databases.
+The setup fixture migrates a new database to `6130134a0ea5`, checks the original
+`default-ws` row, prepares each upgrade scenario and migrates to head.
+Both the untouched placeholder and the empty case must return one 201 and
+one 409 under concurrent setup. An existing admin without an owner can sign
+in but cannot reopen setup. A forced membership failure rolls back the user
+and receipt, and the original key works exactly once on retry.
 
 ## Workspace scoping and RBAC
 
@@ -38,7 +52,7 @@ Organization-admin routes remain separate under `/api/v1/admin/...` even when th
 - `POST /api/v1/auth/verify-otp`, `/resend-otp`
 - `GET` and `PATCH /api/v1/auth/me`
 - `POST /api/v1/onboarding`
-- `GET /api/v1/system/info` (public): `deployment_mode`, `version`, `sandbox_enabled`, `password_policy`, `edition`, `features`, and `public_base_url`
+- `GET /api/v1/system/info` (public): `setup_state`, `setup_key_required`, `setup_email_verification_required`, `deployment_mode`, `version`, `sandbox_enabled`, `password_policy`, `edition`, `features`, and `public_base_url`
 - `GET`, `POST`, and `DELETE /api/v1/me/api-keys...`
 - `POST /api/v1/admin/orgs/invites` and `POST /api/v1/orgs/invites/accept`
 - `/api/v1/ws/{workspace_id}/...` for scoped business operations

@@ -1076,6 +1076,7 @@ async def fresh_db_unauth_client_single_tenant() -> AsyncIterator[httpx.AsyncCli
         test_engine, class_=AsyncSession, expire_on_commit=False
     )
     async with test_session_maker() as session:
+        await session.execute(text("TRUNCATE TABLE initial_setup"))
         await session.execute(text("TRUNCATE TABLE organization_memberships CASCADE"))
         await session.execute(text("TRUNCATE TABLE memberships CASCADE"))
         await session.execute(text("TRUNCATE TABLE workspaces CASCADE"))

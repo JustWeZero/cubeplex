@@ -5,6 +5,7 @@ import secrets
 import httpx
 import pytest
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from cubeplex.models import Organization, OrganizationMembership, User
 from tests.e2e.helpers import csrf_cookie_name
@@ -81,44 +82,31 @@ async def test_onboarding_full_multi_tenant(
 
 
 @pytest.mark.asyncio
-async def test_onboarding_full_single_tenant(
+async def test_pending_owner_must_finish_setup(
     fresh_db_unauth_client_single_tenant: httpx.AsyncClient,
-    session_factory: object,
-    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """Full onboarding (single_tenant first owner): register -> login -> onboard."""
+    from fastapi_users.password import PasswordHelper
 
-    monkeypatch.setattr("cubeplex.auth.email_otp.is_email_verification_enabled", lambda: False)
-    email = f"onboard-st-{secrets.token_hex(4)}@example.com"
+    from cubeplex.models import User
+
+    client = fresh_db_unauth_client_single_tenant
+    email = "legacy@example.com"
     password = "StrongPass1!"
-    org_slug = f"st-{secrets.token_hex(4)}"
-
-    resp = await fresh_db_unauth_client_single_tenant.post(
-        "/api/v1/auth/register",
-        json={"email": email, "password": password},
-    )
-    assert resp.status_code == 201, resp.text
-
-    await _login(fresh_db_unauth_client_single_tenant, email, password)
-
-    me = await fresh_db_unauth_client_single_tenant.get("/api/v1/auth/me")
-    assert me.status_code == 200, me.text
-    assert me.json()["needs_onboarding"] is True
-
-    resp = await fresh_db_unauth_client_single_tenant.post(
-        "/api/v1/onboarding",
-        json={
-            "org_name": f"ST Org {email}",
-            "org_slug": org_slug,
-            "workspace_name": "My WS",
-        },
-    )
-    assert resp.status_code == 201, resp.text
-
-    me = await fresh_db_unauth_client_single_tenant.get("/api/v1/auth/me")
-    assert me.status_code == 200, me.text
-    assert me.json()["needs_onboarding"] is False
-    assert len(me.json()["org_memberships"]) > 0
+    async with session_factory() as session:
+        session.add(
+            User(email=email, hashed_password=PasswordHelper().hash(password), is_verified=True)
+        )
+        await session.commit()
+    org = {"org_name": "Legacy", "org_slug": "legacy", "workspace_name": "Main"}
+    body = dict(**org, email=email, password=password, display_name="Owner")
+    assert (await client.post("/api/v1/system/setup", json=body)).status_code == 409
+    await _login(client, email, password)
+    assert (await client.post("/api/v1/onboarding", json=org)).status_code == 409
+    ws = {"org_id": "default-org", "name": "Bypass"}
+    assert (await client.post("/api/v1/workspaces", json=ws)).status_code == 409
+    assert (await client.post("/api/v1/system/setup", json=body)).status_code == 201
+    assert (await client.get("/api/v1/auth/me")).json()["needs_onboarding"] is False
 
 
 @pytest.mark.asyncio

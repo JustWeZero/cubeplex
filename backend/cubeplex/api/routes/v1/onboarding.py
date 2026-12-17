@@ -60,6 +60,7 @@ async def complete_onboarding(
         ensure_additional_org_allowed,
     )
     from cubeplex.auth.users import _bootstrap_org_and_workspace, _bootstrap_workspace_in_org
+    from cubeplex.services.initial_setup import setup_state
 
     desktop_org_id = get_desktop_org_id()
 
@@ -82,6 +83,10 @@ async def complete_onboarding(
 
     if ws_rows:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="onboarding_not_required")
+
+    state = await setup_state(session, request.app.state.deployment_mode)
+    if state == "required" or (state == "recovery" and not org_rows):
+        raise HTTPException(409, "setup_required")
 
     if desktop_org_id is not None and not org_rows:
         raise HTTPException(

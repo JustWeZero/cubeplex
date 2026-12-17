@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from cubeplex.models.mcp import MCPWorkspaceConnectorState
 from cubeplex.repositories.mcp import (
     MCPConnectorRepository,
     MCPTemplateSettingsRepository,
@@ -36,11 +37,17 @@ async def enroll_workspace_in_org_wide_mcp(
     for connector in connectors:
         if connector.template_id is not None and connector.template_id in disabled_ids:
             continue
-        await state_repo.upsert_for_connector(
-            workspace_id=workspace_id,
-            connector_id=connector.id,
-            enabled=True,
-            credential_policy=connector.default_credential_policy,
-            enablement_source="org_auto_enroll",
-            updated_by_user_id=actor_user_id,
+        if await state_repo.get_by_connector(workspace_id, connector.id):
+            continue
+        session.add(
+            MCPWorkspaceConnectorState(
+                org_id=org_id,
+                workspace_id=workspace_id,
+                connector_id=connector.id,
+                enabled=True,
+                credential_policy=connector.default_credential_policy,
+                enablement_source="org_auto_enroll",
+                updated_by_user_id=actor_user_id,
+            )
         )
+    await session.flush()

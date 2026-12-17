@@ -58,7 +58,11 @@ async def register(
     body: Annotated[UserCreate, Body()],
     user_manager: Annotated[UserManager, Depends(get_user_manager)],
     locale: Annotated[str, Depends(get_locale)],
+    session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, object]:
+    from cubeplex.services.initial_setup import require_initialized
+
+    await require_initialized(session, request.app.state.deployment_mode)
     _t = get_translator(locale)
     try:
         user = await user_manager.create(body, safe=True, request=request)
@@ -86,7 +90,6 @@ async def register(
     elif not user.is_verified:
         # Auto-verify when email verification is disabled.
         user.is_verified = True
-        session = user_manager.user_db.session  # type: ignore[attr-defined]
         session.add(user)
         await session.commit()
     default_ws = getattr(user, "_default_workspace_id", None)

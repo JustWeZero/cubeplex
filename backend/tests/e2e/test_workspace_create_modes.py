@@ -27,20 +27,20 @@ async def test_single_tenant_forces_singleton_org(
 ):
     client = fresh_db_unauth_client_single_tenant
     email = f"u-{secrets.token_hex(4)}@example.com"
-    await client.post(
-        "/api/v1/auth/register",
-        json={"email": email, "password": "password123"},
-    )
-    await _login(client, email)
-    # Onboarding bootstraps the singleton org + first workspace.
     onboarding = await client.post(
-        "/api/v1/onboarding",
-        json={"org_name": "Acme", "org_slug": "acme", "workspace_name": "Personal"},
+        "/api/v1/system/setup",
+        json={
+            "org_name": "Acme",
+            "org_slug": "acme",
+            "workspace_name": "Main",
+            "email": email,
+            "password": "password123",
+            "display_name": "Owner",
+        },
     )
-    assert onboarding.status_code == 201, (
-        f"onboarding failed: {onboarding.status_code} {onboarding.text}"
-    )
-    # Resolve the singleton org id from /me (onboarding returns workspace_id only).
+    assert onboarding.status_code == 201, onboarding.text
+    client.cookies.clear()
+    await _login(client, email)
     me = await client.get("/api/v1/auth/me")
     assert me.status_code == 200, me.text
     real_org_id = me.json()["org_memberships"][0]["org_id"]

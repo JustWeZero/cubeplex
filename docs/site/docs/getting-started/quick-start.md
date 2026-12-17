@@ -18,10 +18,10 @@ Get from zero to your first AI conversation in a few minutes.
 
 If CubePlex isn't installed yet, see the [Deployment guide](../deployment/overview.md) first.
 
-1. Open the CubePlex URL your administrator provided.
-2. Register with your email and password. If email verification is enabled, enter the one-time code sent to your inbox.
-3. If you are the **first user**, the onboarding wizard has you name the organization, choose a slug, and create your first workspace. You become the organization's owner.
-4. Otherwise you join the existing organization as a member and create your own personal workspace through the same wizard.
+1. Open the address your administrator provided. Single-tenant installations require initial setup before registration or first-time SSO account creation.
+2. The installer enters the organization name and slug, public workspace name, owner name, email and password. Production also requires the one-time key delivered separately at installation. If email verification is enabled, enter the code from your inbox.
+3. Setup signs in the sole organization owner, who also administers the public workspace. If the session fails, sign in with the account you just created. If you registered on an earlier version and never finished onboarding, sign in first to resume setup.
+4. Other users join according to the organization's registration or invitation rules. If an existing organization loses its owner, contact your operator for recovery. Setup stays closed.
 
 </TabItem>
 <TabItem value="cloud" label="Cloud">

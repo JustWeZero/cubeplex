@@ -35,8 +35,7 @@ async def _make_unaffiliated_user() -> tuple[str, str]:
     """Create a user with no org and no workspace membership.
 
     Registration cannot produce this state once an org exists — the single_tenant
-    hook attaches later registrants to the singleton org, and its user_count guard
-    rejects a second pending owner while no org exists. The state is still
+    hook attaches later registrants to the singleton org. The state is still
     reachable in a live deployment (an admin removing someone from the only org),
     and it is the one that walks into onboarding's full mode with an org already
     present, so it is what the gate has to hold against.
@@ -64,13 +63,15 @@ def _onboard_body(tag: str) -> dict[str, str]:
 
 
 async def _create_first_org(client: httpx.AsyncClient) -> None:
-    """Register the first owner and complete full onboarding — org #1."""
-    email = f"owner-{secrets.token_hex(4)}@example.com"
-    password = "StrongPass1!"
-    resp = await client.post("/api/v1/auth/register", json={"email": email, "password": password})
-    assert resp.status_code == 201, resp.text
-    await _login(client, email, password)
-    resp = await client.post("/api/v1/onboarding", json=_onboard_body(secrets.token_hex(4)))
+    resp = await client.post(
+        "/api/v1/system/setup",
+        json={
+            **_onboard_body(secrets.token_hex(4)),
+            "email": "owner@example.com",
+            "display_name": "Owner",
+            "password": "StrongPass1!",
+        },
+    )
     assert resp.status_code == 201, resp.text
 
 
@@ -127,30 +128,23 @@ async def test_concurrent_onboarding_cannot_create_two_orgs(
     fresh_db_unauth_client_single_tenant: httpx.AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Two in-flight full-mode onboardings must not both win.
-
-    Both requests read org_count() == 0 before either commits, so without
-    serialization each creates its own org. Distinct slugs mean the unique
-    constraint does not save us. The deployment then holds two orgs unlicensed
-    and its next restart fails the startup consistency check.
-    """
+    """Distinct slugs must not let two setup requests create two organizations."""
     client = fresh_db_unauth_client_single_tenant
-    monkeypatch.setattr("cubeplex.auth.email_otp.is_email_verification_enabled", lambda: False)
-
-    email = f"racer-{secrets.token_hex(4)}@example.com"
-    password = "StrongPass1!"
-    resp = await client.post("/api/v1/auth/register", json={"email": email, "password": password})
-    assert resp.status_code == 201, resp.text
-    await _login(client, email, password)
-
     first, second = await asyncio.gather(
-        client.post("/api/v1/onboarding", json=_onboard_body(f"a{secrets.token_hex(4)}")),
-        client.post("/api/v1/onboarding", json=_onboard_body(f"b{secrets.token_hex(4)}")),
-        return_exceptions=True,
+        *(
+            client.post(
+                "/api/v1/system/setup",
+                json={
+                    **_onboard_body(tag),
+                    "email": f"{tag}@example.com",
+                    "display_name": "Owner",
+                    "password": "StrongPass1!",
+                },
+            )
+            for tag in ("one", "two")
+        )
     )
-    codes = sorted(r.status_code for r in (first, second) if isinstance(r, httpx.Response))
-    created = [c for c in codes if c == 201]
-    assert len(created) == 1, f"expected exactly one org creation, got {codes}"
+    assert sorted([first.status_code, second.status_code]) == [201, 409]
 
     engine = create_async_engine(_build_database_url(), poolclass=NullPool)
     try:

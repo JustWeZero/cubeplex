@@ -181,6 +181,12 @@ async def resolve_identity(
 
     created = False
     if user is None:
+        from cubeplex.config import config
+        from cubeplex.services.initial_setup import setup_state
+
+        mode = request.app.state.deployment_mode if request else config.get("deployment.mode")
+        if await setup_state(session, mode) in {"required", "recovery"}:
+            raise SSOLoginRejected("setup_required")
         if policy is not None and not policy.auto_provision:
             raise SSOProvisioningDenied(
                 "Auto-provisioning is disabled for this organization. Contact your administrator."
