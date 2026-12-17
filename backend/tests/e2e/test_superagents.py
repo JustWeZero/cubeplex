@@ -1209,3 +1209,129 @@ async def test_dispatch_version(
     legacy = (await admin.post(restore)).json()
     assert legacy["draft"]["dispatch_mode"] == "summary_only"
     assert legacy["active_revision_id"] == second["active_revision_id"]
+
+
+async def test_replan_from_delivered_receipts(
+    four_layer_admin_and_member: Pair,
+    model: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    import json
+    from typing import Any
+    from uuid import uuid4
+
+    from cubeloop.providers.faux import FauxProvider, faux_assistant_message
+
+    from cubeplex.config import config
+    from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
+    from cubeplex.workers.step import execute_step
+    from tests.e2e.test_supervisor_delivery import call, claim, tools_for
+
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    path = f"/api/v1/ws/{ws}"
+    draft = {"name": "Warehouse", "model_id": "pro", "system_prompt": "Check inventory"}
+    worker = (await admin.post(path + "/agents", json=draft)).json()["id"]
+    assert (await admin.post(f"{path}/agents/{worker}/publish", json={"name": "v1"})).is_success
+    calculator = (await admin.post(path + "/agents", json={**draft, "name": "Calc"})).json()["id"]
+    assert (await admin.post(f"{path}/agents/{calculator}/publish", json={"name": "v1"})).is_success
+    agent = await publish(
+        admin,
+        path + "/superagents",
+        {
+            "name": "Dispatcher",
+            "system_prompt": "Dispatch",
+            "model": model,
+            "worker_ids": [worker, calculator],
+            "dispatch_mode": "autonomous",
+        },
+    )
+    conv = await member.post(path + f"/conversations?multi_agent=true&superagent_id={agent['id']}")
+    url = path + f"/conversations/{conv.json()['id']}"
+    sent = await member.post(
+        url + "/messages", json={"content": "check", "client_message_id": "main"}
+    )
+    assert sent.is_success, sent.text
+    root = sent.json()
+    tokens: list[str] = []
+    received: list[str] = []
+
+    def respond(messages: Any, model: Any, prompt: str, tools: Any) -> Any:
+        received.append(str(messages[-1]))
+        tokens.append(uuid4().hex)
+        data = {"id": tokens[-1], "private": "omit-me", "amounts": [False, 0]}
+        return faux_assistant_message(json.dumps(data))
+
+    def provider(*args: Any, **kwargs: Any) -> FauxProvider:
+        faux = FauxProvider(provider_id="test")
+        faux.set_responses([respond])
+        return faux
+
+    monkeypatch.setattr("cubeplex.llm.builder.build_provider", provider)
+    task_url = path + "/tasks/"
+    root_url = task_url + root["task_id"]
+
+    async def dispatch(agent_id: str, text: str, **kwargs: Any) -> dict[str, Any]:
+        current = (await member.get(root_url)).json()
+        lease = await claim(session_factory, current["attempt_id"])
+        tools = await tools_for(session_factory, member, lease)
+        child = await call(tools["delegate_task"], agent_id=agent_id, content=text, **kwargs)
+        async with session_factory.begin() as db:
+            assert await ExecutionAttemptRepository(db).finish(lease, "completed")
+        child_url = task_url + child["task_id"]
+        attempt = (await member.get(child_url)).json()["attempt_id"]
+        await execute_step(await claim(session_factory, attempt))
+        result: dict[str, Any] = (await member.get(child_url)).json()
+        return result
+
+    proof = await dispatch(worker, "verify")
+    fields = {"voucher": {"result_ref": proof["result_ref"], "path": "/id"}}
+    calculation = await dispatch(calculator, "calculate", inputs=fields)
+    assert tokens[0] in received[1] and "omit-me" not in received[1]
+    assert calculation["start_after"] == [proof["task_id"]]
+    current = (await member.get(root_url)).json()
+    lease = await claim(session_factory, current["attempt_id"])
+    tools = await tools_for(session_factory, member, lease)
+    for malformed in (
+        "fabricated",
+        {"result_ref": proof["result_ref"], "path": "/producer/attempt_id"},
+        {"result_ref": proof["result_ref"], "path": "/amounts"},
+    ):
+        with pytest.raises(PermissionError):
+            await call(
+                tools["delegate_task"],
+                agent_id=calculator,
+                inputs={"voucher": malformed},
+                content="try untrusted field",
+            )
+    repeated = await call(
+        tools["delegate_task"], agent_id=calculator, content="compute it again", inputs=fields
+    )
+    assert repeated["task_id"] == calculation["task_id"]
+    assert repeated["status"] == "completed"
+    correction = await call(
+        tools["delegate_task"],
+        agent_id=calculator,
+        content="recalculate",
+        reason="Updated receipt",
+        inputs={"voucher": {"result_ref": calculation["result_ref"], "path": "/id"}},
+    )
+    assert correction["task_id"] != calculation["task_id"]
+    view = (await member.get(url + "/bootstrap")).json()
+    assert len([t for t in view["tasks"] if t["parent_task_id"] == root["task_id"]]) == 3
+    latest = (await member.get(task_url + correction["task_id"])).json()
+    assert latest["reason"] == "Updated receipt" and latest["required"]
+    assert latest["start_after"] == [calculation["task_id"]]
+    pending = await call(
+        tools["delegate_task"],
+        agent_id=calculator,
+        content="redo",
+        inputs={"voucher": {"result_ref": calculation["result_ref"], "path": "/id"}},
+    )
+    assert pending == correction
+    async with session_factory.begin() as db:
+        assert await ExecutionAttemptRepository(db).finish(lease, "completed")
+    await execute_step(await claim(session_factory, latest["attempt_id"]))
+    assert len(received) == 3 and tokens[1] in received[2]
+    assert tokens[0] not in received[2]

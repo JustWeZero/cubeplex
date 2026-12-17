@@ -22,7 +22,10 @@ from cubeplex.streams.conversation_view import ConversationView, project_links
 
 
 def describe(task: AgentTask, attempt: ExecutionAttempt) -> dict[str, Any]:
+    step = attempt.intent.get("supervisor_step", {})
     return {
+        "reason": step.get("reason"),
+        "required": step.get("required"),
         "task_id": task.id,
         "root_task_id": task.root_task_id,
         "parent_task_id": task.parent_task_id,

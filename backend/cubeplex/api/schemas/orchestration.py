@@ -138,6 +138,8 @@ class TaskOut(BaseModel):
     status: AttemptStatus
     queue_wait: Literal["dispatcher", "broker", "worker"] | None = None
     goal: str
+    reason: str | None = None
+    required: bool | None = None
     result_ref: str | None = Field(description="Use this ID with GET /results/{result_id}.")
     result: str | None = Field(description="Short output text only. Fetch result_ref for data.")
     start_after: list[str]

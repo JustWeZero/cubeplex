@@ -21,6 +21,7 @@ from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, 
 from cubeplex.services.orchestration.delegation import Assignment, Delegate, handoff
 from cubeplex.services.orchestration.evidence import remember
 from cubeplex.services.orchestration.inbox import inbox, subscribe
+from cubeplex.services.orchestration.plan import dispatch_step
 from cubeplex.services.orchestration.results import authorized_result
 from cubeplex.services.orchestration.tasks import TaskScope
 from cubeplex.utils.tokens import approx_tokens_of
@@ -65,6 +66,8 @@ class ReadResult(BaseModel):
 
 
 class DelegateTask(Assignment):
+    reason: str = Field(default="", max_length=500, description="Public reason for this step")
+    required: bool = Field(default=True, strict=True)
     wake_on_result: bool = Field(
         default=False, strict=True, description="Resume for a read-only summary after completion."
     )
@@ -118,27 +121,35 @@ def collaboration_tools(lease: ExecutionLease, snapshot: LLMSnapshot) -> list[Ag
         async with async_session_maker.begin() as db:
             scope, task = await owned(db, lease)
             _, source = await scope.load(task.id)
-            if source.awaiting_result:
-                raise PermissionError("A delegation is already pending")
-            if source.autonomous and not any(
-                worker.id == args.agent_id and worker.kind == "native"
-                for worker in await scope.workers(source)
-            ):
-                raise PermissionError("Autonomous delegation requires a native worker")
-            # Model retries can assign new tool call IDs to the same work.
-            job = args.model_dump(exclude={"wake_on_result"})
-            for gate in ("start_after", "submit_after"):
-                job[gate] = sorted(set(job[gate]))
-            key = json.dumps([task.goal_revision, job], sort_keys=True).encode()
-            body = Delegate(client_message_id=sha256(key).hexdigest(), **job)
-            child = await handoff(scope, task.id, body, snapshot)
-            if source.autonomous or args.wake_on_result:
-                await subscribe(scope, task.id, child["task_id"], "result", 0)
+            if source.autonomous:
+                workers = await scope.workers(source)
+                worker = next((w for w in workers if w.id == args.agent_id), None)
+                if not worker or worker.kind != "native":
+                    raise PermissionError("Autonomous delegation requires a native worker")
+                child = await dispatch_step(
+                    scope,
+                    task,
+                    args,
+                    snapshot,
+                    pending=source.intent.get("awaited_task_id"),
+                    external=worker.kind == "external",
+                    reason=args.reason,
+                    required=args.required,
+                )
+            else:
+                job = args.model_dump(exclude={"wake_on_result", "reason", "required"})
+                for gate in ("start_after", "submit_after"):
+                    job[gate] = sorted(set(job[gate]))
+                key = json.dumps([task.goal_revision, job], sort_keys=True).encode()
+                body = Delegate(client_message_id=sha256(key).hexdigest(), **job)
+                child = await handoff(scope, task.id, body, snapshot)
             terminate = source.autonomous and child["status"] not in {
                 "completed",
                 "failed",
                 "cancelled",
             }
+            if terminate or (not source.autonomous and args.wake_on_result):
+                await subscribe(scope, task.id, child["task_id"], "result", 0)
             if terminate:
                 source.intent = {**source.intent, "awaited_task_id": child["task_id"]}
         receipt = {key: child[key] for key in ("task_id", "agent_id", "status")}

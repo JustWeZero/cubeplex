@@ -41,16 +41,35 @@ async def permitted(
         ):
             return False
     ids = attempt.intent.get("read_messages")
+    step = attempt.intent.get("supervisor_step")
+    if step and step["deliveries"]:
+        if not await _permitted_messages(
+            db, attempt, admission, attempt.intent["supervisor_root_id"], step["deliveries"]
+        ):
+            return False
     if not ids:
         return True
     actor = admission.actor_user_id
-    org, ws = attempt.org_id, attempt.workspace_id
     recipient = attempt.intent.get("inbox_for", attempt.task_id)
     if not attempt.is_supervisor:
         from cubeplex.services.orchestration.wake import can_read
 
         if not await can_read(db, attempt, actor):
             return False
+    if not recipient:
+        return False
+    return await _permitted_messages(db, attempt, admission, recipient, ids)
+
+
+async def _permitted_messages(
+    db: AsyncSession,
+    attempt: ExecutionAttempt,
+    admission: ConversationExecutionAdmission,
+    recipient: str,
+    ids: list[str],
+) -> bool:
+    actor = admission.actor_user_id
+    org, ws = attempt.org_id, attempt.workspace_id
     # Recheck the original publication without loading its body or result envelope.
     query = (
         select(AgentMessage.id, attempt_permits(org, ws, actor))
