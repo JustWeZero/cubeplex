@@ -269,3 +269,25 @@ def test_missing_required_field_on_database_workflow_asks_before_sending() -> No
     run.inputs = {"limit": 0}
     assert dify.accepts_input(form, "workflow", run)
     assert run.validated == {"question": "request", "limit": 0}
+
+
+@pytest.mark.parametrize("kind", ["chatflow", "agent"])
+async def test_publishes_only_visible_text_across_split_thinking_tags(kind: str) -> None:
+    event = "message" if kind == "chatflow" else "agent_message"
+    async with stream(
+        {"event": event, "answer": "<thi"},
+        {"event": event, "answer": "nk>draft\nnotes</think>\n\nfinal"},
+        {"event": event, "answer": "<think>more</think> answer"},
+        {"event": "message_end"},
+    ) as client:
+        assert await dify.execute(client, kind, Run("query", "op")) == "final answer"
+
+
+@pytest.mark.parametrize("answer", ["<think>draft</think>", "<think>unfinished"])
+async def test_chatflow_never_publishes_reasoning_alone(answer: str) -> None:
+    async with stream(
+        {"event": "message", "answer": answer},
+        {"event": "message_end"},
+    ) as client:
+        with pytest.raises(ValueError):
+            await dify.execute(client, "chatflow", Run("query", "op"))

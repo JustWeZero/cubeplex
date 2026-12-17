@@ -1,5 +1,6 @@
 import json
 import math
+import re
 from typing import Any
 
 import httpx
@@ -133,6 +134,25 @@ def accepts_input(parameters: dict[str, Any], kind: str, run: Run) -> bool:
     return True
 
 
+def _visible_answer(text: str) -> str:
+    # Tags can span SSE frames. Only inspect the assembled answer after any replacements.
+    visible: list[str] = []
+    start = depth = 0
+    for tag in re.finditer(r"</?think>", text, re.IGNORECASE):
+        if depth == 0:
+            visible.append(text[start : tag.start()])
+        depth += -1 if tag[0].startswith("</") else 1
+        if depth < 0:
+            raise ValueError("Unexpected closing think tag")
+        start = tag.end()
+    if depth:
+        raise ValueError("Incomplete thinking block")
+    if not start:
+        return text
+    visible.append(text[start:])
+    return "".join(visible).strip()
+
+
 async def execute(client: httpx.AsyncClient, kind: str, run: Run) -> str:
     body: dict[str, Any] = {"response_mode": "streaming", "user": run.actor or run.operation}
     if kind == "workflow":
@@ -190,7 +210,7 @@ async def execute(client: httpx.AsyncClient, kind: str, run: Run) -> str:
                 message_ended = True
             # Chatflow may answer directly without starting a workflow.
             if message_ended and not waiting_for_workflow:
-                result = "".join(answer)
+                result = _visible_answer("".join(answer))
                 if not result.strip():
                     raise ValueError("Empty response")
                 run.session = session

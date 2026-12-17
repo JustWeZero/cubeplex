@@ -157,6 +157,8 @@ CLIProxyAPI 的模型列表会与 CubePlex 自带的 models.dev 供应商快照�
 
 记录远端业务运行数，执行两次 `POST /{id}/check` 并确认计数不变。Dify 读取 `/info`，Workflow 还读取 `/parameters`。Hermes 读取 Runs 服务的 `/v1/capabilities`。A2A 核对 Agent Card 与登记的接口地址。查看时间、修订号、可达性、已确认能力和错误。保存修改后旧结果清空。检查通过不能证明业务任务可以执行。
 
+出站 A2A 的 Agent Card 检查通过仅表示接口匹配，远端仍可能拒绝任务或执行失败。Dify Chatflow 和 Agent 的回复会去除 `<think>…</think>` 思考段。标签不配对或没有可见答案时，系统不交付该回复。
+
 ## SuperAgent 模型和环境变量
 
 用 [DeepSeek Flash](#接入-deepseek-flash) 验证连接。测试已保存的模型时，系统会获取流式回复，请求以 `ping` 为参数调用 `echo` 工具，携带调用 ID 回传结果，再检查模型是否返回最终文本。这些请求会消耗提供商的 API 额度。更换密钥或修改模型配置后，请重新测试。

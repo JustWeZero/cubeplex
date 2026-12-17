@@ -157,6 +157,8 @@ By default, use a private address (RFC 1918 or IPv6 ULA). For exceptions, set `C
 
 Record the remote run count, call `POST /{id}/check` twice and confirm the count is unchanged. Dify reads `/info` and Workflow also reads `/parameters`. Hermes reads `/v1/capabilities` on the Runs service. A2A checks the Agent Card against the configured interface. Review the timestamp, revision, reachability, confirmed capabilities and error. Saving edits clears the previous result. A successful check does not prove that a business task can run.
 
+For outbound A2A, a successful Agent Card check confirms the interface. The remote service can still reject or fail a task. Dify Chatflow and Agent replies omit `<think>…</think>` blocks. Replies with unmatched tags or no visible answer are withheld.
+
 ## SuperAgent models and environment
 
 Use [DeepSeek Flash](#register-deepseek-flash) to verify the connection. The saved model test streams a reply, requests an `echo` call with `ping`, sends the result back with the call ID and checks for a final text response. These requests use the provider’s API quota. Run the test again after changing credentials or model settings.
