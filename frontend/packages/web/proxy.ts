@@ -8,10 +8,23 @@ function isProtected(pathname: string): boolean {
   return PROTECTED_PREFIXES.some((p) => pathname === p.replace(/\/$/, '') || pathname.startsWith(p))
 }
 
-export function proxy(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
   const hasAuth = !!request.cookies.get(AUTH_COOKIE_NAME)
 
+  if (['/', '/login', '/register', '/setup', '/onboarding'].includes(pathname)) {
+    const api = process.env.CUBEPLEX_API_URL ?? 'http://localhost:8000'
+    const info = await fetch(api + '/api/v1/system/info', { cache: 'no-store' })
+      .then((response) => (response.ok ? response.json() : null))
+      .catch(() => null)
+    const resume = pathname === '/login' && request.nextUrl.searchParams.has('resume')
+    if (info?.setup_state === 'required' && pathname !== '/setup' && !resume) {
+      return NextResponse.redirect(new URL('/setup', request.url))
+    }
+    if (info?.setup_state && info.setup_state !== 'required' && pathname === '/setup') {
+      return NextResponse.redirect(new URL(hasAuth ? '/' : '/login', request.url))
+    }
+  }
   if (!hasAuth && isProtected(pathname)) {
     const url = request.nextUrl.clone()
     url.pathname = '/login'

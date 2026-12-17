@@ -7,7 +7,7 @@ entry point in the sidebar popover. Only the routing gate for
 """
 
 import re
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -29,6 +29,7 @@ _SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
 
 
 class OrgUpdate(BaseModel):
+    registration_policy: Literal["open", "invite_only", "closed"] | None = None
     name: str | None = Field(None, min_length=2, max_length=255)
     slug: str | None = Field(None, min_length=3, max_length=32)
 
@@ -65,7 +66,12 @@ async def get_org(
     org = await OrganizationRepository(session).get(org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="org not found")
-    return {"id": org.id, "name": org.name, "slug": org.slug}
+    return {
+        "id": org.id,
+        "name": org.name,
+        "slug": org.slug,
+        "registration_policy": org.registration_policy,
+    }
 
 
 @router.patch("/org")
@@ -75,7 +81,7 @@ async def update_org(
     session: Annotated[AsyncSession, Depends(get_session)],
     request: Request,
 ) -> dict[str, str]:
-    if body.name is None and body.slug is None:
+    if body.name is None and body.slug is None and body.registration_policy is None:
         raise HTTPException(status_code=400, detail="at least one field required")
     if body.slug is not None and not _SLUG_RE.match(body.slug):
         raise HTTPException(status_code=400, detail="slug_invalid_format")
@@ -97,6 +103,10 @@ async def update_org(
             raise HTTPException(status_code=409, detail="slug_taken")
         org.slug = body.slug
 
+    if body.registration_policy is not None:
+        if request.app.state.deployment_mode != "single_tenant":
+            raise HTTPException(400, "registration_policy_unavailable")
+        org.registration_policy = body.registration_policy
     if body.name is not None:
         org.name = body.name
 
@@ -112,4 +122,9 @@ async def update_org(
         org_id=org_id,
         ip=request.client.host if request.client else None,
     )
-    return {"id": org.id, "name": org.name, "slug": org.slug}
+    return {
+        "id": org.id,
+        "name": org.name,
+        "slug": org.slug,
+        "registration_policy": org.registration_policy,
+    }

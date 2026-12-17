@@ -31,8 +31,10 @@ export async function registerUser(
   email: string,
   password: string,
   displayName?: string,
+  inviteToken?: string,
 ): Promise<RegisterResult> {
   const body: Record<string, string> = { email, password }
+  if (inviteToken) body.invite_token = inviteToken
   if (displayName) body.display_name = displayName
   const res = await client.post('/api/v1/auth/register', body)
   if (!res.ok) throw await toApiError(res)

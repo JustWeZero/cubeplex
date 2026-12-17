@@ -35,4 +35,6 @@ Next rewrites buffer SSE when compression is enabled, so keep `compress: false`.
 
 ## Deployment info
 
-`useDeploymentMode()` reads the public `GET /api/v1/system/info` response. It provides deployment mode, version, sandbox availability, and password policy; the app currently uses it for UI configuration such as sandbox-only controls. It does not represent a system setup state.
+`useDeploymentMode()` reads the public `GET /api/v1/system/info` response. It provides deployment mode, version, sandbox availability, and password policy; the app currently uses it for UI configuration such as sandbox-only controls. It also exposes the setup state and key and email verification requirements. The proxy sends new installations to `/setup` until the server reports completion. After sign-in, `GET /api/v1/auth/landing` checks requested workspace links against current grants. Visiting a workspace records it through `POST /api/v1/auth/landing`.
+
+To reproduce the full browser flow, use a dedicated single-tenant test stack freshly migrated to head with email verification and the installation key disabled. With its API and web server running and `BASE_URL` pointing to that isolated web server, run `CUBEPLEX_EMPTY_TEST_INSTALL=1 pnpm exec playwright test auth-flow.spec.ts -g single-tenant --retries=0` from `frontend/`. This test claims the installation. It verifies that clearing cookies cannot reopen setup, an employee lands in the public workspace and returning users can resume Personal, including after invalid and external links.

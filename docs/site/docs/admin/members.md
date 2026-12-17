@@ -31,7 +31,7 @@ Entering an email sends an invitation. The person is not added to the organizati
 4. Select an organization role (Admin or Member).
 5. Click **Send invite**.
 
-CubePlex emails a single-use link to that address and also shows the link so you can copy it. The link expires in 24 hours and can be used once, and only by that email address. The recipient signs in, or creates an account with the same address, then accepts. They join at the selected role and then create their own workspace. If the address is already a member, the invite is refused.
+CubePlex emails a single-use link to that address and also shows the link so you can copy it. The link expires in 24 hours and can be used once, and only by that email address. The recipient signs in, or creates an account with the same address, then accepts. They join at the selected role. On a new single-tenant installation, registration through the invitation also grants public workspace membership and creates a Personal workspace. In multi-tenant mode, follow the onboarding prompts to create a workspace. If the address is already a member, the invite is refused.
 
 ## Change a member's org role
 

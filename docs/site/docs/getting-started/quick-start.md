@@ -18,6 +18,12 @@ Get from zero to your first AI conversation in a few minutes.
 
 If CubePlex isn't installed yet, see the [Deployment guide](../deployment/overview.md) first.
 
+Open `/setup` to initialize a new single-tenant installation. After setup, the same address returns you to the home page or sign-in. Clearing browser cookies never reopens setup.
+
+:::info Screenshot placeholder
+Capture the initial setup form with empty key, password and verification fields. Save as `/img/getting-started/initial-setup.png`.
+:::
+
 1. Open the address your administrator provided. Single-tenant installations require initial setup before registration or first-time SSO account creation.
 2. The installer enters the organization name and slug, public workspace name, owner name, email and password. Production also requires the one-time key delivered separately at installation. If email verification is enabled, enter the code from your inbox.
 3. Setup signs in the sole organization owner, who also administers the public workspace. If the session fails, sign in with the account you just created. If you registered on an earlier version and never finished onboarding, sign in first to resume setup.

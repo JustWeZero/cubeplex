@@ -23,6 +23,14 @@ status badge, the Redirect URI copy field, and the Activate button.
 **Asset:** `/img/admin/sso-connection.png`
 :::
 
+## Single-tenant registration
+
+An organization owner or admin can change **Admin > Settings > Registration** (`/admin/settings`). **Open** is the default. **Invitation only** requires a valid organization invitation for a new account. **Closed** stops new accounts even with an invitation. Existing accounts can still sign in. These rules also restrict first-time SSO account creation. When registration requires an invitation, use the invitation link to register before signing in with SSO.
+
+:::info Screenshot placeholder
+Capture Admin > Settings with all three registration choices visible. Save as `/img/admin/registration-policy.png`.
+:::
+
 ## Before you start
 
 You will move values in both directions, so keep your IdP's admin console open alongside CubePlex:

@@ -1,5 +1,6 @@
 'use client'
 
+import { rememberExternalLoginPath } from '@/lib/loginDestination'
 import { useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { ApiError, createApiClient, getGoogleAuthorizeUrl } from '@cubeplex/core'
@@ -17,6 +18,7 @@ export function GoogleLoginButton() {
     try {
       const client = createApiClient('')
       const { redirect_url } = await getGoogleAuthorizeUrl(client)
+      rememberExternalLoginPath()
       window.location.href = redirect_url
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {

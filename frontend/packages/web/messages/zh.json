@@ -1205,6 +1205,10 @@
     "title": "通用",
     "subtitle": "组织范围内的全局配置",
     "orgInfo": {
+      "registration": "账号注册",
+      "open": "开放",
+      "invited": "仅限邀请",
+      "closed": "关闭",
       "title": "组织信息",
       "nameLabel": "组织名称",
       "slugLabel": "组织标识符",
@@ -3176,6 +3180,14 @@
     "statusStopping": "停止中",
     "statusUnknown": "未知",
     "adminOnlyHint": "仅工作区管理员可操作"
+  },
+  "setup": {
+    "title": "初始化 CubePlex",
+    "publicName": "公共工作空间名称",
+    "owner": "所有者姓名",
+    "key": "初始化密钥",
+    "send": "发送验证码",
+    "resume": "已有账号？登录后继续初始化"
   },
   "onboarding": {
     "onboardingTitle": "设置你的工作区",

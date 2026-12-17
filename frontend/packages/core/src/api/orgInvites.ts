@@ -10,6 +10,7 @@ export interface OrgInviteOut {
 }
 
 export interface AcceptOrgInviteResult {
+  workspace_id?: string | null
   org_id: string
   role: string
 }

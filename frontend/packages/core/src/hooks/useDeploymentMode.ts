@@ -13,6 +13,9 @@ export function useDeploymentMode() {
   )
   return {
     mode: data?.deployment_mode,
+    setupState: data?.setup_state,
+    setupKeyRequired: data?.setup_key_required,
+    setupEmailRequired: data?.setup_email_verification_required,
     version: data?.version,
     sandboxEnabled: data?.sandbox_enabled ?? false,
     passwordPolicy: data?.password_policy ?? 'high',

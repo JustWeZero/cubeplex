@@ -4,11 +4,15 @@ import { useEffect, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { toast } from 'sonner'
 import { createApiClient, toApiError } from '@cubeplex/core'
+import { useDeploymentMode } from '@cubeplex/core/hooks/useDeploymentMode'
 import { Button } from '@/components/ui/button'
 import { useAdminAccess } from '@/hooks/useAdminAccess'
 
 export function OrgInfoCard() {
   const t = useTranslations('adminSettings.orgInfo')
+  const { mode } = useDeploymentMode()
+  const [policy, setPolicy] = useState('')
+  const [originalPolicy, setOriginalPolicy] = useState('')
   const { orgName } = useAdminAccess()
   const [name, setName] = useState('')
   const [slug, setSlug] = useState('')
@@ -23,9 +27,16 @@ export function OrgInfoCard() {
       .get('/api/v1/admin/org')
       .then(async (res) => {
         if (res.ok) {
-          const data = (await res.json()) as { id: string; name: string; slug: string }
+          const data = (await res.json()) as {
+            id: string
+            name: string
+            slug: string
+            registration_policy: string
+          }
+          setPolicy(data.registration_policy)
           setName(data.name)
           setSlug(data.slug)
+          setOriginalPolicy(data.registration_policy)
           setOrigName(data.name)
           setOrigSlug(data.slug)
         }
@@ -36,7 +47,7 @@ export function OrgInfoCard() {
       })
   }, [orgName])
 
-  const dirty = name !== origName || slug !== origSlug
+  const dirty = policy !== originalPolicy || name !== origName || slug !== origSlug
 
   const onSave = async () => {
     setSaving(true)
@@ -44,6 +55,7 @@ export function OrgInfoCard() {
     try {
       const client = createApiClient('')
       const patch: Record<string, string> = {}
+      if (policy !== originalPolicy) patch.registration_policy = policy
       if (name !== origName) patch.name = name
       if (slug !== origSlug) patch.slug = slug
       const res = await client.patch('/api/v1/admin/org', patch)
@@ -51,7 +63,13 @@ export function OrgInfoCard() {
         const err = await toApiError(res)
         throw err
       }
-      const data = (await res.json()) as { id: string; name: string; slug: string }
+      const data = (await res.json()) as {
+        id: string
+        name: string
+        slug: string
+        registration_policy: string
+      }
+      setOriginalPolicy(data.registration_policy)
       setOrigName(data.name)
       setOrigSlug(data.slug)
       toast.success(t('saved'))
@@ -88,6 +106,20 @@ export function OrgInfoCard() {
           />
           <span className="text-xs text-muted-foreground">{t('slugHelp')}</span>
         </label>
+        {mode === 'single_tenant' && policy && (
+          <label className="block">
+            <span className="text-sm text-muted-foreground">{t('registration')}</span>
+            <select
+              className="mt-1 block w-full rounded-md border bg-background p-2 text-sm"
+              value={policy}
+              onChange={(event) => setPolicy(event.target.value)}
+            >
+              <option value="open">{t('open')}</option>
+              <option value="invite_only">{t('invited')}</option>
+              <option value="closed">{t('closed')}</option>
+            </select>
+          </label>
+        )}
         {error && <div className="text-sm text-destructive">{error}</div>}
         {dirty && (
           <Button onClick={onSave} disabled={saving}>

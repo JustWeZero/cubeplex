@@ -27,6 +27,16 @@ export default function WorkspaceLayout({
     // sidebar is populated on every page within the workspace.
     resetWorkspaceScopedClientState()
     const client = createApiClient('')
+    void client
+      .post('/api/v1/auth/landing', { workspace_id: wsId })
+      .then(async (response) => {
+        if (response.status !== 403) return
+        const error = await response.json()
+        const current = window.location.pathname.split('/')[2]
+        if (error.detail === 'workspace_unavailable' && current === wsId)
+          window.location.replace('/')
+      })
+      .catch(() => {})
     client.setWorkspaceId(wsId)
     useConversationStore.getState().fetchList(client)
     useTopicStore.getState().fetchList(client)

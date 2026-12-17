@@ -4,9 +4,10 @@ Distinct from workspace `Membership`. One owner per org enforced by a
 partial unique index. Workspace-level admin status is orthogonal to org role.
 """
 
+from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import ForeignKeyConstraint, Index, text
+from sqlalchemy import Column, DateTime, ForeignKeyConstraint, Index, text
 from sqlmodel import Field, SQLModel
 
 from cubeplex.models.mixins import TimestampMixin
@@ -47,3 +48,7 @@ class OrganizationMembership(SQLModel, TimestampMixin, table=True):
     user_id: str = Field(primary_key=True, max_length=20)
     org_id: str = Field(primary_key=True, max_length=20)
     role: str = Field(max_length=32)  # values from OrgRole enum
+    last_workspace_id: str | None = Field(default=None, max_length=20)
+    last_visited_at: datetime | None = Field(
+        default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
+    )

@@ -10,6 +10,12 @@ import TabItem from '@theme/TabItem';
 
 A workspace is where your team collaborates with AI. This guide walks you through creating a workspace, inviting members, and configuring the essentials.
 
+## Public and personal workspaces
+
+On a new single-tenant installation, employees first enter the public workspace as members. Each also administers a separate **Personal** workspace. Renaming the public workspace leaves its identity unchanged. Joining it grants no access to department workspaces.
+
+An invitation or authorized workspace link takes priority on sign-in. Otherwise CubePlex returns you to your last accessible workspace and falls back to the public workspace when available. Archived workspaces and revoked memberships are skipped.
+
 ## Prerequisites
 
 - You have a CubePlex account (see [Quick Start](./quick-start.md)).

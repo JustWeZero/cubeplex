@@ -22,12 +22,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cubeplex.auth.jwt import auth_backend
 from cubeplex.config import config
-from cubeplex.models.membership import Membership
 from cubeplex.models.organization import Organization
 from cubeplex.models.organization_membership import OrganizationMembership
 from cubeplex.models.sso_connection import SSOConnection
 from cubeplex.models.user import User
-from cubeplex.models.workspace import Workspace
 
 logger = logging.getLogger(__name__)
 
@@ -193,26 +191,24 @@ async def login_and_redirect(request: Request, session: AsyncSession, user: User
     strategy: Strategy[User, str] = auth_backend.get_strategy()  # type: ignore[assignment]
     login_response = await auth_backend.login(strategy, user)
 
-    # Pick a workspace the user is actually a member of. Filtering by
-    # Membership.user_id is critical — picking any workspace in the org
-    # would land just-provisioned SSO users into an unrelated workspace.
-    ws = (
-        await session.execute(
-            select(Workspace)
-            .join(Membership, Membership.workspace_id == Workspace.id)  # type: ignore[arg-type]
-            .where(
-                Membership.user_id == user.id,  # type: ignore[arg-type]
-                Workspace.archived_at.is_(None),  # type: ignore[union-attr]
-            )
-            .order_by(Workspace.created_at)  # type: ignore[arg-type]
-            .limit(1)
-        )
-    ).scalar_one_or_none()
+    from urllib.parse import unquote, urlsplit
 
+    from cubeplex.auth.landing import landing_workspace
+
+    path = unquote(request.cookies.get("cubeplex_login_next", ""))
+    if not path.startswith("/") or path.startswith("//") or "\\" in path:
+        path = ""
+    route = urlsplit(path).path
+    preferred = route.split("/")[2] if route.startswith("/w/") else None
+    target = await landing_workspace(session, user.id, preferred)
     base = frontend_base_url()
-    redirect_to = f"{base}/w/{ws.id}" if ws else base
-
+    if route == "/orgs/invites/accept" or (preferred and preferred == target):
+        redirect_to = base + path
+    else:
+        redirect_to = f"{base}/w/{target}" if target else base
     redirect_resp = RedirectResponse(url=redirect_to, status_code=302)
+    if path:
+        redirect_resp.delete_cookie("cubeplex_login_next")
     for header_name in ("set-cookie",):
         values = login_response.headers.getlist(header_name)
         for v in values:

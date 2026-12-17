@@ -47,6 +47,10 @@ export default function AcceptOrgInvitePage({
           router.replace('/onboarding')
           return
         }
+        if (r.workspace_id) {
+          router.replace('/?next=' + encodeURIComponent('/w/' + r.workspace_id))
+          return
+        }
         setResult(r)
         setLoading(false)
       })

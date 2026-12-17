@@ -45,6 +45,7 @@ class UserRead(BaseUser[str]):
 
 
 class UserCreate(BaseUserCreate):
+    invite_token: str | None = Field(default=None, exclude=True, max_length=255)
     display_name: str | None = Field(None, min_length=1, max_length=100)
 
 
@@ -65,7 +66,9 @@ async def register(
     await require_initialized(session, request.app.state.deployment_mode)
     _t = get_translator(locale)
     try:
-        user = await user_manager.create(body, safe=True, request=request)
+        user = await user_manager.register(
+            body, request=request, mode=request.app.state.deployment_mode, token=body.invite_token
+        )
     except UserAlreadyExists:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -887,3 +890,33 @@ async def delete_account(
 # on login silently disappears.
 router.include_router(fastapi_users.get_auth_router(auth_backend))
 router.include_router(fastapi_users.get_reset_password_router(), prefix="")
+
+
+@router.get("/landing")
+async def landing(
+    user: Annotated[User, Depends(current_active_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    workspace_id: str | None = None,
+) -> dict[str, str | None]:
+    from cubeplex.auth.dependencies import get_desktop_org_id
+    from cubeplex.auth.landing import landing_workspace
+
+    target = await landing_workspace(session, user.id, workspace_id, get_desktop_org_id())
+    return {"workspace_id": target}
+
+
+@router.post("/landing", status_code=204)
+async def remember_landing(
+    user: Annotated[User, Depends(current_active_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    workspace_id: Annotated[str, Body(embed=True)],
+) -> None:
+    from cubeplex.auth.dependencies import get_desktop_org_id
+    from cubeplex.auth.landing import landing_workspace, remember_workspace
+
+    if (
+        await landing_workspace(session, user.id, workspace_id, get_desktop_org_id())
+        != workspace_id
+    ):
+        raise HTTPException(403, "workspace_unavailable")
+    await remember_workspace(session, user.id, workspace_id)

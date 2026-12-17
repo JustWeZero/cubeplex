@@ -4,7 +4,7 @@ import re
 from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, Request, Response, status
+from fastapi import Depends, HTTPException, Request, Response
 from fastapi_users import BaseUserManager, FastAPIUsers
 from fastapi_users.db import SQLAlchemyUserDatabase
 from fastapi_users.exceptions import InvalidPasswordException
@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cubeplex.auth.db import get_user_db
 from cubeplex.auth.jwt import auth_backend
 from cubeplex.config import config
-from cubeplex.models import User, Workspace
+from cubeplex.models import OrgRole, User, Workspace
 from cubeplex.models.organization import Organization
 from cubeplex.sandbox.scope import WorkspaceSandboxMode
 
@@ -155,6 +155,37 @@ async def _bootstrap_workspace_in_org(
     return ws
 
 
+async def join_organization(
+    session: AsyncSession, user: User, org: Organization, role: OrgRole
+) -> str:
+    """Create both memberships and a Personal workspace in one transaction."""
+    from cubeplex.mcp.workspace_bootstrap import enroll_workspace_in_org_wide_mcp
+    from cubeplex.models import Membership, OrganizationMembership, Role
+    from cubeplex.models.agent_config import AgentConfig
+
+    public = (
+        await session.get(Workspace, org.public_workspace_id) if org.public_workspace_id else None
+    )
+    if org.public_workspace_id and (
+        not public or public.org_id != org.id or public.archived_at or public.deletion_pending_at
+    ):
+        raise HTTPException(409, "public_workspace_unavailable")
+    personal = Workspace(org_id=org.id, name="Personal")
+    session.add(personal)
+    await session.flush()
+    session.add(OrganizationMembership(user_id=user.id, org_id=org.id, role=role))
+    session.add(Membership(user_id=user.id, workspace_id=personal.id, role=Role.ADMIN))
+    session.add(AgentConfig(org_id=org.id, workspace_id=personal.id))
+    if public:
+        session.add(Membership(user_id=user.id, workspace_id=public.id, role=Role.MEMBER))
+    await session.flush()
+    await enroll_workspace_in_org_wide_mcp(
+        session, org_id=org.id, workspace_id=personal.id, actor_user_id=user.id
+    )
+    await session.commit()
+    return public.id if public else personal.id
+
+
 class UserManager(BaseUserManager[User, str]):
     reset_password_token_secret = config.get("auth.jwt_secret", "CHANGE_ME")
     verification_token_secret = config.get("auth.jwt_secret", "CHANGE_ME")
@@ -178,14 +209,6 @@ class UserManager(BaseUserManager[User, str]):
 
     async def on_after_register(self, user: User, request: Request | None = None) -> None:
         logger.info("User registered: {}", user.email)
-        session = self.user_db.session  # type: ignore[attr-defined]
-
-        mode = request.app.state.deployment_mode if request is not None else "multi_tenant"
-        if mode == "single_tenant":
-            await self._on_register_single_tenant(user=user, session=session)
-        else:
-            await self._on_register_multi_tenant(user=user, session=session)
-
         from cubeplex.plugins.audit import audit_log
 
         await audit_log(
@@ -198,67 +221,64 @@ class UserManager(BaseUserManager[User, str]):
         # Verification email is no longer sent here — the register endpoint
         # issues an OTP when email verification is enabled (Task 5).
 
-    async def _on_register_multi_tenant(self, *, user: User, session: AsyncSession) -> None:
-        """multi_tenant: register creates the user only; onboarding bootstraps."""
-        user._default_workspace_id = None
-
-    async def _on_register_single_tenant(
+    async def register(
         self,
+        body: BaseUserCreate,
         *,
-        user: User,
-        session: AsyncSession,
-    ) -> None:
-        """Registration only joins an initialized organization."""
+        request: Request | None,
+        mode: str,
+        token: str | None = None,
+        sso_org_id: str | None = None,
+        verified: bool = False,
+    ) -> User:
+        if mode != "single_tenant":
+            return await self.create(body, safe=not verified, request=request)
+
+        from fastapi_users.exceptions import UserAlreadyExists
+        from sqlalchemy.exc import IntegrityError
+
         from cubeplex.auth.singleton_org import get_singleton_org_id
         from cubeplex.models import OrgRole
-        from cubeplex.repositories import OrganizationMembershipRepository
+        from cubeplex.repositories import OrgInviteTokenRepository
+        from cubeplex.repositories.org_invite_token import OrgInviteEmailMismatch
 
-        singleton_org_id = await get_singleton_org_id(session)
-        if singleton_org_id is None:
-            await self._best_effort_cleanup_register(user=user, org=None, session=session)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="REGISTER_BOOTSTRAP_FAILED",
-            )
-
-        try:
-            await OrganizationMembershipRepository(session).grant(
-                user_id=user.id, org_id=singleton_org_id, role=OrgRole.MEMBER
-            )
-            ws = await _bootstrap_workspace_in_org(
-                session, user_id=user.id, org_id=singleton_org_id, workspace_name="Personal"
-            )
-        except Exception as exc:
-            await self._best_effort_cleanup_register(user=user, org=None, session=session)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="REGISTER_BOOTSTRAP_FAILED",
-            ) from exc
-        user._default_workspace_id = ws.id
-
-    async def _best_effort_cleanup_register(
-        self,
-        *,
-        user: User,
-        org: Organization | None,
-        session: AsyncSession,
-    ) -> None:
-        """Best-effort delete of user (and org if provided) rows on registration failure."""
-        from sqlalchemy import delete
-
-        from cubeplex.models import User as UserModel
-
-        try:
-            if org is not None:
-                await session.execute(
-                    delete(Organization).where(Organization.id == org.id)  # type: ignore[arg-type]
+        session: AsyncSession = self.user_db.session  # type: ignore[attr-defined]
+        role = OrgRole.MEMBER
+        org_id = sso_org_id or await get_singleton_org_id(session)
+        if token:
+            try:
+                invite = await OrgInviteTokenRepository(session).consume(
+                    token, acceptor_email=body.email, commit=False
                 )
-            await session.execute(
-                delete(UserModel).where(UserModel.id == user.id)  # type: ignore[arg-type]
-            )
-            await session.commit()
-        except Exception:
+            except OrgInviteEmailMismatch as exc:
+                raise HTTPException(400, "invite_email_mismatch") from exc
+            if not invite:
+                raise HTTPException(400, "invite_invalid_or_expired")
+            org_id, role = invite.org_id, OrgRole(invite.role)
+        org = await session.get(Organization, org_id, with_for_update={"read": True})
+        if not org or not (
+            org.registration_policy == "open"
+            or (org.registration_policy == "invite_only" and token)
+        ):
+            raise HTTPException(403, "registration_disabled")
+        await self.validate_password(body.password, body)
+        if await self.user_db.get_by_email(body.email):
+            raise UserAlreadyExists()
+        user = User(
+            email=body.email,
+            display_name=getattr(body, "display_name", None),
+            hashed_password=self.password_helper.hash(body.password),
+            is_verified=verified,
+        )
+        session.add(user)
+        try:
+            await session.flush()
+        except IntegrityError as exc:
             await session.rollback()
+            raise UserAlreadyExists() from exc
+        user._default_workspace_id = await join_organization(session, user, org, role)
+        await self.on_after_register(user, request)
+        return user
 
     async def on_after_login(
         self,

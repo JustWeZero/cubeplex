@@ -7,7 +7,7 @@ import { useTranslations } from 'next-intl'
 import { createApiClient, registerUser, loginUser, useAuthStore } from '@cubeplex/core'
 import { useDeploymentMode } from '@cubeplex/core/hooks/useDeploymentMode'
 import { validatePassword } from '@cubeplex/core/auth'
-import { isInviteAcceptPath } from '@/lib/invitePath'
+import { loginDestination, safeNextPath } from '@/lib/loginDestination'
 
 export function RegisterForm({ nextPath = '/' }: { nextPath?: string }) {
   const t = useTranslations('auth')
@@ -32,8 +32,14 @@ export function RegisterForm({ nextPath = '/' }: { nextPath?: string }) {
       }
 
       const client = createApiClient('')
-      const result = await registerUser(client, email, password, displayName || undefined)
-      const safeNext = nextPath.startsWith('/') && !nextPath.startsWith('//') ? nextPath : '/'
+      let safeNext = safeNextPath(nextPath)
+      const url = new URL(safeNext, window.location.origin)
+      const token =
+        url.pathname === '/orgs/invites/accept'
+          ? (url.searchParams.get('token') ?? undefined)
+          : undefined
+      const result = await registerUser(client, email, password, displayName || undefined, token)
+      if (token && result.default_workspace_id) safeNext = '/w/' + result.default_workspace_id
 
       if (result.verification_required) {
         router.push(
@@ -46,15 +52,7 @@ export function RegisterForm({ nextPath = '/' }: { nextPath?: string }) {
       await loginUser(client, email, password)
       await useAuthStore.getState().loadMe(client)
       const me = useAuthStore.getState().user
-      if (isInviteAcceptPath(safeNext)) {
-        router.push(safeNext)
-      } else if (me?.needs_onboarding && !safeNext.startsWith('/im-link')) {
-        router.push('/onboarding')
-      } else {
-        router.push(
-          result.default_workspace_id ? `/w/${result.default_workspace_id}` : '/onboarding',
-        )
-      }
+      router.push(loginDestination(safeNext, me?.needs_onboarding))
     } catch (err) {
       setError((err as Error).message)
     } finally {

@@ -10,9 +10,11 @@ import secrets
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from fastapi_users.manager import BaseUserManager
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from cubeplex.auth.users import UserManager
 
 if TYPE_CHECKING:
     from fastapi import Request
@@ -96,7 +98,7 @@ class EnterpriseLoginPolicy:
 async def resolve_identity(
     session: AsyncSession,
     *,
-    user_manager: BaseUserManager[User, str],
+    user_manager: UserManager,
     provider_type: str,
     provider_id: str,
     external_id: str,
@@ -179,12 +181,13 @@ async def resolve_identity(
         )
     ).scalar_one_or_none()
 
+    from cubeplex.config import config
+
+    mode = request.app.state.deployment_mode if request else config.get("deployment.mode")
     created = False
     if user is None:
-        from cubeplex.config import config
         from cubeplex.services.initial_setup import setup_state
 
-        mode = request.app.state.deployment_mode if request else config.get("deployment.mode")
         if await setup_state(session, mode) in {"required", "recovery"}:
             raise SSOLoginRejected("setup_required")
         if policy is not None and not policy.auto_provision:
@@ -192,30 +195,21 @@ async def resolve_identity(
                 "Auto-provisioning is disabled for this organization. Contact your administrator."
             )
         display_name = (claims or {}).get("name") or external_email.split("@")[0]
-        # Delegate to UserManager so on_after_register bootstraps the user
-        # (orgs, workspace, agent config, audit, etc.). For SSO-managed
-        # accounts the password is a server-side random — the user can never
-        # use it because forced-SSO will block password login anyway.
-        #
-        # safe=False: this caller IS server-trusted (the IdP just attested
-        # the user), so is_verified=True is allowed to land. safe=True
-        # strips is_verified/is_active/is_superuser via
-        # CreateUpdateDictModel.create_update_dict() and would leave every
-        # SSO-provisioned user unverified.
-        # Pass the request so on_after_register can read
-        # ``request.app.state.deployment_mode``. Without it, the manager
-        # defaults to multi_tenant and creates a spurious personal org
-        # for SSO users in a single_tenant deployment.
-        user = await user_manager.create(
-            UserCreate(
-                email=external_email,
-                password=secrets.token_urlsafe(32),
-                display_name=display_name,
-                is_verified=True,
-            ),
-            safe=False,
-            request=request,
-        )
+        try:
+            user = await user_manager.register(
+                UserCreate(
+                    email=external_email,
+                    password=secrets.token_urlsafe(32) + "Aa1!",
+                    display_name=display_name,
+                    is_verified=True,
+                ),
+                verified=True,
+                request=request,
+                mode=mode,
+                sso_org_id=policy.org_id if policy else None,
+            )
+        except HTTPException as exc:
+            raise SSOLoginRejected(str(exc.detail)) from exc
         created = True
         if _should_sso_overwrite_avatar(user, avatar_url):
             user.avatar_url = avatar_url
@@ -238,6 +232,8 @@ async def resolve_identity(
             )
         ).scalar_one_or_none()
         if already_member is None:
+            if mode == "single_tenant":
+                raise SSOLoginRejected("not_org_member")
             if not policy.auto_provision:
                 raise SSOProvisioningDenied(
                     "Auto-provisioning is disabled for this organization. "

@@ -8,7 +8,7 @@ address. Invite role is limited to ADMIN/MEMBER (never OWNER).
 
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
 from loguru import logger
 from pydantic import BaseModel, field_validator
 from sqlalchemy import func, select
@@ -137,12 +137,14 @@ class AcceptOrgInviteRequest(BaseModel):
 
 
 class AcceptOrgInviteResponse(BaseModel):
+    workspace_id: str | None = None
     org_id: str
     role: str
 
 
 @_ACCEPT_ROUTER.post("/accept", response_model=AcceptOrgInviteResponse)
 async def accept_org_invite(
+    request: Request,
     body: Annotated[AcceptOrgInviteRequest, Body()],
     user: Annotated[User, Depends(current_active_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -153,7 +155,9 @@ async def accept_org_invite(
             detail="Browser session required to accept an organization invite",
         )
     try:
-        tok = await OrgInviteTokenRepository(session).consume(body.token, acceptor_email=user.email)
+        tok = await OrgInviteTokenRepository(session).consume(
+            body.token, acceptor_email=user.email, commit=False
+        )
     except OrgInviteEmailMismatch:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -166,9 +170,26 @@ async def accept_org_invite(
         )
     om_repo = OrganizationMembershipRepository(session)
     existing = await om_repo.get_role(user_id=user.id, org_id=tok.org_id)
-    if existing is None:
+    target = None
+    if request.app.state.deployment_mode == "single_tenant":
+        from cubeplex.auth.users import join_organization
+        from cubeplex.models import OrganizationMembership
+
+        org = await session.get(Organization, tok.org_id)
+        if not org:
+            raise HTTPException(400, "invite_invalid_or_expired")
+        if existing is None:
+            target = await join_organization(session, user, org, OrgRole(tok.role))
+        else:
+            if existing == OrgRole.MEMBER and tok.role == OrgRole.ADMIN:
+                membership = await session.get(OrganizationMembership, (user.id, tok.org_id))
+                if membership:
+                    membership.role = tok.role
+            target = org.public_workspace_id
+    elif existing is None:
         await om_repo.grant(user_id=user.id, org_id=tok.org_id, role=OrgRole(tok.role))
-    return AcceptOrgInviteResponse(org_id=tok.org_id, role=tok.role)
+    await session.commit()
+    return AcceptOrgInviteResponse(org_id=tok.org_id, role=tok.role, workspace_id=target)
 
 
 router.include_router(_ADMIN_ROUTER)

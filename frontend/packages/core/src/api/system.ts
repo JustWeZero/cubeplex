@@ -1,6 +1,9 @@
 import { toApiError, type ApiClient } from './client'
 
 export interface SystemInfoResponse {
+  setup_state?: 'required' | 'ready' | 'recovery' | 'not_applicable'
+  setup_key_required?: boolean
+  setup_email_verification_required?: boolean
   deployment_mode: 'single_tenant' | 'multi_tenant'
   version: string
   sandbox_enabled?: boolean

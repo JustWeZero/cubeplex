@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 import { createApiClient, resendOtp, useAuthStore, verifyOtp } from '@cubeplex/core'
+import { loginDestination } from '@/lib/loginDestination'
 import { OtpInput } from '@/components/auth/OtpInput'
 
 const RESEND_COOLDOWN = 60
@@ -29,17 +30,7 @@ function VerifyOtpForm() {
     const client = createApiClient('')
     await useAuthStore.getState().loadMe(client)
     const me = useAuthStore.getState().user
-    const safeNext = next.startsWith('/') && !next.startsWith('//') ? next : '/'
-    if (
-      me?.needs_onboarding &&
-      !safeNext.startsWith('/im-link') &&
-      !safeNext.startsWith('/orgs/invites/accept') &&
-      !safeNext.startsWith('/invite')
-    ) {
-      router.push('/onboarding')
-    } else {
-      router.push(safeNext)
-    }
+    router.push(loginDestination(next, me?.needs_onboarding))
   }, [next, router])
 
   const onSubmit = async (e: React.FormEvent) => {

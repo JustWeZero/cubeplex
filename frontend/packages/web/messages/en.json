@@ -1205,6 +1205,10 @@
     "title": "General",
     "subtitle": "Organization-wide configuration",
     "orgInfo": {
+      "registration": "Registration",
+      "open": "Open",
+      "invited": "Invitation only",
+      "closed": "Closed",
       "title": "Organization",
       "nameLabel": "Organization name",
       "slugLabel": "Organization slug",
@@ -3176,6 +3180,14 @@
     "statusStopping": "Stopping",
     "statusUnknown": "Unknown",
     "adminOnlyHint": "Managed by workspace admins"
+  },
+  "setup": {
+    "title": "Initialize CubePlex",
+    "publicName": "Public workspace name",
+    "owner": "Owner name",
+    "key": "Installation key",
+    "send": "Send code",
+    "resume": "Already registered? Sign in to finish setup"
   },
   "onboarding": {
     "onboardingTitle": "Set up your workspace",

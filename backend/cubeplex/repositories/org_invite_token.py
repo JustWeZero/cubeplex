@@ -30,7 +30,9 @@ class OrgInviteTokenRepository:
         await self.session.refresh(tok)
         return tok
 
-    async def consume(self, token: str, *, acceptor_email: str) -> OrgInviteToken | None:
+    async def consume(
+        self, token: str, *, acceptor_email: str, commit: bool = True
+    ) -> OrgInviteToken | None:
         """Mark the token used. None if expired, used, or missing.
 
         An addressed invite is left unused when ``acceptor_email`` does not
@@ -55,6 +57,7 @@ class OrgInviteTokenRepository:
             await self.session.rollback()
             raise OrgInviteEmailMismatch
         tok.used_at = now
-        await self.session.commit()
-        await self.session.refresh(tok)
+        if commit:
+            await self.session.commit()
+            await self.session.refresh(tok)
         return tok

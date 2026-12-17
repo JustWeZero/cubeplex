@@ -1,5 +1,6 @@
 'use client'
 
+import { rememberExternalLoginPath } from '@/lib/loginDestination'
 import { useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { createApiClient, initiateSsoLogin } from '@cubeplex/core'
@@ -27,6 +28,7 @@ export function SSOButton({ orgSlug, singleTenant }: SSOButtonProps) {
     try {
       const client = createApiClient('')
       const { redirect_url } = await initiateSsoLogin(client, targetSlug)
+      rememberExternalLoginPath()
       window.location.href = redirect_url
     } catch (err) {
       setError((err as Error).message)

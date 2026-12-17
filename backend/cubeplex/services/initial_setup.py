@@ -175,6 +175,8 @@ async def claim(
         session.add(ws)
         await session.flush()
         session.add(AgentConfig(org_id=org.id, workspace_id=ws.id))
+    org.public_workspace_id = ws.id
+    ws.sandbox_mode = "per_user"
     session.add(OrganizationMembership(user_id=user.id, org_id=org.id, role=OrgRole.OWNER))
     session.add(Membership(user_id=user.id, workspace_id=ws.id, role=Role.ADMIN))
     session.add(

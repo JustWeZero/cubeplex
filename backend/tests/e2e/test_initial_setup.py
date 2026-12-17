@@ -12,6 +12,7 @@ import pytest
 import pytest_asyncio
 from alembic.config import Config
 from fastapi_users.password import PasswordHelper
+from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -19,11 +20,13 @@ from sqlalchemy.pool import NullPool
 
 from alembic import command
 from cubeplex.api.app import mount_plugin_routes
+from cubeplex.cache import reset_for_tests, set_redis
 from cubeplex.config import config
 from cubeplex.db.engine import _build_database_url
-from cubeplex.models import OrganizationMembership, OrgRole, OrgSkillInstall, Skill, User
+from cubeplex.models import OrgSkillInstall, Skill, User
 from cubeplex.services.initial_setup import reconcile_defaults
 from tests.e2e.conftest import _make_memory_test_app
+from tests.e2e.helpers import csrf_cookie_name
 from tests.e2e.test_background_task_migration import _isolated_database_ddl
 
 INFO = "/api/v1/system/info"
@@ -91,7 +94,14 @@ async def test_installation(
         )
         db.add(admin)
         await db.flush()
-        db.add(OrganizationMembership(org_id="default-org", user_id=admin.id, role=OrgRole.ADMIN))
+        # Insert only the columns that exist in this pre-upgrade schema.
+        await db.execute(
+            text(
+                "INSERT INTO organization_memberships (org_id, user_id, role, created_at, updated_at) "
+                "VALUES ('default-org', :user_id, 'admin', now(), now())"
+            ),
+            {"user_id": admin.id},
+        )
     await db.commit()
     await asyncio.to_thread(migrate, "head")
     info = (await client.get(INFO)).json()
@@ -202,3 +212,142 @@ async def test_modified_placeholder_is_not_claimable(
     await asyncio.to_thread(migrate, "head")
     assert (await client.get(INFO)).json()["setup_state"] == "recovery"
     assert (await client.post(SETUP, json=BODY)).status_code == 409
+
+
+async def test_public_landing(installation: tuple[httpx.AsyncClient, AsyncSession]) -> None:
+    client, db = installation
+    await asyncio.to_thread(migrate, "head")
+    public = (await client.post(SETUP, json=BODY)).json()["workspace_id"]
+    client.cookies.clear()
+    response = await client.post(
+        "/api/v1/auth/register",
+        json={"email": "employee@example.com", "password": BODY["password"]},
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["default_workspace_id"] == public
+    employee = {"username": "employee@example.com", "password": BODY["password"]}
+    assert (await client.post("/api/v1/auth/login", data=employee)).is_success
+    spaces = (await client.get("/api/v1/workspaces")).json()
+    assert {row["name"]: row["role"] for row in spaces} == {
+        "Everyone": "member",
+        "Personal": "admin",
+    }
+    await client.get(INFO)
+    client.headers["X-CSRF-Token"] = client.cookies[csrf_cookie_name()]
+    settings = "/api/v1/admin/org"
+    assert (await client.patch(settings, json={"registration_policy": "closed"})).status_code == 403
+    personal = next(row["id"] for row in spaces if row["name"] == "Personal")
+    landing = "/api/v1/auth/landing"
+    assert (await client.get(landing)).json()["workspace_id"] == public
+    assert (await client.post(landing, json={"workspace_id": personal})).is_success
+    client.cookies.clear()
+    await client.post("/api/v1/auth/login", data=employee)
+    assert (await client.get(landing)).json()["workspace_id"] == personal
+    assert (await client.get(landing, params={"workspace_id": public})).json()[
+        "workspace_id"
+    ] == public
+    await db.execute(text("UPDATE workspaces SET archived_at=now() WHERE name='Personal'"))
+    await db.commit()
+    assert (await client.get(landing)).json()["workspace_id"] == public
+    await db.execute(text("UPDATE workspaces SET archived_at=NULL WHERE name='Personal'"))
+    await db.execute(text("DELETE FROM memberships WHERE role='member'"))
+    await db.commit()
+    client.cookies.clear()
+    await client.post("/api/v1/auth/login", data=employee)
+    unavailable = await client.get(landing, params={"workspace_id": public})
+    assert unavailable.json()["workspace_id"] == personal
+    assert len((await client.get("/api/v1/workspaces")).json()) == 1
+
+
+async def test_invited_registration(installation: tuple[httpx.AsyncClient, AsyncSession]) -> None:
+    client, db = installation
+    await asyncio.to_thread(migrate, "head")
+    public = (await client.post(SETUP, json=BODY)).json()["workspace_id"]
+    await client.get(INFO)
+    client.headers["X-CSRF-Token"] = client.cookies[csrf_cookie_name()]
+    settings = "/api/v1/admin/org"
+    register = "/api/v1/auth/register"
+    assert (await client.get(settings)).json()["registration_policy"] == "open"
+    token = (await client.post("/api/v1/admin/orgs/invites", json={"role": "admin"})).json()[
+        "token"
+    ]
+    credentials = {"email": "invited@example.com", "password": BODY["password"]}
+    for mode in ("closed", "invite_only"):
+        assert (await client.patch(settings, json={"registration_policy": mode})).is_success
+        result = await client.post(
+            register, json={**credentials, **({"invite_token": token} if mode == "closed" else {})}
+        )
+        assert result.status_code == 403, result.text
+        from fastapi_users.db import SQLAlchemyUserDatabase
+
+        from cubeplex.auth.users import UserManager
+        from cubeplex.sso.identity import SSOLoginRejected, resolve_identity
+
+        previous = config.get("deployment.mode")
+        try:
+            config.set("deployment.mode", "single_tenant")
+            with pytest.raises(SSOLoginRejected, match="registration_disabled"):
+                await resolve_identity(
+                    db,
+                    user_manager=UserManager(SQLAlchemyUserDatabase(db, User)),
+                    provider_type="google",
+                    provider_id="google",
+                    external_id="denied",
+                    external_email="denied@example.com",
+                    email_verified=True,
+                )
+        finally:
+            await db.rollback()
+            config.set("deployment.mode", previous)
+    client.cookies.clear()
+    result = await client.post(register, json={**credentials, "invite_token": token})
+    assert result.status_code == 201, result.text
+    assert result.json()["default_workspace_id"] == public
+    assert (
+        await client.post(register, json={**credentials, "invite_token": token})
+    ).status_code == 400
+    await client.post(
+        "/api/v1/auth/login", data={"username": credentials["email"], "password": BODY["password"]}
+    )
+    assert (await client.get("/api/v1/auth/me")).json()["org_memberships"][0]["role"] == "admin"
+
+
+async def test_registration_otp_lands_once(
+    installation: tuple[httpx.AsyncClient, AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _ = installation
+    await asyncio.to_thread(migrate, "head")
+    public = (await client.post(SETUP, json=BODY)).json()["workspace_id"]
+    client.cookies.clear()
+    email = f"verified-{uuid4().hex}@example.com"
+    codes: list[str] = []
+
+    class Mailbox:
+        async def send(self, *, context: dict[str, str], **kwargs: object) -> None:
+            codes.append(context["code"])
+
+    monkeypatch.setattr("cubeplex.auth.email_otp.get_email_service", Mailbox)
+    redis_client: Redis = Redis.from_url(config.get("redis.url"), decode_responses=True)
+    set_redis(redis_client)
+    previous = config.get("auth.email_verification.enabled")
+    try:
+        config.set("auth.email_verification.enabled", True)
+        body = {"email": email, "password": BODY["password"]}
+        result = await client.post("/api/v1/auth/register", json=body)
+        assert result.json()["verification_required"]
+        login = await client.post(
+            "/api/v1/auth/login", data={"username": email, "password": BODY["password"]}
+        )
+        assert login.status_code == 403
+        otp = {"email": email, "code": codes[0]}
+        assert (await client.post("/api/v1/auth/verify-otp", json=otp)).is_success
+        assert (await client.get("/api/v1/auth/landing")).json()["workspace_id"] == public
+        assert len((await client.get("/api/v1/workspaces")).json()) == 2
+        client.cookies.clear()
+        assert (await client.post("/api/v1/auth/verify-otp", json=otp)).status_code == 400
+        assert (await client.post("/api/v1/auth/register", json=body)).status_code == 400
+        assert (await client.get(INFO)).json()["setup_state"] == "ready"
+    finally:
+        reset_for_tests()
+        await redis_client.aclose()
+        config.set("auth.email_verification.enabled", previous)

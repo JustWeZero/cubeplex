@@ -18,7 +18,7 @@ CSRF uses double-submit cookies. `CSRFMiddleware` creates the configurable `cube
 
 For a new single-tenant installation, use `POST /api/v1/system/setup` before registration. The installation key is required outside development and tests. Configure only the lowercase SHA-256 hex digest in `CUBEPLEX_AUTH__SETUP_KEY_SHA256`. Never log the plaintext. When email verification is enabled, request a code from `POST /api/v1/auth/resend-otp` and include it as `otp` in setup. A pre-existing pending owner must first sign in and use the same email and password. A used installation missing its owner reports `recovery` and requires operator intervention.
 
-After setup, registration creates a member in single-tenant mode. In multi-tenant mode it creates a user who needs onboarding. The authenticated user's `GET /api/v1/auth/me` response includes `needs_onboarding`, which is true until the user has a workspace membership.
+After single-tenant setup, registration joins the organization and its public workspace as a member, creates a separate Personal workspace as admin, and returns the public workspace ID. Pass an organization invitation as `invite_token` to accept its role during registration. Organization admins change `registration_policy` on `PATCH /api/v1/admin/org`. Open registration accepts new users, `invite_only` requires a valid token, and `closed` rejects all new accounts. In multi-tenant mode it creates a user who needs onboarding. The authenticated user's `GET /api/v1/auth/me` response includes `needs_onboarding`, which is true until the user has a workspace membership.
 
 `POST /api/v1/onboarding` provisions the first usable workspace:
 
@@ -39,6 +39,8 @@ Both the untouched placeholder and the empty case must return one 201 and
 one 409 under concurrent setup. An existing admin without an owner can sign
 in but cannot reopen setup. A forced membership failure rolls back the user
 and receipt, and the original key works exactly once on retry.
+
+The same fixture verifies both email verification modes, invitation replay and all three registration policies. It signs in again after losing public access and checks that sign-in does not restore the grant.
 
 ## Workspace scoping and RBAC
 

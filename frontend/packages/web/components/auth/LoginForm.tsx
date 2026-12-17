@@ -11,6 +11,7 @@ import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
+import { loginDestination } from '@/lib/loginDestination'
 import { GoogleLoginButton } from './GoogleLoginButton'
 import { SSOButton } from './SSOButton'
 
@@ -66,8 +67,7 @@ export function LoginForm({ nextPath = '/' }: { nextPath?: string }) {
       const client = createApiClient('')
       await loginUser(client, email, password)
       await useAuthStore.getState().loadMe(client)
-      const safeNext = nextPath.startsWith('/') && !nextPath.startsWith('//') ? nextPath : '/'
-      router.push(safeNext)
+      router.push(loginDestination(nextPath, useAuthStore.getState().user?.needs_onboarding))
     } catch (err) {
       const ssoState = extractSsoRequired(err)
       if (ssoState) {
