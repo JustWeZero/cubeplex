@@ -14,6 +14,7 @@ from cubeplex.services.conversation_execution import (
     ConversationExecutionService,
     ExecutionConflictError,
 )
+from cubeplex.services.orchestration import limits
 from cubeplex.services.orchestration.evidence import permitted
 from cubeplex.streams.conversation_events import append_event
 
@@ -104,9 +105,12 @@ async def answer_worker(
     )
     if "approval_remaining" in attempt.intent:
         data = dict(attempt.intent)
-        attempt.deadline = now + timedelta(seconds=data.pop("approval_remaining"))
+        remaining = data.pop("approval_remaining")
+        if not attempt.intent.get("autonomous"):
+            attempt.deadline = now + timedelta(seconds=remaining)
         attempt.intent = data
-    attempt.status = "queued"
+    if not await limits.requeue(db, attempt, now):
+        raise ExecutionConflictError
     db.add(
         ExecutionDispatch(
             org_id=org_id,

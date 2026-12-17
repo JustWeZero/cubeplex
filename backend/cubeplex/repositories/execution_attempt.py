@@ -21,6 +21,7 @@ from cubeplex.services.conversation_execution import (
     ConversationExecutionService,
     ExecutionRevokedError,
 )
+from cubeplex.services.orchestration import limits
 from cubeplex.services.orchestration.evidence import permitted
 from cubeplex.services.worker_approval import clear_pending
 from cubeplex.streams.conversation_events import append_event
@@ -136,6 +137,17 @@ class ExecutionAttemptRepository:
                 or (attempt.lease_until is not None and attempt.lease_until > now)
             ):
                 continue
+            expired = attempt.deadline <= now
+            if attempt.status == "running" or expired:
+                limits.close(attempt, now)
+            if expired and attempt.intent.get("autonomous"):
+                reason = {
+                    "waiting": "approval_timeout"
+                    if "approval_remaining" in attempt.intent
+                    else "input_timeout",
+                    "running": "execution_timeout",
+                }.get(attempt.status, "queue_timeout")
+                attempt.intent = {**attempt.intent, "pause_reason": reason}
             delivery.status = "expired"
             attempt.lease_until = None
             if (
@@ -146,6 +158,18 @@ class ExecutionAttemptRepository:
                 await clear_pending(self.db, attempt, admission.actor_user_id)
                 attempt.status = "cancelled"
             elif attempt.status in ("blocked", "preparing"):
+                attempt.status = "failed"
+            elif (
+                expired
+                and attempt.status == "running"
+                and attempt.intent.get("autonomous")
+                and (key := attempt.intent.get("external_operation"))
+                and (operation := await self.db.get(ExternalOperation, key))
+                and operation.state == "unknown"
+            ):
+                attempt.status = "reconciling"
+            elif expired and attempt.intent.get("autonomous"):
+                await clear_pending(self.db, attempt, admission.actor_user_id)
                 attempt.status = "failed"
             elif attempt.awaiting_result:
                 attempt.status = "completed"
@@ -166,6 +190,8 @@ class ExecutionAttemptRepository:
                 logger.warning(
                     "worker_redelivery queue={} previous_dispatch={}", queue, delivery.id
                 )
+                if attempt.status == "running" and attempt.intent.get("autonomous"):
+                    attempt.deadline = now + timedelta(seconds=limits.ATTEMPT_SECONDS)
                 attempt.status = "queued"
                 await self.db.flush()
                 self.db.add(
@@ -329,6 +355,13 @@ class ExecutionAttemptRepository:
             admission_id=admission.id, attempt_id=attempt.id, now=now
         ):
             return None
+        if not await limits.begin(self.db, attempt, now):
+            attempt.intent = {**attempt.intent, "pause_reason": "execution_timeout"}
+            delivery.status = "expired"
+            admission.run_finished_at = admission.run_terminal_at = now
+            admission.run_terminal_status = attempt.status = "failed"
+            await self._event(attempt, admission.actor_user_id)
+            return None
         logger.info(
             "worker_claim queue={} dispatch={} attempt={} pickup_ms={} queue_ms={}",
             attempt.queue,
@@ -417,6 +450,7 @@ class ExecutionAttemptRepository:
         if not attempt.lease_until or attempt.lease_until <= self.clock():
             return
         await clear_pending(self.db, attempt, admission.actor_user_id)
+        limits.close(attempt, self.clock())
         admission.run_finished_at = admission.run_terminal_at = self.clock()
         admission.run_terminal_status = attempt.status = "cancelled"
         attempt.lease_until = None
@@ -432,6 +466,9 @@ class ExecutionAttemptRepository:
         if not admission or not admission.run_started_at:
             return False
         now = self.clock()
+        limits.close(attempt, now)
+        if status == "waiting" and attempt.intent.get("autonomous"):
+            attempt.deadline = now + timedelta(hours=24)
         if (
             status == "failed"
             and attempt.intent.get("autonomous")

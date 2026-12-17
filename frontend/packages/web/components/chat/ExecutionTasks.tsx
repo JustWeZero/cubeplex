@@ -459,12 +459,16 @@ function TaskRow({
             {t('cancel')}
           </Button>
         )}
-        {task.status === 'failed' && !task.external && (
+        {task.status === 'failed' && !task.external && task.timing?.remaining !== 0 && (
           <Button size="xs" disabled={busy} onClick={() => void send({ kind: 'retry' })}>
             {t('retry')}
           </Button>
         )}
       </div>
+      {task.timing && (
+        <p className="mt-1 text-xs text-muted-foreground">{t('timing', task.timing)}</p>
+      )}
+      {task.pause_reason && <p className="mt-1 text-sm">{t(task.pause_reason)}</p>}
       <details className="text-xs text-muted-foreground">
         <summary className="cursor-pointer">
           {t('attempts')} · <span className="font-mono">{task.instance_id}</span>

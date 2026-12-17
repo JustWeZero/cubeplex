@@ -2240,6 +2240,12 @@
       "choose": "Select a value",
       "confirm": "Confirm and send"
     },
+    "timing": "Queued {queue}s · Executing {execution}s · Waiting for you {waiting}s · Goal budget left {remaining}s",
+    "queue_timeout": "The queue timed out. Review completed steps before retrying.",
+    "input_timeout": "The question expired. Request a new question to continue.",
+    "approval_timeout": "Approval expired. A new confirmation is required before writing.",
+    "execution_timeout": "Execution time ran out. Check completed results and the remaining goal budget.",
+    "no_progress": "Paused after three decisions without progress. Review the results before retrying.",
     "dispatcher": "Waiting for dispatch",
     "broker": "Waiting for broker confirmation",
     "worker": "Waiting for a worker",

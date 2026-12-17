@@ -10,6 +10,7 @@ from sqlmodel import select
 
 from cubeplex.models import AgentTask, ConversationExecutionAdmission, ExecutionAttempt
 from cubeplex.services.conversation_execution import WorkerQueueFullError
+from cubeplex.services.orchestration import limits
 from cubeplex.services.orchestration.dependencies import invalidate_waiters
 from cubeplex.services.orchestration.tasks import TaskScope, enqueue_attempt
 
@@ -59,6 +60,10 @@ async def apply_input(
         raise HTTPException(409, "Goal is no longer current")
 
     now = datetime.now(UTC)
+    if (old.status == "waiting" and old.deadline <= now) or await limits.remaining(
+        scope.db, old, now
+    ) <= 0:
+        raise HTTPException(409, "Goal expired")
     if old.status != "completed":
         await scope.execution.stop_run(
             conversation_id=task.conversation_id,
@@ -78,10 +83,11 @@ async def apply_input(
         intent["content"] = body.content
     else:
         intent["content"] = f"{intent['content']}\n{body.content}"
-    try:
-        await scope.execution.check_worker_capacity()
-    except WorkerQueueFullError as exc:
-        raise HTTPException(429) from exc
+    if body.kind == "change_goal":
+        try:
+            await scope.execution.check_worker_capacity()
+        except WorkerQueueFullError as exc:
+            raise HTTPException(429) from exc
     return await enqueue_attempt(
         scope.db, task, old, previous, intent, "goal_input", key, fingerprint=digest
     )

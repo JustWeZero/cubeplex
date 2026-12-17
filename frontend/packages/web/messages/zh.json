@@ -2240,6 +2240,12 @@
       "choose": "请选择",
       "confirm": "确认并发送"
     },
+    "timing": "排队 {queue} 秒 · 执行 {execution} 秒 · 等待你 {waiting} 秒 · 目标剩余 {remaining} 秒",
+    "queue_timeout": "排队超时。请查看已完成的步骤后再重试。",
+    "input_timeout": "补充信息的期限已过。请重新发起提问。",
+    "approval_timeout": "审批已过期。写入前需要重新确认。",
+    "execution_timeout": "执行时间已用完。请查看已有成果和目标剩余额度。",
+    "no_progress": "连续三次决策没有进展，已暂停。请查看已有成果后再重试。",
     "dispatcher": "等待派发器派发",
     "broker": "等待消息队列确认",
     "worker": "等待执行进程接单",

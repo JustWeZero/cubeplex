@@ -18,6 +18,7 @@ from cubeplex.models import (
 )
 from cubeplex.models.agent_role import AgentDefinition
 from cubeplex.services.conversation_execution import ConversationExecutionService
+from cubeplex.services.orchestration import limits
 from cubeplex.streams.conversation_view import ConversationView, project_links
 
 
@@ -99,6 +100,16 @@ async def task_views(
         )
     }
     items = [describe(tasks[a.id], a) for a in attempts if a.id in tasks]
+    now = datetime.now(UTC)
+    by_id = {a.id: a for a in attempts}
+    budgets: dict[str, float] = {}
+    for item in items:
+        attempt = by_id[item["attempt_id"]]
+        if attempt.intent.get("autonomous"):
+            root = item["root_task_id"]
+            if root not in budgets:
+                budgets[root] = await limits.remaining(db, attempt, now)
+            item.update(limits.project(attempt, now, budgets[root]))
     await explain_queue(db, items)
     return items
 
@@ -161,6 +172,9 @@ class TaskScope:
 
     async def project(self, task: AgentTask, attempt: ExecutionAttempt) -> dict[str, Any]:
         item = describe(task, attempt)
+        if attempt.intent.get("autonomous"):
+            now = datetime.now(UTC)
+            item.update(limits.project(attempt, now, await limits.remaining(self.db, attempt, now)))
         await explain_queue(self.db, [item])
         view = ConversationView(task.conversation_id, self.ctx)
         ids = await self.db.scalars(
@@ -269,6 +283,11 @@ class TaskScope:
             or old.status not in {"queued", "waiting", "running", "preparing", "blocked", "failed"}
         ):
             raise HTTPException(409)
+        if (
+            old.intent.get("autonomous")
+            and await limits.remaining(self.db, old, datetime.now(UTC)) <= 0
+        ):
+            raise HTTPException(409, "Execution budget exhausted")
         retries = int(old.intent.get("retries", 0))
         if retries >= 3 and content is None:
             raise HTTPException(409)
@@ -336,7 +355,16 @@ async def enqueue_attempt(
     from cubeplex.services.orchestration.dependencies import changed
 
     run_id = str(uuid4())
-    intent.pop("read_messages", None)
+    if kind != "inbox":
+        intent.pop("idle_decisions", None)
+    for field in (
+        "read_messages",
+        "since",
+        "intervals",
+        "pause_reason",
+        "approval_remaining",
+    ):
+        intent.pop(field, None)
     admission = ConversationExecutionAdmission(
         org_id=task.org_id,
         workspace_id=task.workspace_id,

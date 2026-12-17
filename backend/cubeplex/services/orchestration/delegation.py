@@ -60,6 +60,7 @@ async def handoff(
             source_id=f"{channel}:{task_id}:{body.client_message_id}",
             intent=UserMessageIntent(content=body.content),
             snapshot=snapshot,
+            in_flight=bool(source.intent.get("autonomous")),
             external=channel == "external",
             trial_id=source.intent.get("trial_id"),
             profile_revision_id=source.intent.get("profile_revision_id"),
