@@ -478,3 +478,35 @@ it('continues only the same saved version and keeps old trials after reset', asy
     ]),
   )
 })
+
+it('drops trial input and switches endpoints when an organization tester changes workspace', async () => {
+  const { OrganizationTrials } = await import('@/components/agents/WorkspaceTrials')
+  const team = { org_id: 'org', role: 'member' as const }
+  useWorkspaceStore.setState({
+    workspaces: [
+      { ...team, id: 'a', name: 'First' },
+      { ...team, id: 'b', name: 'Second' },
+    ],
+  })
+  const calls: string[] = []
+  vi.stubGlobal('fetch', async (url: string) => {
+    calls.push(url)
+    return Response.json([])
+  })
+  render(
+    <NextIntlClientProvider locale="en" messages={en}>
+      <OrganizationTrials id="main" version={1} disabled={false} />
+    </NextIntlClientProvider>,
+  )
+  const select = screen.getByLabelText('Trial workspace')
+  fireEvent.change(select, { target: { value: 'a' } })
+  fireEvent.change(screen.getByLabelText('Enter a trial message'), { target: { value: 'private' } })
+  fireEvent.change(select, { target: { value: 'b' } })
+  expect((screen.getByLabelText('Enter a trial message') as HTMLTextAreaElement).value).toBe('')
+  await waitFor(() =>
+    expect(calls).toEqual([
+      '/api/v1/admin/superagents/main/workspaces/a/trials',
+      '/api/v1/admin/superagents/main/workspaces/b/trials',
+    ]),
+  )
+})

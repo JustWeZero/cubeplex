@@ -145,7 +145,9 @@ class RoleRepository(ScopedRepository[AgentDefinition]):
                 col(AgentDefinition.id).in_(allowed)
                 if allowed is not None
                 else col(AgentDefinition.kind) == "native",
-                col(AgentDefinition.kind).in_(["native", "external"]),
+                col(AgentDefinition.kind).in_(
+                    ["native", "external", "trial_native", "trial_external"]
+                ),
                 col(AgentDefinition.id) > after,
             )
             .order_by(col(AgentDefinition.id))
@@ -161,13 +163,31 @@ class RoleRepository(ScopedRepository[AgentDefinition]):
                     item[key] = [name for name in properties if len(name) <= 64][:10]
             connection = item.pop("connection_id")
             source = item.pop("source_agent_id")
+            if item["kind"].startswith("trial_"):
+                item["kind"] = item["kind"].removeprefix("trial_")
+                source = True
             if item["kind"] == "external" and connection:
                 item.update(await self.workflow_inputs(actor, connection, bool(source)))
             published.append(item)
         return published
 
-    async def for_use(self, agent_id: str, actor: str) -> AgentDefinition | None:
+    async def for_use(
+        self, agent_id: str, actor: str, conversation: str | None = None
+    ) -> AgentDefinition | None:
         role = await self.get(agent_id)
+        if role and role.kind.startswith("trial_"):
+            if (
+                not conversation
+                or role.draft["conversation"] != conversation
+                or not (await self.policy(role.id)).permits(actor)
+            ):
+                return None
+            return role.model_copy(
+                update={
+                    "kind": role.kind.removeprefix("trial_"),
+                    "source_agent_id": role.draft["source"],
+                }
+            )
         if role and role.source_agent_id:
             return await AgentDistribution(self.session, self.org_id, self.workspace_id).resolve(
                 role.source_agent_id, actor
@@ -185,11 +205,20 @@ class RoleRepository(ScopedRepository[AgentDefinition]):
 
     async def policy(self, agent_id: str) -> AgentPolicy:
         local = await self.local_policy(agent_id)
-        source_id = await self.session.scalar(
-            self._scoped_select()
-            .with_only_columns(col(AgentDefinition.source_agent_id))
-            .where(col(AgentDefinition.id) == agent_id)
-        )
+        role = await self.get(agent_id)
+        if role and role.kind.startswith("trial_"):
+            effective = local.model_copy()
+            (actor,) = local.allowed_user_ids
+            effective.enabled = bool(
+                await self.session.scalar(
+                    select(col(AgentPolicy.id)).where(
+                        col(AgentPolicy.id) == local.id,
+                        policy_permits(self.org_id, self.workspace_id, actor),
+                    )
+                )
+            )
+            return effective
+        source_id = role.source_agent_id if role else None
         if not source_id:
             return local
         # A detached copy prevents persisting the intersection over the local restriction.

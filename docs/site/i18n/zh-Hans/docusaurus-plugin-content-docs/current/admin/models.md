@@ -209,6 +209,8 @@ API 调用方可以向 `POST /api/v1/ws/{workspace_id}/tasks/{root_task_id}/inpu
 
 在 `/superagents/{id}` 下，向 `/draft` 发送 PUT 保存完整草稿。POST `/preview` 检查配置，不运行模型、不创建对话、不向远端 Worker 发送数据。POST `/publish` 发布新版。POST `/revisions/{revision_id}/restore` 只恢复经校验的草稿。空间管理员通过 `GET /superagents/manage` 读取草稿和历史版本。成员通过 `GET /superagents` 查看已发布信息，通过 `GET /superagents/{id}/workers` 查看有权使用的 Worker。
 
+组织所有者和管理员可以在已保存的组织主智能体草稿中选择本人已加入的**试运行工作空间**，打开**试运行草稿**，无需先发布或分发。每次试运行都会检查你使用主智能体、已发布的候选 Worker、模型和连接的权限。候选 Worker 无需先分发。试运行授权仅限你本人和本次会话。切换工作空间会清空输入并切换试运行历史。私有副本不继承试运行授权。权限变化后，请核对权限并重新试运行。
+
 工作空间管理员可在已保存的私有主智能体编辑器中打开**试运行草稿**，等待修改保存后发送消息。试运行使用你的权限、真实模型和连接，可能产生费用。写入和风险不明的操作需要逐次确认，即使配置了 `allow`。你可以继续试运行，或选择**清空上下文**另开一次测试，旧记录不会被删除，进行中的任务也不会取消。编辑后请开启新的试运行。仍有权限时，你可以在个人试运行历史中查看旧快照和回复。试运行消息不进入正式会话、搜索、分享和持久记忆。发布不受试运行结果影响。
 
 1. 在组织助手或 Worker 下 POST `/distribution/preview`，提交已发布的 `revision_id`、`scope: selected` 和 `workspace_ids`。使用 `scope: all` 且不填 ID 可覆盖未来空间，包括 Personal。指定空列表可撤销分发。
