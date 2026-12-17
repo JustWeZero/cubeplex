@@ -28,12 +28,11 @@ This:
 - Copies `backend/.env` and `config.development.local.yaml` from main
   if missing.
 - Writes `.worktree.env`.
-- Seeds a **dev agent** (a registered user + onboarding org/workspace + a
+- With `--seed-agent`, seeds a **dev agent** (a registered user + onboarding org/workspace + a
   personal-access API token) into the dev DB by exercising the real
   `/auth/register` -> `/auth/login` -> `/onboarding` -> `/me/api-keys`
   endpoints. The token is written to `.worktree.env` (see
-  [Dev Agent](#dev-agent-seeded-user--api-token)). Pass `--no-seed-agent`
-  to skip; the seed is best-effort and never blocks worktree creation.
+  [Dev Agent](#dev-agent-seeded-user--api-token)). By default setup is left untouched.
 - Pushes the new branch to `<remote>` with `--no-verify` and sets the
   branch upstream.
 
@@ -114,19 +113,18 @@ neutralizes both.
 ./scripts/worktree-env doctor          # health check: DBs, ports, alembic
 ./scripts/worktree-env destroy         # drop DBs, clear redis prefix, delete .worktree.env
 ./scripts/worktree-env clean-orphans   # interactive cleanup of orphaned slots
-./scripts/worktree-env reseed-db       # drop + recreate DBs, re-run all migrations (re-seeds the dev agent)
+./scripts/worktree-env reseed-db       # drop + recreate DBs, re-run all migrations
 ./scripts/worktree-env seed-dev-agent  # (re)seed just the dev agent into the dev DB
 ```
 
 Run `destroy` **before** `git worktree remove`.
 
 `reseed-db` is **destructive — wipes every row.** Pass `--yes` to skip
-the prompt. Because it wipes every row, it re-runs the dev agent seed
-afterwards so the token in `.worktree.env` is refreshed against the new DB.
+the prompt. Complete owner setup before running `seed-dev-agent` to refresh the token.
 
 ## Dev Agent (seeded user + API token)
 
-`init` (and `reseed-db`) seed a dev agent into the worktree's **dev** DB
+`init --seed-agent` and `seed-dev-agent` can seed a dev agent into the worktree's **dev** DB
 so you - or an external test agent - can hit the dev server
 (`python main.py`) without manually registering + onboarding through the
 UI. The seed runs the real HTTP flow against a temporary uvicorn (reusing

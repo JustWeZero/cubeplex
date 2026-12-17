@@ -107,7 +107,8 @@ def _find_worktree_root() -> Path:
 
 
 def _read_worktree_env(worktree_root: Path) -> dict[str, str]:
-    return dict(dotenv_values(worktree_root / ".worktree.env"))
+    values = dotenv_values(worktree_root / ".worktree.env")
+    return {key: value for key, value in values.items() if value is not None}
 
 
 # ------------------------------------------------------------- credential deriv
@@ -174,6 +175,10 @@ async def seed_via_http(
     """
     # 1. Seed CSRF cookie. /auth/me returns 401 unauth'd but the CSRF
     #    middleware sets the cookie on safe requests.
+    info = await client.get("/api/v1/system/info")
+    info.raise_for_status()
+    if info.json().get("setup_state") not in ("ready", "not_applicable"):
+        raise RuntimeError("Complete owner setup or recovery before seeding an agent")
     await client.get("/api/v1/auth/me")
 
     def _csrf() -> str:

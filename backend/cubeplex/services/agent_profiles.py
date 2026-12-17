@@ -388,7 +388,11 @@ class Profiles:
         if row.kind == "supervisor":
             info["model"] = data.get("model")
         try:
-            checked = await self.snapshot(row, draft_of(data))
+            draft = draft_of(data)
+            if isinstance(draft, Profile) and data.get("legacy_worker_pool"):
+                # Historical workspaces offered different Workers to each member.
+                draft.worker_ids = [w.id for w in await self.authorized_workers(row, rev)]
+            checked = await self.snapshot(row, draft)
             if checked.get("mcp_identities") != data.get("mcp_identities"):
                 raise ValueError("Review changed MCP tools")
         except (ValueError, HTTPException):

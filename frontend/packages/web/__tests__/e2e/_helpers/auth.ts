@@ -37,10 +37,20 @@ export async function registerAndLand(
   page: Page,
   email = uniqueEmail(),
 ): Promise<{ email: string; wsId: string }> {
+  const info = await page.request.get('/api/v1/system/info')
+  expect(info.ok()).toBeTruthy()
+  const { setup_state } = await info.json()
+  expect(['ready', 'not_applicable'], 'Complete isolated owner setup first').toContain(setup_state)
   await page.goto('/register')
   await page.getByLabel('Email').fill(email)
   await page.getByLabel('Password').fill(PASSWORD)
   await page.getByRole('button', { name: /create account/i }).click()
+  if (setup_state === 'ready') {
+    await expect(page).toHaveURL(/\/w\/[^/]+$/, { timeout: 15_000 })
+    const wsId = page.url().match(/\/w\/([^/?#]+)/)?.[1]
+    if (!wsId) throw new Error('Missing workspace after registration')
+    return { email, wsId }
+  }
   const wsId = await completeOnboarding(page)
   return { email, wsId }
 }

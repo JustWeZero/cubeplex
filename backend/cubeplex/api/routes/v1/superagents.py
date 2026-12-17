@@ -341,7 +341,9 @@ async def workers(ctx: Member, s: Local, agent_id: str) -> list[Data]:
         raise HTTPException(404, "Assistant unavailable") from exc
     result = []
     # The published assistant requires every selected Worker, unlike an in-flight task.
-    if len(allowed) != len(revision.snapshot.get("worker_ids", [])):
+    if not revision.snapshot.get("legacy_worker_pool") and len(allowed) != len(
+        revision.snapshot.get("worker_ids", [])
+    ):
         raise HTTPException(404, "Assistant unavailable")
     for agent in allowed:
         assert agent.active_revision_id

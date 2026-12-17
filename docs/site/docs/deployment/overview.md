@@ -209,3 +209,26 @@ and [Kubernetes](./kubernetes.md) guides.
 
 - [Docker Compose install guide](./docker-compose.md)
 - [Kubernetes install guide](./kubernetes.md)
+
+## Upgrade an existing Agent Center installation
+
+Rehearse with synthetic or sanitized data in isolation. Pause new dispatches and drain consumers. Record the image digests, source revision and first read-only report below for each organization. Before the schema upgrade, back up PostgreSQL, object storage, sandbox volumes and vault recovery material separately. Restore into another isolated environment and verify counts, files and decryption. Keep the backup for rollback. Never reset a live database or register a replacement owner.
+
+Run from `backend` with the target version and vault configuration. Use database IDs for the organization, active owner or administrator, workspace and approved verified provider and model. Run the schema upgrade once across all organizations.
+
+```bash
+uv run python -m cubeplex.cli.agent_upgrade --org "$ORG"
+uv run alembic upgrade head
+uv run python -m cubeplex.cli.agent_upgrade --org "$ORG" --apply --admin "$ADMIN"
+uv run python -m cubeplex.cli.agent_upgrade --org "$ORG" --apply --admin "$ADMIN" \
+  --workspace "$WS" --provider "$PROVIDER" --model "$MODEL" --batch 100
+uv run python -m cubeplex.cli.agent_upgrade --org "$ORG"
+```
+
+The first write creates a public workspace with one designated administrator. Other members join as ordinary members. Private memberships stay intact. For administrator recovery use `cubeplex admin grant-admin EMAIL --org-slug SLUG`. Verify identity and record approval and action separately for owner recovery.
+
+Repeat the workspace command for each entry in `remaining` until empty. Each transaction binds up to 100 unbound multi-agent conversations. Reruns skip completed rows. Review missing models or conflicting defaults. The imported assistant inherits the workspace persona and filters private Workers per member. Ordinary conversations stay unbound. Compare task counts, attempt states and existing roles against the first report.
+
+Keep operations in `review` paused until you verify remote outcomes, targets and credentials. Preserve uncertain records without retrying. Register connections, credentials, roles and grants in the admin UI. An empty legacy external allowlist means nobody. Remove old YAML bindings from deployment after verification. Later connection edits take effect without restarting.
+
+Start the API and consumers on the same version with dispatch paused. Repeat the read-only checks. Run a pilot task and verify rejection for an unauthorized user before restoring traffic. Reproduce the migration in an isolated test worktree with `uv run pytest tests/e2e/test_agent_upgrade.py --no-cov`. Developer seeding is opt-in after setup.
