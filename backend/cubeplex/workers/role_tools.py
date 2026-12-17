@@ -9,7 +9,9 @@ from typing import Any
 import httpx
 from cubeloop.agent.types import AgentTool, AgentToolResult
 from cubeloop.deferred import DeferredToolGroup
+from cubeloop.hitl import CheckpointedChannel
 from cubeloop.providers.base import TextContent
+from pydantic import BaseModel
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,6 +34,7 @@ from cubeplex.mcp.oauth.metadata import OAuthMetadataDiscovery
 from cubeplex.models import ConversationExecutionAdmission
 from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.repositories.agent_role import RoleRepository
+from cubeplex.repositories.credential import CredentialRepository
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
 from cubeplex.repositories.memory import MemoryRepository
 from cubeplex.services.agent_capabilities import (
@@ -73,16 +76,29 @@ async def live_tools(db: AsyncSession, attempt: ExecutionAttempt, user_id: str) 
     return set(policy.allowed_tools)
 
 
-def guarded(tool: AgentTool[Any], check: Callable[[str], Awaitable[None]]) -> AgentTool[Any]:
+Consent = Callable[[str, BaseModel], Awaitable[None]]
+
+
+def guarded(
+    tool: AgentTool[Any], check: Callable[[str], Awaitable[None]], consent: Consent | None = None
+) -> AgentTool[Any]:
     async def execute(*args: Any, **kwargs: Any) -> AgentToolResult:
         await check(tool.name)
+        if consent:
+            await consent(tool.name, args[1] if len(args) > 1 else kwargs["args"])
+            await check(tool.name)
         return await tool.execute(*args, **kwargs)
 
+    if consent:
+        return replace(tool, execute=execute, execution_mode="sequential")
     return replace(tool, execute=execute)
 
 
 def restrict_group(
-    group: DeferredToolGroup, allowed: set[str], check: Callable[[str], Awaitable[None]]
+    group: DeferredToolGroup,
+    allowed: set[str],
+    check: Callable[[str], Awaitable[None]],
+    consent: Consent | None = None,
 ) -> DeferredToolGroup:
     names = sorted(n for n in group.tool_names if n in allowed)
 
@@ -90,7 +106,7 @@ def restrict_group(
         for name in names:
             await check(name)
         loaded = sorted(await group.loader(), key=lambda t: t.name)
-        return [guarded(t, check) for t in loaded if t.name in names]
+        return [guarded(t, check, consent) for t in loaded if t.name in names]
 
     return replace(group, tool_names=names, loader=load)
 
@@ -102,6 +118,7 @@ async def role_inputs(
     backend: EncryptionBackend,
     ask: AgentTool[Any],
     context_window: int,
+    channel: CheckpointedChannel | None = None,
 ) -> tuple[str, list[AgentTool[Any]], list[DeferredToolGroup]]:
     org, ws = attempt.org_id, attempt.workspace_id
     async with async_session_maker() as db:
@@ -148,6 +165,56 @@ async def role_inputs(
                     current
                 ).get(name) != bindings.get(name):
                     raise PermissionError("Connector or tool changed")
+
+    async def approve(name: str, params: BaseModel) -> None:
+        from cubeplex.services.write_approval import consent_policy, question
+
+        action = f"{attempt.agent_id}/{name}"
+        values = params.model_dump(mode="json")
+
+        async def identity(db: AsyncSession) -> list[Any]:
+            grant = bindings.get(name)
+            revisions = []
+            if grant:
+                for credential_id in grant[2:4]:
+                    if credential_id:
+                        credential = await CredentialRepository(db, org_id=org).get(credential_id)
+                        if not credential:
+                            raise PermissionError("Missing credential")
+                        revisions.append(credential.value_revision)
+            return [identities.get(name), grant, revisions, values]
+
+        async with async_session_maker.begin() as db:
+            current = await ExecutionAttemptRepository(db).lock_owned(lease)
+            if not current:
+                raise PermissionError
+            binding = await identity(db)
+            key, writes = await consent_policy(db, current, user_id, action, binding)
+            if not writes:
+                return
+        if key:
+            if not channel:
+                raise PermissionError
+            answer = await channel.ask([question(key, action, values)])
+            if answer != {key: "approve"}:
+                raise PermissionError("Action declined")
+        async with async_session_maker.begin() as db:
+            current = await ExecutionAttemptRepository(db).lock_owned(lease)
+            if (
+                not current
+                or binding != await identity(db)
+                or (key, writes) != await consent_policy(db, current, user_id, action, binding)
+            ):
+                raise PermissionError("Action changed")
+            from cubeplex.services.agent_adapters.registry import fingerprint
+
+            token = fingerprint([action, binding])
+            consumed = current.intent.get("consumed_actions", [])
+            if token in consumed:
+                raise PermissionError("Action already attempted")
+            current.intent = {**current.intent, "consumed_actions": [*consumed, token]}
+
+    consent = approve if attempt.intent.get("autonomous") else None
 
     @asynccontextmanager
     async def memory() -> AsyncIterator[MemoryService]:
@@ -213,7 +280,11 @@ async def role_inputs(
         from cubeplex.workers.instance_sandbox import instance_tools
 
         local.extend(await instance_tools(stack, attempt, user_id, backend))
-    tools = [guarded(t, check) for t in local if t.name in allowed and t.name not in identities]
+    tools = [
+        guarded(t, check, consent if t.name in {"execute", "delete_file"} else None)
+        for t in local
+        if t.name in allowed and t.name not in identities
+    ]
     tools.sort(key=lambda t: t.name)
     current = tool_identities(specs)
     permitted = {n for n in allowed if n in identities and current.get(n) == identities[n]}
@@ -236,7 +307,9 @@ async def role_inputs(
         },
     )
     restricted = [
-        restrict_group(g, permitted, check) for g in groups if permitted.intersection(g.tool_names)
+        restrict_group(g, permitted, check, consent)
+        for g in groups
+        if permitted.intersection(g.tool_names)
     ]
     restricted.sort(key=lambda g: g.group_id)
     if disclosure_active(
