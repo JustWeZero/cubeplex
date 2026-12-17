@@ -42,6 +42,7 @@ def describe(task: AgentTask, attempt: ExecutionAttempt) -> dict[str, Any]:
             else attempt.status
         ),
         "queue_wait": None,
+        "autonomous": attempt.autonomous,
         "inbox_summary": bool(attempt.intent.get("inbox_for")),
         "goal": "" if attempt.intent.get("inbox_for") else attempt.intent["content"],
         "result_ref": task.result_ref if attempt.status == "completed" else None,
@@ -158,7 +159,7 @@ class TaskScope:
     async def cancel(self, task: AgentTask, attempt: ExecutionAttempt) -> None:
         if task.cancelled:
             return
-        if attempt.status not in {"completed", "failed", "cancelled"}:
+        if attempt.awaiting_result or attempt.status not in {"completed", "failed", "cancelled"}:
             await self.execution.stop_run(
                 conversation_id=task.conversation_id,
                 run_id=attempt.run_id,
@@ -166,6 +167,14 @@ class TaskScope:
                 now=datetime.now(UTC),
             )
             task.cancelled = True
+        await self.cancel_children(task)
+        if task.cancelled:
+            from cubeplex.services.orchestration.dependencies import invalidate_waiters
+
+            await invalidate_waiters(self.db, task)
+            await self.execution.stop_ineligible_readers(task.conversation_id, datetime.now(UTC))
+
+    async def cancel_children(self, task: AgentTask) -> None:
         # Stopping a descendant needs ownership, never permission to read its role.
         children = await self.db.execute(
             select(AgentTask, ExecutionAttempt)
@@ -183,11 +192,6 @@ class TaskScope:
         )
         for child, run in children:
             await self.cancel(child, run)
-        if task.cancelled:
-            from cubeplex.services.orchestration.dependencies import invalidate_waiters
-
-            await invalidate_waiters(self.db, task)
-            await self.execution.stop_ineligible_readers(task.conversation_id, datetime.now(UTC))
 
     async def restart(
         self,
@@ -281,6 +285,7 @@ async def enqueue_attempt(
     kind: str,
     source_id: str,
     delay: int = 0,
+    fingerprint: str | None = None,
 ) -> ExecutionAttempt:
     from datetime import timedelta
     from uuid import uuid4
@@ -296,6 +301,7 @@ async def enqueue_attempt(
         conversation_id=task.conversation_id,
         actor_user_id=task.actor_user_id,
         source_kind=kind,
+        request_fingerprint=fingerprint,
         source_id=source_id,
         run_id=run_id,
         execution_generation=previous.execution_generation,

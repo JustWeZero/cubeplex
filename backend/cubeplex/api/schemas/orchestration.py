@@ -126,6 +126,7 @@ class TaskOut(BaseModel):
     task_id: str
     external: bool = False
     inbox_summary: bool = False
+    autonomous: bool = False
     root_task_id: str | None = Field(description="Root of this delegation tree.")
     parent_task_id: str | None = Field(description="Task that delegated this child.")
     follows: str | None = Field(description="Earlier task continued by this follow-up.")

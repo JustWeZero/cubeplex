@@ -2195,6 +2195,8 @@
     "title": "工作区"
   },
   "executionTasks": {
+    "supplement": "补充信息",
+    "change_goal": "修改目标",
     "summary": "汇总",
     "received": "已收到成果",
     "delivery": {

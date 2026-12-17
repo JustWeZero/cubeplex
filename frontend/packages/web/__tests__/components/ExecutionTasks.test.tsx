@@ -299,3 +299,48 @@ it('shows external root results when collapsed and leaves native replies to chat
   card.rerender(view(false))
   expect(screen.queryByText('5549')).toBeNull()
 })
+
+it('targets the selected revision while another goal has unsent input', async () => {
+  const writes: unknown[] = []
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (init.method === 'POST') writes.push([url, JSON.parse(String(init.body))])
+    return Response.json({ messages: [], roots: [], active_runs: [], pending_approvals: [] })
+  })
+  const tasks = ['A', 'B'].map((id) => ({ ...task(id), autonomous: true }))
+  render(
+    <NextIntlClientProvider locale="en" messages={en}>
+      {tasks.map((root) => (
+        <ExecutionCard
+          key={root.task_id}
+          workspaceId="ws"
+          conversationId="conv"
+          tasks={[root]}
+          receipts={new Set()}
+          onDetails={() => {}}
+        />
+      ))}
+    </NextIntlClientProvider>,
+  )
+  const a = within(screen.getByRole('region', { name: 'A' }))
+  const b = within(screen.getByRole('region', { name: 'B' }))
+  fireEvent.click(a.getByText('Add details'))
+  fireEvent.change(a.getByRole('textbox'), { target: { value: 'Paris' } })
+  fireEvent.click(b.getByText('Change goal'))
+  fireEvent.change(b.getByRole('textbox'), { target: { value: 'Report' } })
+  fireEvent.click(b.getByText('Send'))
+  await waitFor(() =>
+    expect(writes).toEqual([
+      [
+        '/api/v1/ws/ws/tasks/B/inputs',
+        {
+          client_message_id: expect.any(String),
+          kind: 'change_goal',
+          content: 'Report',
+          goal_revision: 2,
+          attempt_id: 'attempt-B',
+        },
+      ],
+    ]),
+  )
+  expect(a.getByDisplayValue('Paris')).toBeTruthy()
+})

@@ -2228,7 +2228,11 @@ async def admitted_provider(db_session: AsyncSession) -> AsyncIterator[None]:
 
 
 async def create_worker_conversation(
-    client: httpx.AsyncClient, path: str, *, external_id: str | None = None
+    client: httpx.AsyncClient,
+    path: str,
+    *,
+    external_id: str | None = None,
+    autonomous: bool = False,
 ) -> httpx.Response:
     """Install a published supervisor over the test workspace's preset-based roles."""
     from sqlalchemy import String
@@ -2260,6 +2264,8 @@ async def create_worker_conversation(
             workers.append(external_id)
         tools = ["publish_file", "read_file", "delete_file"]
         data = {"name": "Supervisor", "system_prompt": "", "worker_ids": workers, "tools": tools}
+        if autonomous:
+            data["dispatch_mode"] = "autonomous"
         agent = AgentDefinition(**scope, kind="supervisor", draft=data)
         db.add(agent)
         await db.flush()

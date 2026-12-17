@@ -26,6 +26,7 @@ from cubeplex.services.agent_adapters.confirmation import Confirmation, confirm,
 from cubeplex.services.agent_adapters.registry import ExternalRequest, Operations, admit
 from cubeplex.services.orchestration.delegation import Delegate, handoff
 from cubeplex.services.orchestration.inbox import inbox, publish, subscribe
+from cubeplex.services.orchestration.inputs import GoalInput, apply_input
 from cubeplex.services.orchestration.tasks import TaskScope
 from cubeplex.streams.task_history import timeline
 
@@ -45,6 +46,15 @@ async def read_task(task_id: str, ctx: Member) -> dict[str, Any]:
     async with db.async_session_maker() as session:
         scope = TaskScope(session, ctx)
         return await scope.project(*await scope.load(task_id))
+
+
+@router.post("/{task_id}/inputs", response_model=TaskOut, responses=QUEUE_ERRORS)
+async def goal_input(task_id: str, body: GoalInput, ctx: Member) -> dict[str, Any]:
+    async with db.async_session_maker.begin() as session:
+        scope = TaskScope(session, ctx)
+        task, attempt = await scope.load(task_id)
+        current = await apply_input(scope, task, attempt, body)
+        return await scope.project(task, current)
 
 
 @router.post("/{task_id}/cancel", response_model=TaskOut, responses=WRITE_ERRORS)
