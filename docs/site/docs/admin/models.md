@@ -142,3 +142,21 @@ On upgrade, the normal deployment migration adds the discovery columns. Existing
 Open a model and edit **Model calling configuration**. The provider **Advanced** section sets the default for models that do not have their own configuration. Imported models keep their own capability overrides; **Use provider configuration** on the model removes that override. Forms submit only changed fields with the displayed revision, so concurrent edits require a reload. New image declarations require a vision pass before image attachments are offered, including on an enabled manual model. Its text calls remain available. Reasoning verification uses a small output budget, raised only when needed to fit an explicitly mapped thinking budget and always bounded by the saved output limit.
 
 A current failed reasoning test removes the corresponding explicit controls from the picker and admission checks. Default and enabled text use remain available. A failure from an older configuration does not certify the new one or restrict its newly reviewed mappings.
+
+## External agent connections
+
+Organization administrators use `/api/v1/admin/external-agents`. Workspace administrators use `/api/v1/ws/{workspace_id}/external-agents`. Create with POST, list or read with GET, and change settings or toggle `enabled` with PATCH on `/{id}`. Supply a name, `kind` (`workflow`, `chatflow`, `agent`, `hermes` or `a2a`), service endpoint and bearer `api_key`. New connections start disabled with access denied. Keys are encrypted and masked. Enter a key again when changing the endpoint or private CA. Check `GET /{id}/references` before rotation. DELETE returns 409 while a role or outstanding task references the connection.
+
+Use a trusted private address (RFC 1918 or IPv6 ULA). HTTP exposes credentials and content in plaintext. Prefer HTTPS with a valid hostname. Optional PEM CA trust applies only to that connection. Redirects and DNS answers containing prohibited addresses are refused.
+
+Record the remote run count, call `POST /{id}/check` twice and confirm the count is unchanged. Dify reads `/info` and Workflow also reads `/parameters`. Hermes reads `/v1/capabilities` on the Runs service. A2A checks the Agent Card against the configured interface. Review the timestamp, revision, reachability, confirmed capabilities and error. Saving edits clears the previous result. A successful check does not prove that a business task can run.
+
+## SuperAgent models and environment
+
+For a vLLM or SGLang server, choose the OpenAI Chat Completions adapter and enter the base URL ending in `/v1`. Run the saved model test and enable the provider and model. The test sends streaming requests to `/v1/chat/completions` and checks an echo tool call. Repeat it after changing the key, server or model configuration. For deployment acceptance, record the service version, model identifier, chat template, tool parser, streaming result and a completed tool round trip.
+
+Members can list verified choices at `GET /api/v1/ws/{workspace_id}/superagent-models`. Organization administrators use `GET /api/v1/admin/superagent-models`. Keep both `provider_id` and `model_id` even when names match. No preset is required. Stay within the returned temperature range and output token limit. Omit temperature when its bounds are null and choose only listed reasoning modes. Ordinary conversations keep their preset and fallback settings.
+
+Manage variables at `/agents/{agent_id}/environment` under the same workspace or admin API prefix. GET lists metadata. POST creates a local variable with `env_name`, `secret_value` and allowed `hosts`. In a workspace, POST with just `workspace_env_id` grants access to a shared variable. Select the returned IDs in the version's `env_ids`. Local values take priority over selected shared variables with the same name. Separate definitions can use identical names. Delegation does not forward the environment.
+
+PATCH `/{entry_id}` with a new `secret_value` to rotate a local value, or DELETE the entry to revoke access. Rotate shared values in the workspace vault. Secrets require the egress proxy and appear in the sandbox as placeholders. Rotation invalidates old instance placeholders. Removing a local entry can expose an explicitly selected shared variable of the same name, so revoke both entries to remove access entirely.

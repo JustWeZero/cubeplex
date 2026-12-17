@@ -14,7 +14,7 @@ from sqlalchemy import JSON, CheckConstraint, Column, Index, text
 from sqlmodel import Field
 
 from cubeplex.models.mixins import CubeplexBase
-from cubeplex.models.public_id import PREFIX_SANDBOX_ENV
+from cubeplex.models.public_id import PREFIX_AGENT_ENV, PREFIX_SANDBOX_ENV
 
 
 class SandboxEnvVar(CubeplexBase, table=True):
@@ -81,3 +81,47 @@ class SandboxEnvVar(CubeplexBase, table=True):
     created_by_user_id: str | None = Field(
         default=None, foreign_key="users.id", max_length=20, nullable=True
     )
+
+
+class AgentEnv(CubeplexBase, table=True):
+    """A definition owns a local variable or an explicit workspace grant."""
+
+    _PREFIX: ClassVar[str] = PREFIX_AGENT_ENV
+    __tablename__ = "agent_environment"
+    __table_args__ = (
+        CheckConstraint(
+            "(agent_id IS NOT NULL AND workspace_id IS NOT NULL AND source_id IS NULL)"
+            " OR (agent_id IS NULL AND workspace_id IS NULL AND source_id IS NOT NULL)",
+            name="ck_agent_env_owner",
+        ),
+        CheckConstraint(
+            "(credential_id IS NOT NULL AND workspace_env_id IS NULL)"
+            " OR (credential_id IS NULL AND workspace_env_id IS NOT NULL AND agent_id IS NOT NULL)",
+            name="ck_agent_env_source",
+        ),
+        Index(
+            "uq_agent_local_env",
+            "agent_id",
+            "env_name",
+            unique=True,
+            postgresql_where="credential_id IS NOT NULL",
+        ),
+        Index("uq_agent_source_env", "source_id", "env_name", unique=True),
+        Index("uq_agent_grant", "agent_id", "workspace_env_id", unique=True),
+    )
+    org_id: str = Field(foreign_key="organizations.id", index=True)
+    workspace_id: str | None = Field(default=None, foreign_key="workspaces.id", ondelete="CASCADE")
+    agent_id: str | None = Field(
+        default=None, foreign_key="agent_definitions.id", ondelete="CASCADE"
+    )
+    source_id: str | None = Field(
+        default=None, foreign_key="organization_agents.id", ondelete="CASCADE"
+    )
+    workspace_env_id: str | None = Field(
+        default=None, foreign_key="sandbox_env_vars.id", ondelete="CASCADE"
+    )
+    env_name: str = Field(max_length=128)
+    is_secret: bool
+    hosts: list[str] | None = Field(default=None, sa_column=Column(JSON(none_as_null=True)))
+    header_names: list[str] | None = Field(default=None, sa_column=Column(JSON(none_as_null=True)))
+    credential_id: str | None = Field(default=None, foreign_key="credentials.id")

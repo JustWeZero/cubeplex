@@ -102,6 +102,14 @@ class CredentialService:
         plaintext = await self._backend.decrypt(cred.value_encrypted)
         return plaintext.decode("utf-8")
 
+    async def get_decrypted_revision(
+        self, credential_id: str, requesting_kind: str, value_revision: int
+    ) -> str:
+        cred = await self._repo.lock(credential_id)
+        if not cred or cred.kind != requesting_kind or cred.value_revision != value_revision:
+            raise CredentialNotFound(credential_id)
+        return (await self._backend.decrypt(cred.value_encrypted)).decode("utf-8")
+
     async def get_decrypted(self, *, credential_id: str, requesting_kind: str) -> str:
         cred = await self._repo.get(credential_id)
         if cred is None:

@@ -11,7 +11,9 @@ from cubeplex.models.background_task import BackgroundTask, BackgroundTaskEvent
 from cubeplex.models.conversation import Conversation
 from cubeplex.models.conversation_event import ConversationEvent
 from cubeplex.models.conversation_execution import ConversationExecutionAdmission
+from cubeplex.models.credential import Credential
 from cubeplex.models.execution_attempt import ExecutionAttempt, ExecutionDispatch
+from cubeplex.models.external_connection import WorkspaceConnection
 from cubeplex.models.im_connector import IMRunQueueItem
 from cubeplex.models.sandbox_command import SandboxCommand, SandboxCommandWake
 from cubeplex.models.steering_message import SteeringMessage
@@ -32,6 +34,12 @@ async def purge_workspace_execution_state(
         )"""),
         {"ws": workspace_id},
     )
+    removed = await session.scalars(
+        delete(WorkspaceConnection)
+        .where(col(WorkspaceConnection.workspace_id) == workspace_id)
+        .returning(col(WorkspaceConnection.credential_id))
+    )
+    await session.execute(delete(Credential).where(col(Credential.id).in_(removed.all())))
     for model in (
         ExecutionDispatch,
         ExecutionAttempt,

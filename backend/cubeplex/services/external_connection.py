@@ -1,0 +1,153 @@
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+import httpx
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+
+from cubeplex.models.external_connection import Connection
+from cubeplex.repositories.credential import CredentialRepository
+from cubeplex.repositories.external_connection import Connections
+from cubeplex.services.agent_adapters.checks import check_connection
+from cubeplex.services.agent_adapters.network import checked_url, connection_tls
+from cubeplex.services.credential import CredentialService
+
+Kind = Literal["workflow", "chatflow", "agent", "hermes", "a2a"]
+Access = Literal["none", "all", "selected"]
+
+
+class Settings(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=128)
+    kind: Kind
+    endpoint: str = Field(max_length=2048)
+    timeout_seconds: int = Field(default=20, ge=1, le=900)
+    description: str = Field(default="", max_length=4000)
+    input_mapping: dict[str, str] = {}
+    remote_profile: str | None = None
+    enabled: bool = False
+    allow_attachment: bool = False
+    member_access: Access = "none"
+    allowed_user_ids: list[str] = []
+    ca_pem: str | None = Field(default=None, max_length=65536)
+
+
+class CreateConnection(Settings):
+    api_key: SecretStr
+
+
+class ChangeConnection(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    name: str | None = None
+    kind: Kind | None = None
+    endpoint: str | None = None
+    timeout_seconds: int | None = None
+    description: str | None = None
+    input_mapping: dict[str, str] | None = None
+    remote_profile: str | None = None
+    enabled: bool | None = None
+    allow_attachment: bool | None = None
+    member_access: Access | None = None
+    allowed_user_ids: list[str] | None = None
+    ca_pem: str | None = None
+    api_key: SecretStr | None = None
+
+
+def validate(settings: dict[str, Any], secret: SecretStr | None) -> dict[str, Any]:
+    try:
+        data = Settings.model_validate(settings)
+        url = checked_url(data.endpoint)
+        if data.ca_pem is not None:
+            if url.scheme != "https":
+                raise ValueError
+            connection_tls(data.ca_pem)
+        if secret is not None:
+            token = secret.get_secret_value()
+            if (
+                not token.isascii()
+                or not token.isprintable()
+                or not 1 <= len(token) <= 8192
+                or " " in token
+            ):
+                raise ValueError
+        return data.model_dump()
+    except (ValidationError, ValueError, OSError, httpx.InvalidURL):
+        raise HTTPException(422, "Invalid connection settings") from None
+
+
+def present(row: Connection) -> dict[str, Any]:
+    return {
+        **row.settings,
+        "id": row.id,
+        "revision": row.revision,
+        "last_check": row.last_check,
+        "api_key_mask": "********",
+        "plaintext_http": httpx.URL(row.settings["endpoint"]).scheme == "http",
+    }
+
+
+class ExternalConnections:
+    def __init__(self, repo: Connections, vault: CredentialService):
+        self.repo = repo
+        self.vault = vault
+        self.db = repo.db
+
+    async def list_all(self) -> list[dict[str, Any]]:
+        return [present(row) for row in await self.db.scalars(self.repo.query())]
+
+    async def create(self, body: CreateConnection) -> dict[str, Any]:
+        settings = validate(body.model_dump(exclude={"api_key"}), body.api_key)
+        row = self.repo.new(settings)
+        row.credential_id = await self.vault.stage_create(
+            kind="agent_adapter", name=row.id, plaintext=body.api_key.get_secret_value()
+        )
+        self.db.add(row)
+        await self.db.commit()
+        return present(row)
+
+    async def update(self, key: str, body: ChangeConnection) -> dict[str, Any]:
+        row = await self.repo.get(key, lock=True)
+        patch = body.model_dump(exclude={"api_key"}, exclude_unset=True)
+        settings = validate({**row.settings, **patch}, body.api_key)
+        if body.api_key is not None:
+            await self.vault.stage_update(
+                credential_id=row.credential_id, plaintext=body.api_key.get_secret_value()
+            )
+        elif any(settings[k] != row.settings[k] for k in ("endpoint", "ca_pem")):
+            raise HTTPException(422, "Supply a new key when changing destination or trust")
+        row.settings = settings
+        row.revision += 1
+        row.last_check = None
+        row.updated_at = datetime.now(UTC)
+        await self.db.commit()
+        return present(row)
+
+    async def check(self, key: str) -> dict[str, Any]:
+        row = await self.repo.get(key, lock=True)
+        credential = await CredentialRepository(self.db, org_id=self.repo.org_id).get(
+            row.credential_id
+        )
+        if not credential or credential.name != row.id:
+            raise HTTPException(409, "Credential unavailable")
+        token = await self.vault.get_decrypted(
+            credential_id=row.credential_id, requesting_kind="agent_adapter"
+        )
+        revision = row.revision
+        await self.db.commit()
+        result = await check_connection(row.settings, token, revision, credential.value_revision)
+        current = await self.repo.get(key, lock=True)
+        if current.revision != revision:
+            raise HTTPException(409, "Connection changed")
+        current.last_check = result
+        await self.db.commit()
+        return result
+
+    async def delete(self, key: str) -> None:
+        row = await self.repo.get(key, lock=True)
+        references = await self.repo.references(key)
+        if any(references.values()):
+            raise HTTPException(409, references)
+        await self.db.delete(row)
+        await self.db.flush()
+        await self.vault.stage_delete(credential_id=row.credential_id)
+        await self.db.commit()

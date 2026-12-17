@@ -42,6 +42,11 @@ class SandboxEnvInjector:
                         "ref_hash": hash_placeholder(placeholder),
                         "env_name": r.env_name,
                         "env_var_id": r.id,
+                        **(
+                            {"instance_id": r.instance_id, "value_revision": r.value_revision}
+                            if r.instance_id
+                            else {}
+                        ),
                         # hosts/header_names/credential_id are kept as a snapshot
                         # for backward-compat with old EgressRefs; the exchange
                         # service prefers the live DB lookup via env_var_id.

@@ -1,0 +1,96 @@
+"""Read-only external capability checks. Never submit a run or return raw errors."""
+
+import asyncio
+import json
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+
+from cubeplex.utils.time import utc_isoformat
+
+from . import a2a, dify, hermes
+from .network import connection_client
+from .wire import document
+
+
+async def inspect_capabilities(client: httpx.AsyncClient, kind: str) -> dict[str, Any]:
+    if kind == "hermes":
+        if hermes.supports(await document(client, "v1/capabilities")):
+            return {"run_submission": True, "run_status": True}
+    elif kind == "a2a":
+        info = await document(client, ".well-known/agent-card.json")
+        if a2a.supports(info, str(client.base_url)):
+            return {"agent_card": True, "matching_interface": True}
+    elif dify.supports(await document(client, "info"), kind):
+        capabilities: dict[str, Any] = {"mode": dify.MODES[kind]}
+        if kind == "workflow":
+            fields = (await document(client, "parameters"))["user_input_form"]
+            if not isinstance(fields, list):
+                raise ValueError
+            form = []
+            for field in fields:
+                if not isinstance(field, dict) or len(field) != 1:
+                    raise ValueError
+                name, spec = next(iter(field.items()))
+                if not isinstance(spec, dict) or not isinstance(spec.get("variable"), str):
+                    raise ValueError
+                form.append(
+                    {
+                        name: {
+                            k: spec[k]
+                            for k in ("variable", "label", "required", "max_length", "options")
+                            if k in spec
+                        }
+                    }
+                )
+            capabilities["user_input_form"] = form
+        return capabilities
+    raise ValueError
+
+
+async def check_connection(
+    settings: dict[str, Any], token: str, revision: int, value_revision: int
+) -> dict[str, Any]:
+    async def authorize(request: httpx.Request) -> None:
+        if request.method != "GET":
+            raise PermissionError
+        request.headers["Authorization"] = "Bearer " + token
+        if settings["kind"] == "a2a":
+            request.headers["A2A-Version"] = "1.0"
+
+    result: dict[str, Any] = {
+        "revision": revision,
+        "value_revision": value_revision,
+        "reachable": False,
+        "capabilities": {},
+        "error": None,
+    }
+    try:
+        timeout = settings["timeout_seconds"]
+        async with asyncio.timeout(min(timeout, 30)):
+            async with await connection_client(
+                settings["endpoint"], settings["ca_pem"], timeout, authorize
+            ) as client:
+                capabilities = await inspect_capabilities(client, settings["kind"])
+                if token in json.dumps(capabilities, ensure_ascii=False):
+                    raise ValueError
+                result.update(reachable=True, capabilities=capabilities)
+    except PermissionError:
+        result["error"] = "forbidden_address"
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code
+        result.update(
+            reachable=True,
+            error="authentication_failed"
+            if code in (401, 403)
+            else "redirect_refused"
+            if 300 <= code < 400
+            else "http_error",
+        )
+    except (httpx.HTTPError, OSError, TimeoutError):
+        result["error"] = "connection_failed"
+    except (ValueError, KeyError, TypeError, RecursionError, AttributeError):
+        result.update(reachable=True, error="incompatible")
+    result["checked_at"] = utc_isoformat(datetime.now(UTC))
+    return result

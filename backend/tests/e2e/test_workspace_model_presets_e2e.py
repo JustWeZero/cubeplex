@@ -7,6 +7,7 @@ else system row, else empty. Fallback refs are NOT exposed.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
@@ -170,3 +171,120 @@ async def test_member_sees_well_formed_list_when_no_presets(
         assert "key" in p
         assert "primary" in p
         assert "is_default" in p
+
+
+@pytest.fixture
+async def chat_endpoint() -> AsyncIterator[str]:
+    import json
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    async def chat(request: web.Request) -> web.StreamResponse:
+        body = await request.json()
+        assert body["stream"] and body["model"] == "same"
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        call = {
+            "index": 0,
+            "id": "call_1",
+            "type": "function",
+            "function": {"name": "echo", "arguments": json.dumps({"text": "ping"})},
+        }
+        tools = bool(body.get("tools"))
+        delta = {"tool_calls": [call]} if tools else {"content": "OK"}
+        for part, finish in [
+            ({"role": "assistant"}, None),
+            (delta, None),
+            ({}, "tool_calls" if tools else "stop"),
+        ]:
+            frame = {
+                "id": "chatcmpl-test",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "same",
+                "choices": [{"index": 0, "delta": part, "finish_reason": finish}],
+            }
+            await response.write(f"data: {json.dumps(frame)}\n\n".encode())
+        await response.write(b"data: [DONE]\n\n")
+        await response.write_eof()
+        return response
+
+    app = web.Application()
+    app.router.add_post("/v1/chat/completions", chat)
+    async with TestServer(app, host="127.0.0.1") as server:
+        yield str(server.make_url("/v1"))
+
+
+async def test_direct_models_without_presets(
+    chat_endpoint: str,
+    admin_client: tuple[httpx.AsyncClient, str],
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from cubeplex.models.provider import Provider
+
+    client, ws = admin_client
+    await _purge_system_presets_row()
+    url = f"/api/v1/ws/{ws}/superagent-models"
+    ids = {}
+    for name in ("Server one", "Server two"):
+        p = await client.post(
+            "/api/v1/admin/providers",
+            json={
+                "name": name,
+                "provider_type": "openai-completions",
+                "base_url": chat_endpoint,
+                "api_key": "sk-private",
+                "auth_type": "api_key",
+            },
+        )
+        assert p.status_code == 201, p.text
+        pid = p.json()["id"]
+        m = await client.post(
+            f"/api/v1/admin/providers/{pid}/models",
+            json={
+                "model_id": "same",
+                "display_name": "same",
+                "context_window": 8192,
+                "max_tokens": 2048,
+            },
+        )
+        assert m.status_code == 201, m.text
+        mid = m.json()["id"]
+        assert (await client.get(url)).status_code == 200
+        assert mid not in (await client.get(url)).text
+        probe = await client.post(f"/api/v1/admin/providers/{pid}/models/{mid}/test")
+        assert probe.status_code == 200 and not probe.json()["blocking_failed"], probe.text
+        ids[pid] = mid
+    result = await client.get(url)
+    assert "sk-private" not in result.text and chat_endpoint not in result.text
+    assert result.json() == (await client.get("/api/v1/admin/superagent-models")).json()
+    assert {r["provider_id"]: r["model_id"] for r in result.json()} == ids
+    assert result.json()[0]["max_tokens"] == 2048
+    from cubeplex.config import config
+    from cubeplex.credentials.encryption import FernetBackend
+    from cubeplex.credentials.keys import parse_vault_keys
+    from cubeplex.llm.direct import DirectModel, resolve_direct_model
+    from cubeplex.models import Credential
+
+    backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
+    async with session_factory.begin() as db:
+        provider = await db.get(Provider, pid)
+        assert provider and provider.org_id and provider.credential_id
+        selected = DirectModel(provider_id=pid, model_id=mid, max_tokens=2048)
+        resolved = await resolve_direct_model(db, provider.org_id, backend, selected)
+        assert resolved.model.model_db_id == mid and resolved.provider.provider_db_id == pid
+        for invalid in (
+            {"model_id": next(iter(ids.values()))},
+            {"max_tokens": 2049},
+            {"temperature": 3.0},
+            {"reasoning_mode": "on"},
+        ):
+            with pytest.raises(ValueError):
+                await resolve_direct_model(
+                    db, provider.org_id, backend, selected.model_copy(update=invalid)
+                )
+        credential = await db.get(Credential, provider.credential_id)
+        assert credential
+        credential.value_revision += 1
+    assert mid not in (await client.get(url)).text
