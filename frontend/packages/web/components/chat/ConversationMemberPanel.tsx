@@ -23,8 +23,8 @@ export function ConversationMemberPanel({
   const ordered = useMemo(
     () =>
       [...participants].sort((a, b) => {
-        const an = (a.display_name || a.email || a.user_id).toLowerCase()
-        const bn = (b.display_name || b.email || b.user_id).toLowerCase()
+        const an = (a.display_name || a.user_id).toLowerCase()
+        const bn = (b.display_name || b.user_id).toLowerCase()
         return an.localeCompare(bn)
       }),
     [participants],
@@ -36,7 +36,7 @@ export function ConversationMemberPanel({
       <ScrollArea className="max-h-72">
         <ul className="flex flex-col gap-0.5">
           {ordered.map((p) => {
-            const name = p.display_name || p.email || p.user_id
+            const name = p.display_name || p.user_id
             return (
               <li
                 key={p.id}

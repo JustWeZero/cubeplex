@@ -16,7 +16,7 @@ from cubeplex.db import get_session
 from cubeplex.models import Conversation, Membership, OrganizationMembership, User
 from cubeplex.models.conversation_share import ConversationShare, ShareScope
 from cubeplex.objectstore.client import get_objectstore_client
-from cubeplex.repositories import ArtifactRepository
+from cubeplex.repositories import ArtifactRepository, ConversationRepository
 from cubeplex.repositories.conversation_share import ConversationShareRepository
 from cubeplex.services.conversation_sharing import build_snapshot, copy_artifacts_to_share
 from cubeplex.utils.time import utc_isoformat
@@ -163,6 +163,12 @@ async def create_share(
         if (await session.execute(org_check)).scalar_one_or_none() is None:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Org membership required for org scope")
 
+    conversations = ConversationRepository(
+        session, org_id=conv.org_id, workspace_id=conv.workspace_id, user_id=user.id
+    )
+    if await conversations.get_by_id(body.conversation_id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation not found")
+
     # Topic conversations: only the topic owner may mint a share.
     if conv.topic_id is not None:
         from cubeplex.repositories.topic import TopicRepository
@@ -186,7 +192,7 @@ async def create_share(
     artifacts = await art_repo.list_by_conversation(body.conversation_id)
     artifacts_data = [a.to_dict() for a in artifacts]
 
-    display_name = user.email.split("@")[0] if user.email else "Anonymous"
+    display_name = user.display_name or "Anonymous"
 
     share_repo = ConversationShareRepository(session)
     share = await share_repo.create(

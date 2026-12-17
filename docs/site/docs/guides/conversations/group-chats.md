@@ -5,6 +5,8 @@ title: Group chats
 
 # Group chats
 
+> In the public workspace each participant uses their own sandbox, including after an invitation or an upgrade to a topic. The shared sandbox options below apply to other workspaces.
+
 A **group chat** is one conversation shared by multiple workspace members. It keeps one message history and one conversation-scoped sandbox. It is deliberately different from a [topic](./topics.md), which is a container that can hold several conversations.
 
 ## When to use a group chat

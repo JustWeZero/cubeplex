@@ -14,6 +14,12 @@ A workspace is where your team collaborates with AI. This guide walks you throug
 
 On a new single-tenant installation, employees first enter the public workspace as members. Each also administers a separate **Personal** workspace. Renaming the public workspace leaves its identity unchanged. Joining it grants no access to department workspaces.
 
+Only an administrator of the current workspace can change its shared agents, instructions, memory switch, MCP configuration, skills and environment variables. You can still manage your own OAuth connections, personal variables and preferences. Personal administrator rights apply only to Personal. The organization must assign a different public workspace before the current one can be archived or deleted.
+
+In the public workspace, each person keeps a separate sandbox even in group chats and topics. Joining a topic does not open its creator’s home directory or terminal. Conversations, attachments and artifacts are available to participants. Sharing a snapshot grants access within the selected audience without opening the live conversation or sandbox.
+
+The member list shows names, avatars and roles. A missing name appears as a user ID. Public workspace administrators can see member email addresses there. Only organization administrators who manage the target workspace can see emails in its candidate list. Adding a colleague to Personal does not reveal their email.
+
 An invitation or authorized workspace link takes priority on sign-in. Otherwise CubePlex returns you to your last accessible workspace and falls back to the public workspace when available. Archived workspaces and revoked memberships are skipped.
 
 ## Prerequisites
@@ -45,7 +51,7 @@ To invite to a workspace:
 2. Click **Invite member**.
 3. Enter the user's email address and choose a role:
    - **Admin** — can manage workspace settings, tools, skills, and members.
-   - **Member** — can chat, use tools, and install personal skills.
+   - **Member** — can chat, use available skills and connect personal accounts.
 4. The invited user receives an email with a link to accept.
 
 ## Join an existing workspace
@@ -103,7 +109,7 @@ As a workspace administrator, open **Settings → Specialists**. Choose **Create
 
 ## Install skills
 
-Skills extend what the agent can do. To add skills to your workspace:
+As a workspace administrator, follow these steps to add skills.
 
 1. Open the **Skills** page from the workspace sidebar, or use the `/` command inside a conversation to discover skills.
 2. Browse built-in skills, org-uploaded skills, or remote registries.

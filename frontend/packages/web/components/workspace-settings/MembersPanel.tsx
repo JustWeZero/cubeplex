@@ -89,7 +89,7 @@ export function MembersPanel({ wsId }: MembersPanelProps) {
                       key={request.id}
                       className="flex items-center justify-between gap-3 text-sm"
                     >
-                      <span>{request.display_name ?? request.email}</span>
+                      <span>{request.display_name || request.user_id}</span>
                       <div className="flex gap-2">
                         <Button size="sm" onClick={() => void resolveRequest(request.id, true)}>
                           {t('accessRequests.approve')}

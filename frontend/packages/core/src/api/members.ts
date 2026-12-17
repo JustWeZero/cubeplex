@@ -11,7 +11,7 @@ export interface OrgMember {
 
 export interface WsMember {
   user_id: string
-  email: string
+  email?: string | null
   display_name: string | null
   role: 'admin' | 'member'
   created_at: string
@@ -19,7 +19,8 @@ export interface WsMember {
 
 export interface AvailableMember {
   user_id: string
-  email: string
+  display_name?: string | null
+  email?: string | null
   org_role: string
 }
 
@@ -98,10 +99,10 @@ export async function addWsMember(
   wsId: string,
   userId: string,
   role: string,
-): Promise<{ user_id: string; email: string; role: string }> {
+): Promise<{ user_id: string; email?: string | null; role: string }> {
   const res = await client.post(`/api/v1/ws/${wsId}/members`, { user_id: userId, role })
   if (!res.ok) throw await toApiError(res)
-  return (await res.json()) as { user_id: string; email: string; role: string }
+  return (await res.json()) as { user_id: string; email?: string | null; role: string }
 }
 
 export async function updateWsMemberRole(

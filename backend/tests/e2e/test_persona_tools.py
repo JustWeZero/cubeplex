@@ -50,6 +50,7 @@ class TestPersonaToolsAgainstSettings:
         tools = create_persona_tools(
             org_id=org_id,
             workspace_id=DEFAULT_WS_ID,
+            actor_user_id=client.get("/api/v1/auth/me").json()["id"],
             channel=channel,
             allow_write=True,
         )
@@ -94,6 +95,7 @@ class TestPersonaToolsAgainstSettings:
         tools = create_persona_tools(
             org_id=org_id,
             workspace_id=DEFAULT_WS_ID,
+            actor_user_id=client.get("/api/v1/auth/me").json()["id"],
             channel=channel,
             allow_write=True,
         )
@@ -131,6 +133,7 @@ class TestPersonaToolsAgainstSettings:
         tools = create_persona_tools(
             org_id=org_id,
             workspace_id=DEFAULT_WS_ID,
+            actor_user_id=client.get("/api/v1/auth/me").json()["id"],
             channel=channel,
             allow_write=True,
         )

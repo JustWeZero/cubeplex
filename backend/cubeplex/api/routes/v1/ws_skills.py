@@ -1,4 +1,4 @@
-"""Member-callable skill endpoints under /api/v1/ws/{workspace_id}/skills.
+"""Workspace skill endpoints under /api/v1/ws/{workspace_id}/skills.
 
 See spec § 5.1.
 """
@@ -29,7 +29,7 @@ from cubeplex.api.schemas.skill_discovery import (
     SkillRefreshResponse,
 )
 from cubeplex.auth.context import RequestContext
-from cubeplex.auth.dependencies import require_member
+from cubeplex.auth.dependencies import require_admin, require_member
 from cubeplex.config import config as _config
 from cubeplex.db import get_session
 from cubeplex.repositories.organization import OrganizationRepository
@@ -296,7 +296,7 @@ async def install_candidate(
     workspace_id: str,
     body: InstallCandidateRequest,
     *,
-    ctx: Annotated[RequestContext, Depends(require_member)],
+    ctx: Annotated[RequestContext, Depends(require_admin)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> InstallCandidateResponse:
     org = await OrganizationRepository(session).get(ctx.org_id)
@@ -355,7 +355,7 @@ async def refresh_skill(
     workspace_id: str,
     skill_id: str,
     *,
-    ctx: Annotated[RequestContext, Depends(require_member)],
+    ctx: Annotated[RequestContext, Depends(require_admin)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> SkillRefreshResponse:
     """Catalog-only re-fetch from stored registry provenance.
@@ -531,10 +531,10 @@ async def publish_from_ws(
     workspace_id: str,
     request: Request,
     *,
-    ctx: Annotated[RequestContext, Depends(require_member)],
+    ctx: Annotated[RequestContext, Depends(require_admin)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, str]:
-    """Member publish: multipart .zip OR JSON {artifact_id}."""
+    """Workspace admin publish: multipart .zip OR JSON {artifact_id}."""
     org = await OrganizationRepository(session).get(ctx.org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="ORG_NOT_FOUND")
@@ -568,6 +568,7 @@ async def publish_from_ws(
                 org_slug=org.slug,
                 actor_user_id=ctx.user.id,
                 zip_bytes=zip_bytes,
+                workspace_id=workspace_id,
             )
     except InvalidFrontmatterError as e:
         raise HTTPException(

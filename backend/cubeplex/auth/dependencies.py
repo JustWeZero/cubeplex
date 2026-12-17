@@ -140,6 +140,21 @@ require_admin = require_role(Role.ADMIN)
 require_member = require_role(Role.ADMIN, Role.MEMBER)
 
 
+async def can_view_member_emails(ctx: RequestContext, session: AsyncSession) -> bool:
+    """Personal admins can add arbitrary colleagues, so membership alone cannot unlock email."""
+    from cubeplex.models import Organization
+    from cubeplex.repositories import OrganizationMembershipRepository
+
+    if ctx.role != Role.ADMIN:
+        return False
+    org = await session.get(Organization, ctx.org_id)
+    return bool(
+        org and org.public_workspace_id == ctx.workspace_id
+    ) or await OrganizationMembershipRepository(session).is_admin(
+        user_id=ctx.user.id, org_id=ctx.org_id
+    )
+
+
 async def resolve_unambiguous_admin_org_id(user: User, session: AsyncSession) -> str:
     """Like ``resolve_current_org_id``, but raises when the user is admin of
     more than one org and no explicit org_id was selected.

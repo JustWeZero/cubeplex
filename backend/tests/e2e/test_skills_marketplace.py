@@ -141,12 +141,12 @@ async def test_admin_upgrade_changes_pin(
 
 
 @pytest.mark.asyncio
-async def test_member_publish_via_zip_creates_uploaded_skill(
-    member_client: tuple[httpx.AsyncClient, str],
+async def test_admin_publish_via_zip_creates_uploaded_skill(
+    admin_client: tuple[httpx.AsyncClient, str],
 ) -> None:
     import secrets
 
-    client, ws_id = member_client
+    client, ws_id = admin_client
     slug = secrets.token_hex(4)
     name = f"my-skill-{slug}"
     z = _zip_skill(name, "0.1.0", {"scripts/run.sh": b"#!/bin/sh\n"})
@@ -164,12 +164,12 @@ async def test_member_publish_via_zip_creates_uploaded_skill(
 
 
 @pytest.mark.asyncio
-async def test_member_publish_version_collision_returns_409(
-    member_client: tuple[httpx.AsyncClient, str],
+async def test_admin_publish_version_collision_returns_409(
+    admin_client: tuple[httpx.AsyncClient, str],
 ) -> None:
     import secrets
 
-    client, ws_id = member_client
+    client, ws_id = admin_client
     slug = secrets.token_hex(4)
     z = _zip_skill(f"dup-{slug}", "1.0.0")
     r1 = await client.post(
@@ -187,9 +187,9 @@ async def test_member_publish_version_collision_returns_409(
 
 @pytest.mark.asyncio
 async def test_publish_invalid_frontmatter_returns_400(
-    member_client: tuple[httpx.AsyncClient, str],
+    admin_client: tuple[httpx.AsyncClient, str],
 ) -> None:
-    client, ws_id = member_client
+    client, ws_id = admin_client
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         z.writestr("SKILL.md", "# no frontmatter\n")
@@ -233,12 +233,12 @@ async def test_workspace_toggle_changes_skill_prompt(
 
 @pytest.mark.asyncio
 async def test_visibility_blocks_cross_org_uploads(
-    member_client_org_a: tuple[httpx.AsyncClient, str],
+    admin_client: tuple[httpx.AsyncClient, str],
     member_client_org_b: tuple[httpx.AsyncClient, str],
 ) -> None:
     import secrets
 
-    client_a, ws_a = member_client_org_a
+    client_a, ws_a = admin_client
     slug = secrets.token_hex(4)
     name = f"private-thing-{slug}"
     z = _zip_skill(name, "1.0.0")

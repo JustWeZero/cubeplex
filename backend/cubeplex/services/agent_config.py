@@ -10,8 +10,9 @@ import hashlib
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlmodel import select
+from sqlmodel import col, select
 
+from cubeplex.models import Membership, Role, Workspace
 from cubeplex.models.agent_config import AgentConfig
 
 PERSONA_MAX_LENGTH = 8000
@@ -72,6 +73,7 @@ async def set_system_prompt(
     workspace_id: str,
     text: str,
     *,
+    actor_user_id: str,
     expected_fingerprint: str | None = None,
 ) -> AgentConfig:
     """Replace workspace persona text.
@@ -90,6 +92,20 @@ async def set_system_prompt(
     # agent HITL commits cannot last-write-win over each other on a stale
     # ORM object. get_or_create may commit once if the row is missing.
     await get_or_create_agent_config(session, org_id, workspace_id)
+    # Recheck after any HITL pause. Keep membership stable through the write.
+    admin = await session.scalar(
+        select(col(Membership.user_id))
+        .join(Workspace, col(Workspace.id) == col(Membership.workspace_id))
+        .where(
+            col(Workspace.org_id) == org_id,
+            col(Membership.workspace_id) == workspace_id,
+            col(Membership.user_id) == actor_user_id,
+            col(Membership.role) == Role.ADMIN.value,
+        )
+        .with_for_update(of=Membership)
+    )
+    if admin is None:
+        raise PermissionError("Workspace administrator required")
     result = await session.execute(
         select(AgentConfig)
         .where(

@@ -168,7 +168,7 @@ function WsMemberRow({
     <TableRow className="relative">
       <TableCell>
         <div className="flex flex-col">
-          <span className="text-sm">{member.display_name ?? member.email.split('@')[0]}</span>
+          <span className="text-sm">{member.display_name || member.user_id}</span>
           <span className="text-xs text-muted-foreground">{member.email}</span>
         </div>
       </TableCell>
@@ -230,7 +230,7 @@ function WsMemberRow({
           >
             <span className="text-xs">
               {t('removeConfirm.message', {
-                email: member.email,
+                email: member.display_name || member.user_id,
               })}
             </span>
             <div className="flex gap-1.5">

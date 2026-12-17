@@ -285,7 +285,7 @@ function Manager({ wsId }: { wsId: string }) {
                               value={uid}
                               defaultChecked={agent.allowed_user_ids.includes(uid)}
                             />{' '}
-                            {m?.email ?? uid}
+                            {m?.display_name || uid}
                           </label>
                         )
                       })}

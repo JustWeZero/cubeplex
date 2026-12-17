@@ -2,7 +2,7 @@
 
 import { use, useEffect, useMemo, useState } from 'react'
 import { useTranslations } from 'next-intl'
-import { createApiClient, useSkillsStore } from '@cubeplex/core'
+import { createApiClient, useSkillsStore, useWorkspaceStore } from '@cubeplex/core'
 import { useWorkspaceSkillsCatalog } from '@/hooks/useWorkspaceSkillsCatalog'
 import type { WorkspaceSkillEntry, WorkspaceSkillFilters } from '@/hooks/useWorkspaceSkillsCatalog'
 import { WorkspaceSkillCard } from '@/components/workspace-settings/skills/WorkspaceSkillCard'
@@ -18,6 +18,7 @@ type Selection = { kind: 'skill'; id: string } | { kind: 'candidate'; candidateI
 
 export default function WorkspaceSkillsPage({ params }: { params: Promise<{ wsId: string }> }) {
   const { wsId } = use(params)
+  const admin = useWorkspaceStore((s) => s.workspaces.find((w) => w.id === wsId)?.role === 'admin')
   const t = useTranslations('wsSettings.skillsList')
   const [filters, setFilters] = useState<WorkspaceSkillFilters>({})
   const [selection, setSelection] = useState<Selection | null>(null)
@@ -54,7 +55,7 @@ export default function WorkspaceSkillsPage({ params }: { params: Promise<{ wsId
       <WorkspaceSkillsToolbar
         filters={filters}
         onFiltersChange={setFilters}
-        onAddClick={() => setUploadOpen(true)}
+        onAddClick={admin ? () => setUploadOpen(true) : undefined}
         onSearch={(q) => void search(apiClient, wsId, q)}
       />
 
@@ -203,7 +204,7 @@ export default function WorkspaceSkillsPage({ params }: { params: Promise<{ wsId
 
       <UploadWorkspaceSkillModal
         wsId={wsId}
-        open={uploadOpen}
+        open={admin && uploadOpen}
         onOpenChange={setUploadOpen}
         onUploaded={() => void refresh()}
       />

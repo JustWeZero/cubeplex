@@ -13,7 +13,7 @@ import type { WorkspaceSkillFilters } from '@/hooks/useWorkspaceSkillsCatalog'
 interface WorkspaceSkillsToolbarProps {
   filters: WorkspaceSkillFilters
   onFiltersChange: (next: WorkspaceSkillFilters) => void
-  onAddClick: () => void
+  onAddClick?: () => void
   onSearch?: (q: string) => void
 }
 
@@ -148,7 +148,7 @@ export function WorkspaceSkillsToolbar({
         />
       )}
 
-      <Button size="sm" onClick={onAddClick} className="ml-auto">
+      <Button size="sm" disabled={!onAddClick} onClick={onAddClick} className="ml-auto">
         <Plus className="size-3.5" />
         {t('addSkill')}
       </Button>

@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { useWorkspaceStore } from '@cubeplex/core'
 import { useTranslations } from 'next-intl'
 
 import {
@@ -18,6 +19,7 @@ interface SkillsPanelProps {
 }
 
 export function SkillsPanel({ wsId }: SkillsPanelProps) {
+  const admin = useWorkspaceStore((s) => s.workspaces.find((w) => w.id === wsId)?.role === 'admin')
   const t = useTranslations('wsSettings.skillsList')
   const [filters, setFilters] = useState<WorkspaceSkillFilters>({})
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -36,7 +38,7 @@ export function SkillsPanel({ wsId }: SkillsPanelProps) {
       <WorkspaceSkillsToolbar
         filters={filters}
         onFiltersChange={setFilters}
-        onAddClick={() => setUploadOpen(true)}
+        onAddClick={admin ? () => setUploadOpen(true) : undefined}
       />
 
       <div className="flex flex-1 overflow-hidden">
@@ -87,7 +89,7 @@ export function SkillsPanel({ wsId }: SkillsPanelProps) {
 
       <UploadWorkspaceSkillModal
         wsId={wsId}
-        open={uploadOpen}
+        open={admin && uploadOpen}
         onOpenChange={setUploadOpen}
         onUploaded={() => void refresh()}
       />

@@ -285,12 +285,12 @@ async def _process_one_queue_item_outcome(
                 effective_user_id = link.user_id
         # Resolve the sender's display name from the run's effective user so the
         # group-chat SenderBadge + cubeloop sender attribution fire for IM
-        # messages, mirroring the in-app send path (display_name or email).
+        # messages, mirroring the in-app send path.
         from cubeplex.models.user import User
 
         sender_user = await session.get(User, effective_user_id)
         sender_display_name: str | None = (
-            (sender_user.display_name or sender_user.email) if sender_user is not None else None
+            sender_user.display_name if sender_user is not None else None
         )
         # Refuse to dispatch IM messages against topic or standalone group
         # chat conversations — the group-chat / topic-aware path is not

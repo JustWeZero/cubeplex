@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cubeplex.api.schemas.execution import AccessRemovalResponse
 from cubeplex.auth.context import RequestContext
-from cubeplex.auth.dependencies import require_admin, require_member
+from cubeplex.auth.dependencies import can_view_member_emails, require_admin, require_member
 from cubeplex.db import get_session
 from cubeplex.models import (
     IMIdentityLink,
@@ -44,7 +44,7 @@ class ChangeWsRoleRequest(BaseModel):
 
 class WsMemberOut(BaseModel):
     user_id: str
-    email: str
+    email: str | None
     display_name: str | None = None
     avatar_url: str | None = None
     avatar_seed: str | None = None
@@ -54,13 +54,14 @@ class WsMemberOut(BaseModel):
 
 class AvailableOrgMemberOut(BaseModel):
     user_id: str
-    email: str
+    email: str | None
+    display_name: str | None = None
     org_role: str
 
 
 class AddWsMemberResponse(BaseModel):
     user_id: str
-    email: str
+    email: str | None
     display_name: str | None = None
     role: str
 
@@ -87,13 +88,8 @@ async def list_workspace_members(
     ctx: Annotated[RequestContext, Depends(require_member)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> list[WsMemberOut]:
-    """Workspace member list.
-
-    Open to any workspace member — they need to see each other to invite
-    people to conversations, topics, and group chats. Workspace members
-    already share message history, sandboxes, and artifacts, so exposing
-    the member roster (email, display name, role) doesn't widen access.
-    """
+    """Expose only names, avatars and roles to ordinary members."""
+    show_email = await can_view_member_emails(ctx, session)
     mem_repo = MembershipRepository(session)
     members = await mem_repo.list_workspace_members(ctx.workspace_id)
 
@@ -106,7 +102,7 @@ async def list_workspace_members(
     return [
         WsMemberOut(
             user_id=m.user_id,
-            email=users[m.user_id].email if m.user_id in users else "",
+            email=users[m.user_id].email if show_email and m.user_id in users else None,
             display_name=users[m.user_id].display_name if m.user_id in users else None,
             avatar_url=resolve_avatar_url(
                 users[m.user_id].avatar_url, m.user_id, users[m.user_id].updated_at
@@ -128,6 +124,7 @@ async def list_available_org_members(
 ) -> list[AvailableOrgMemberOut]:
     """Org members who are NOT already in this workspace."""
     om_repo = OrganizationMembershipRepository(session)
+    show_email = await om_repo.is_admin(user_id=ctx.user.id, org_id=ctx.org_id)
     org_members = await om_repo.list_org_members(ctx.org_id)
 
     mem_repo = MembershipRepository(session)
@@ -145,7 +142,8 @@ async def list_available_org_members(
     return [
         AvailableOrgMemberOut(
             user_id=m.user_id,
-            email=users[m.user_id].email if m.user_id in users else "",
+            email=users[m.user_id].email if show_email and m.user_id in users else None,
+            display_name=users[m.user_id].display_name if m.user_id in users else None,
             org_role=m.role,
         )
         for m in available
@@ -176,7 +174,7 @@ async def add_workspace_member(
     await mem_repo.grant(user_id=body.user_id, workspace_id=ctx.workspace_id, role=Role(body.role))
 
     target = await session.get(User, body.user_id)
-    email = target.email if target else ""
+    email = target.email if target and await can_view_member_emails(ctx, session) else None
     display_name = target.display_name if target else None
     return AddWsMemberResponse(
         user_id=body.user_id, email=email, display_name=display_name, role=body.role

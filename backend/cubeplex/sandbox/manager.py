@@ -70,8 +70,8 @@ from cubeplex.sandbox.registry import (
     get_provider_registry,
 )
 from cubeplex.sandbox.scope import (
+    EffectiveSandboxMode,
     ResolvedSandboxTarget,
-    WorkspaceSandboxMode,
     get_workspace_sandbox_mode,
 )
 from cubeplex.sandbox_env.injector import InjectionResult, SandboxEnvInjector
@@ -340,7 +340,7 @@ class SandboxManager:
         *,
         org_id: str,
         workspace_id: str,
-        resolve_target: Callable[[WorkspaceSandboxMode], ResolvedSandboxTarget],
+        resolve_target: Callable[[EffectiveSandboxMode], ResolvedSandboxTarget],
     ) -> tuple[ResolvedSandboxTarget, SandboxProvider, str]:
         """Resolve ``(target, provider, workdir)`` in one ``_session_factory`` round-trip."""
         provider = self.default_provider

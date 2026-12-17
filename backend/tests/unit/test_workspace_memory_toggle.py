@@ -82,12 +82,15 @@ def test_persona_prompt_and_tool_omit_memory_guidance_when_disabled() -> None:
     assert "memory_update" not in PERSONA_AUTHORING_BLOCK_NO_MEMORY
 
     tools_on = {
-        t.name: t for t in create_persona_tools(org_id="o", workspace_id="w", allow_write=False)
+        t.name: t
+        for t in create_persona_tools(
+            actor_user_id="u", org_id="o", workspace_id="w", allow_write=False
+        )
     }
     tools_off = {
         t.name: t
         for t in create_persona_tools(
-            org_id="o", workspace_id="w", allow_write=False, memory_enabled=False
+            actor_user_id="u", org_id="o", workspace_id="w", allow_write=False, memory_enabled=False
         )
     }
     assert "memory_save" in tools_on["persona_update"].description

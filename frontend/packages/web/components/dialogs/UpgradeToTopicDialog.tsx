@@ -48,10 +48,8 @@ export function UpgradeToTopicDialog({
     return c
   }, [wsId])
   const currentUserId = useAuthStore((s) => s.user?.id ?? null)
-  const workspaceSandboxMode = useWorkspaceStore(
-    (s) => s.workspaces.find((w) => w.id === wsId)?.sandbox_mode ?? 'per_user',
-  )
-  const isWorkspaceSharedSandbox = workspaceSandboxMode === 'workspace'
+  const workspace = useWorkspaceStore((s) => s.workspaces.find((w) => w.id === wsId))
+  const fixedSandbox = workspace?.is_public || workspace?.sandbox_mode === 'workspace'
   const { wsMembers, loadWsMembers } = useMemberStore()
   const upgradeConversationToTopic = useTopicStore((s) => s.upgradeConversationToTopic)
   const fetchTopicList = useTopicStore((s) => s.fetchList)
@@ -99,7 +97,7 @@ export function UpgradeToTopicDialog({
     try {
       await upgradeConversationToTopic(client, conversationId, {
         title: title.trim(),
-        ...(isWorkspaceSharedSandbox ? {} : { sandbox_mode: sandboxMode }),
+        ...(fixedSandbox ? {} : { sandbox_mode: sandboxMode }),
         member_user_ids: Array.from(selected),
       })
       // Refresh sidebar lists so the conversation moves under its new topic
@@ -201,7 +199,7 @@ export function UpgradeToTopicDialog({
               />
             </div>
 
-            {!isWorkspaceSharedSandbox && (
+            {!fixedSandbox && (
               <div className="flex flex-col gap-2">
                 <Label>{tDialog('sandboxLabel')}</Label>
                 <RadioGroup

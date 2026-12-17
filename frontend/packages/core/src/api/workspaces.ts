@@ -8,6 +8,7 @@ export interface Workspace {
   name: string
   org_id: string
   role?: 'admin' | 'member'
+  is_public?: boolean
   sandbox_mode?: WorkspaceSandboxMode
   /** ISO-8601 with UTC offset, or null if the workspace has no conversations yet. */
   last_activity_at?: string | null

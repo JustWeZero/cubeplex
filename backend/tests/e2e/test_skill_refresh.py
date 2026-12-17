@@ -30,7 +30,7 @@ async def _install_remote_private(
     disc = await member.get(f"/api/v1/ws/{ws_id}/skills/discover", params={"q": "slides"})
     assert disc.status_code == 200, disc.text
     cand = next(c for c in disc.json() if c["name"] == "slide-deck")
-    install = await member.post(
+    install = await admin.post(
         f"/api/v1/ws/{ws_id}/skills/install",
         json={"candidate_id": cand["candidate_id"]},
     )
@@ -59,7 +59,7 @@ async def test_ws_refresh_same_content_no_change_install_unchanged(
     skill_id = installed["skill_id"]
     pinned = installed["installed_version"]
 
-    r1 = await member.post(f"/api/v1/ws/{ws_id}/skills/{skill_id}/refresh")
+    r1 = await admin.post(f"/api/v1/ws/{ws_id}/skills/{skill_id}/refresh")
     assert r1.status_code == 200, r1.text
     body = r1.json()
     assert body["changed"] is False
@@ -101,7 +101,7 @@ async def test_ws_refresh_new_content_advances_catalog_not_install(
         "---\n# Slide deck v2 content\n"
     )
 
-    r1 = await member.post(f"/api/v1/ws/{ws_id}/skills/{skill_id}/refresh")
+    r1 = await admin.post(f"/api/v1/ws/{ws_id}/skills/{skill_id}/refresh")
     assert r1.status_code == 200, r1.text
     body = r1.json()
     assert body["changed"] is True
@@ -142,7 +142,7 @@ async def test_ws_refresh_identity_mismatch(
     _FAKE_SKILL_MD["content"] = (
         "---\nname: other-skill\ndescription: renamed\nversion: 2.0.0\n---\n# Other\n"
     )
-    r1 = await member.post(f"/api/v1/ws/{ws_id}/skills/{skill_id}/refresh")
+    r1 = await admin.post(f"/api/v1/ws/{ws_id}/skills/{skill_id}/refresh")
     assert r1.status_code == 422, r1.text
     assert r1.json()["detail"] == "SKILL_IDENTITY_MISMATCH"
 
@@ -175,7 +175,9 @@ async def test_member_cannot_refresh_org_wide_only(
     assert inst.status_code in (200, 201), inst.text
     skill_id = inst.json()["skill_id"]
 
-    refused = await member.post(f"/api/v1/ws/{ws_id}/skills/{skill_id}/refresh")
+    denied = await member.post(f"/api/v1/ws/{ws_id}/skills/{skill_id}/refresh")
+    assert denied.status_code == 403
+    refused = await admin.post(f"/api/v1/ws/{ws_id}/skills/{skill_id}/refresh")
     assert refused.status_code == 422, refused.text
     assert refused.json()["detail"] == "REFRESH_PRIVATE_ONLY"
 
@@ -216,7 +218,7 @@ async def test_ws_private_upgrade_after_refresh_moves_install_pin(
     pinned = installed["installed_version"]
 
     _bump_fake_skill_content(body_tag="upgrade-private")
-    refreshed = await member.post(f"/api/v1/ws/{ws_id}/skills/{skill_id}/refresh")
+    refreshed = await admin.post(f"/api/v1/ws/{ws_id}/skills/{skill_id}/refresh")
     assert refreshed.status_code == 200, refreshed.text
     tip = refreshed.json()["current_version"]
     assert refreshed.json()["changed"] is True
@@ -228,7 +230,7 @@ async def test_ws_private_upgrade_after_refresh_moves_install_pin(
     assert priv["installed_version"] == pinned
 
     # UI "Upgrade to vX" uses POST /settings/skills with the catalog tip.
-    upgrade = await member.post(
+    upgrade = await admin.post(
         f"/api/v1/ws/{ws_id}/settings/skills",
         json={"skill_id": skill_id, "version": tip},
     )

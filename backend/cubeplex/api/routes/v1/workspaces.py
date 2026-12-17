@@ -12,7 +12,7 @@ from cubeplex.api.schemas.execution import HardDeleteResponse, LeaveWorkspaceRes
 from cubeplex.auth.context import RequestContext
 from cubeplex.auth.dependencies import current_active_user, require_admin
 from cubeplex.db import get_session
-from cubeplex.models import Conversation, Role, User, Workspace
+from cubeplex.models import Conversation, Organization, Role, User, Workspace
 from cubeplex.models.agent_config import AgentConfig
 from cubeplex.models.background_task import TaskStopReason
 from cubeplex.repositories import (
@@ -44,7 +44,7 @@ async def list_my_workspaces(
     user: Annotated[User, Depends(current_active_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
     include_archived: bool = False,
-) -> list[dict[str, str | None]]:
+) -> list[dict[str, str | bool | None]]:
     from cubeplex.auth.dependencies import get_desktop_org_id
 
     desktop_org_id = get_desktop_org_id()
@@ -78,7 +78,16 @@ async def list_my_workspaces(
         rows = (await session.execute(stmt)).all()
         activity_map = {row[0]: row[1] for row in rows}
 
-    out: list[dict[str, str | None]] = []
+    from sqlmodel import col
+
+    public_ids = set(
+        await session.scalars(
+            select(col(Organization.public_workspace_id)).where(
+                col(Organization.public_workspace_id).in_(ws_ids)
+            )
+        )
+    )
+    out: list[dict[str, str | bool | None]] = []
     for role, ws in pairs:
         last_at = activity_map.get(ws.id)
         out.append(
@@ -87,7 +96,8 @@ async def list_my_workspaces(
                 "name": ws.name,
                 "org_id": ws.org_id,
                 "role": role,
-                "sandbox_mode": ws.sandbox_mode,
+                "is_public": ws.id in public_ids,
+                "sandbox_mode": "per_user" if ws.id in public_ids else ws.sandbox_mode,
                 "last_activity_at": utc_isoformat(last_at) if last_at else None,
             }
         )
@@ -255,6 +265,12 @@ async def leave_workspace(
     return LeaveWorkspaceResponse(left=True, cleanup_pending=revoked.cleanup_pending)
 
 
+async def _protect_public_workspace(session: AsyncSession, ctx: RequestContext) -> None:
+    org = await session.get(Organization, ctx.org_id, with_for_update=True, populate_existing=True)
+    if org is not None and org.public_workspace_id == ctx.workspace_id:
+        raise HTTPException(409, "replace_public_workspace_first")
+
+
 @router.post("/{workspace_id}/archive")
 async def archive_workspace(
     workspace_id: str,
@@ -263,6 +279,7 @@ async def archive_workspace(
 ) -> dict[str, str | None]:
     from datetime import UTC
 
+    await _protect_public_workspace(session, ctx)
     ws = await WorkspaceRepository(session).get(workspace_id)
     if ws is None:
         raise HTTPException(status_code=404, detail="not found")
@@ -338,6 +355,7 @@ async def delete_workspace(
     from cubeplex.models.user_event import UserEvent
     from cubeplex.models.user_sandbox import UserSandbox
 
+    await _protect_public_workspace(session, ctx)
     ws_repo = WorkspaceRepository(session)
     mem_repo = MembershipRepository(session)
     memberships = await mem_repo.list_user_workspaces(ctx.user.id)

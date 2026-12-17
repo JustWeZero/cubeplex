@@ -1,7 +1,12 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { createApiClient, getMemorySettings, updateMemorySettings } from '@cubeplex/core'
+import {
+  useWorkspaceStore,
+  createApiClient,
+  getMemorySettings,
+  updateMemorySettings,
+} from '@cubeplex/core'
 import { useTranslations } from 'next-intl'
 import { toast } from 'sonner'
 import { Label } from '@/components/ui/label'
@@ -15,6 +20,7 @@ interface MemoryPanelProps {
 }
 
 export function MemoryPanel({ wsId }: MemoryPanelProps): React.ReactElement {
+  const admin = useWorkspaceStore((s) => s.workspaces.find((w) => w.id === wsId)?.role === 'admin')
   const t = useTranslations('wsSettings.memory')
   const [memoryEnabled, setMemoryEnabled] = useState<boolean>(true)
   const [loadingSettings, setLoadingSettings] = useState<boolean>(true)
@@ -88,7 +94,7 @@ export function MemoryPanel({ wsId }: MemoryPanelProps): React.ReactElement {
               id="workspace-memory-toggle"
               aria-label={t('toggleLabel')}
               checked={loadError ? false : memoryEnabled}
-              disabled={loadingSettings || savingSettings || loadError}
+              disabled={!admin || loadingSettings || savingSettings || loadError}
               onCheckedChange={handleToggle}
             />
           </div>

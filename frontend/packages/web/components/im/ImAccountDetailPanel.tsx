@@ -49,10 +49,11 @@ export function ImAccountDetailPanel({
 }: Props): React.ReactElement {
   const t = useTranslations('im')
   const client = useMemo(() => createApiClient(''), [])
-  const workspaceSandboxMode = useWorkspaceStore(
-    (s) => s.workspaces.find((w) => w.id === account.workspace_id)?.sandbox_mode ?? 'per_user',
+  const workspace = useWorkspaceStore((s) =>
+    s.workspaces.find((w) => w.id === account.workspace_id),
   )
-  const isWorkspaceSharedSandbox = workspaceSandboxMode === 'workspace'
+  const isWorkspaceSharedSandbox = workspace?.sandbox_mode === 'workspace'
+  const fixedSandbox = isWorkspaceSharedSandbox || workspace?.is_public
   const [links, setLinks] = useState<ImIdentityLink[]>([])
   const [settings, setSettings] = useState<ImBotSettings | null>(null)
   const [savedSettings, setSavedSettings] = useState<ImBotSettings | null>(null)
@@ -136,7 +137,7 @@ export function ImAccountDetailPanel({
         // Shared requires a sandbox_mode in per_user workspaces (default it);
         // in workspace-shared sandboxes or outside shared routing the field is
         // hidden and cleared so stale values never apply.
-        sandbox_mode: isWorkspaceSharedSandbox
+        sandbox_mode: fixedSandbox
           ? null
           : settings.routing_mode === 'shared'
             ? settings.sandbox_mode || 'dedicated'
@@ -153,7 +154,7 @@ export function ImAccountDetailPanel({
     } finally {
       if (currentAccountId.current === savingAccountId) setSaving(false)
     }
-  }, [client, account.workspace_id, account.id, isWorkspaceSharedSandbox, settings, t])
+  }, [client, account.workspace_id, account.id, fixedSandbox, settings, t])
 
   const behaviorSummary = useMemo(() => {
     if (settings === null) return null
@@ -174,7 +175,7 @@ export function ImAccountDetailPanel({
     }
     if (isWorkspaceSharedSandbox) {
       group.push(t('botSettings.summary.group.sandbox.workspaceShared'))
-    } else if (shared) {
+    } else if (shared && !fixedSandbox) {
       group.push(
         settings.sandbox_mode === 'creator'
           ? t('botSettings.summary.group.sandbox.creator')
@@ -196,7 +197,7 @@ export function ImAccountDetailPanel({
     ]
 
     return { group, dm }
-  }, [settings, botName, isWorkspaceSharedSandbox, t])
+  }, [settings, botName, isWorkspaceSharedSandbox, fixedSandbox, t])
 
   return (
     <DetailPanel
@@ -301,7 +302,7 @@ export function ImAccountDetailPanel({
                             // Give shared a valid sandbox up front in per_user
                             // workspaces; clear it in workspace-shared mode or
                             // when leaving shared (the field is hidden).
-                            sandbox_mode: isWorkspaceSharedSandbox
+                            sandbox_mode: fixedSandbox
                               ? null
                               : routing_mode === 'shared'
                                 ? settings.sandbox_mode || 'dedicated'
@@ -331,7 +332,7 @@ export function ImAccountDetailPanel({
                         </>
                       )}
 
-                      {settings.routing_mode === 'shared' && !isWorkspaceSharedSandbox && (
+                      {settings.routing_mode === 'shared' && !fixedSandbox && (
                         <>
                           <FieldLabel
                             htmlFor="im-sandbox-mode"
@@ -472,7 +473,7 @@ export function ImAccountDetailPanel({
                 >
                   <div className="min-w-0">
                     <p className="truncate text-xs font-medium">
-                      {link.user_display_name || link.user_email}
+                      {link.user_display_name || link.user_id}
                     </p>
                     <p className="truncate text-xs text-muted-foreground">{link.user_email}</p>
                   </div>

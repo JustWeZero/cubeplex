@@ -28,5 +28,6 @@ async def test_set_system_prompt_rejects_too_long(
             session=object(),  # type: ignore[arg-type]
             org_id="o1",
             workspace_id="w1",
+            actor_user_id="u",
             text="x" * (PERSONA_MAX_LENGTH + 1),
         )

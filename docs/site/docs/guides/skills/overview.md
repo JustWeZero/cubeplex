@@ -21,8 +21,8 @@ You do not need to memorize skill names. The agent matches your intent to instal
 Skills come from three places:
 
 - **Built-in (preinstalled)** — Ship with CubePlex and are available by default. Your org admin can disable specific built-in skills if they are not needed.
-- **Uploaded** — Published by your org admin (or by you at the workspace level). These are custom skills tailored to your team's workflows.
-- **Remote registries** — External skill sources (such as [skills.sh](https://skills.sh)) that your admin has connected. You can search these registries and install skills from them directly.
+- **Uploaded** — Published by your org admin (or by a workspace administrator). These are custom skills tailored to your team's workflows.
+- **Remote registries** — External skill sources (such as [skills.sh](https://skills.sh)) that your admin has connected. Members can search these registries. Workspace administrators can install skills from them.
 
 ## Trust tiers
 
@@ -52,10 +52,10 @@ part is understanding one subject in depth rather than covering a large set.
 
 ## Installation scopes
 
-A skill can be installed at two levels:
+Only workspace administrators can install, publish, update, enable or remove workspace skills, including through chat. Members can search, preview and use available skills.
 
 - **Org-wide** — An admin installs it for the entire organization. It becomes available in every workspace (admins can toggle it per workspace).
-- **Workspace-private** — You install it into a single workspace. Only members of that workspace can use it.
+- **Workspace-private** — A workspace administrator installs it into one workspace. Only members of that workspace can use it.
 
 ## What is inside a skill
 

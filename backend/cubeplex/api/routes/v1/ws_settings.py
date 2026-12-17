@@ -24,7 +24,7 @@ from cubeplex.api.schemas.ws_settings import (
     WorkspaceSkillsOut,
 )
 from cubeplex.auth.context import RequestContext
-from cubeplex.auth.dependencies import require_member
+from cubeplex.auth.dependencies import require_admin, require_member
 from cubeplex.config import config as _config
 from cubeplex.db import get_session
 from cubeplex.repositories.organization import OrganizationRepository
@@ -66,10 +66,15 @@ async def get_agent_config(
 @router.put("/agent", response_model=AgentConfigOut)
 async def update_agent_config(
     body: AgentConfigPatch,
-    ctx: Annotated[RequestContext, Depends(require_member)],
+    ctx: Annotated[RequestContext, Depends(require_admin)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> AgentConfigOut:
-    cfg = await set_system_prompt(session, ctx.org_id, ctx.workspace_id, body.system_prompt)
+    try:
+        cfg = await set_system_prompt(
+            session, ctx.org_id, ctx.workspace_id, body.system_prompt, actor_user_id=ctx.user.id
+        )
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
     return AgentConfigOut(
         system_prompt=cfg.system_prompt,
         memory_enabled=cfg.memory_enabled,
@@ -88,7 +93,7 @@ async def get_memory_settings(
 @router.patch("/memory", response_model=MemorySettingsOut)
 async def update_memory_settings(
     body: MemorySettingsPatch,
-    ctx: Annotated[RequestContext, Depends(require_member)],
+    ctx: Annotated[RequestContext, Depends(require_admin)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> MemorySettingsOut:
     cfg = await set_memory_enabled(session, ctx.org_id, ctx.workspace_id, body.memory_enabled)
@@ -137,7 +142,7 @@ async def list_workspace_skills(
 async def toggle_skill_binding(
     install_id: str,
     body: SkillBindingPatch,
-    ctx: Annotated[RequestContext, Depends(require_member)],
+    ctx: Annotated[RequestContext, Depends(require_admin)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, object]:
     install_repo = OrgSkillInstallRepository(session)
@@ -161,7 +166,7 @@ async def toggle_skill_binding(
 @router.post("/skills", status_code=status.HTTP_201_CREATED)
 async def install_workspace_skill(
     body: SkillInstallCreate,
-    ctx: Annotated[RequestContext, Depends(require_member)],
+    ctx: Annotated[RequestContext, Depends(require_admin)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, object]:
     from cubeplex.repositories.skill import SkillRepository
@@ -192,7 +197,7 @@ async def install_workspace_skill(
 @router.delete("/skills/{install_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_workspace_skill(
     install_id: str,
-    ctx: Annotated[RequestContext, Depends(require_member)],
+    ctx: Annotated[RequestContext, Depends(require_admin)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> None:
     install_repo = OrgSkillInstallRepository(session)
@@ -210,7 +215,7 @@ def _skills_cache() -> SkillCache:
 @router.post("/skills/upload", status_code=status.HTTP_201_CREATED)
 async def upload_workspace_skill(
     file: Annotated[UploadFile, File(...)],
-    ctx: Annotated[RequestContext, Depends(require_member)],
+    ctx: Annotated[RequestContext, Depends(require_admin)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, str]:
     """Upload a skill zip and install it as workspace-private.

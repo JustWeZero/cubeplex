@@ -44,9 +44,8 @@ export function InviteToConversationDialog({
   const conversation = useConversationStore((s) =>
     s.conversations.find((c) => c.id === conversationId),
   )
-  const workspaceSandboxMode = useWorkspaceStore(
-    (s) => s.workspaces.find((w) => w.id === wsId)?.sandbox_mode ?? 'per_user',
-  )
+  const workspace = useWorkspaceStore((s) => s.workspaces.find((w) => w.id === wsId))
+  const fixedSandbox = workspace?.is_public || workspace?.sandbox_mode === 'workspace'
   // The note only matters on the 1:1 → group chat transition (memory turns
   // off, sandbox starts being shared). Already-group chats don't change.
   const showPromotionNote = conversation && !conversation.is_group_chat
@@ -160,7 +159,7 @@ export function InviteToConversationDialog({
                 <Info className="size-3.5 shrink-0 mt-0.5" />
                 <div className="flex flex-col gap-0.5">
                   <p>{t('noteMemory')}</p>
-                  {workspaceSandboxMode !== 'workspace' && <p>{t('noteSandbox')}</p>}
+                  {!fixedSandbox && <p>{t('noteSandbox')}</p>}
                 </div>
               </div>
             )}

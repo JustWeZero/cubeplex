@@ -136,7 +136,7 @@ async def resume_paused_run(
                 conversation_creator_user_id = str(conv_row.creator_user_id)
             actor_user = await _sess.get(User, user_id)
             if actor_user is not None:
-                raw_name = actor_user.display_name or actor_user.email
+                raw_name = actor_user.display_name
                 sender_display_name = str(raw_name) if raw_name else None
             if topic_id is not None:
                 topic_row = (

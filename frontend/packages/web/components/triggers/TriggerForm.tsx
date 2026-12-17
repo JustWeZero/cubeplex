@@ -220,7 +220,7 @@ export function TriggerForm({ wsId, open, onOpenChange, onCreated, onSubmit }: T
                 <SelectContent>
                   {wsMembers.map((m) => (
                     <SelectItem key={m.user_id} value={m.user_id}>
-                      {m.email}
+                      {m.display_name || m.user_id}
                     </SelectItem>
                   ))}
                 </SelectContent>

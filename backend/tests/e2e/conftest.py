@@ -894,12 +894,12 @@ version: 0.1.0
 
 
 @pytest_asyncio.fixture
-async def member_client_with_artifact() -> AsyncIterator[tuple[httpx.AsyncClient, str, str]]:
-    """Fresh member + valid skill artifact in object storage.
+async def admin_client_with_artifact() -> AsyncIterator[tuple[httpx.AsyncClient, str, str]]:
+    """Fresh admin + valid skill artifact in object storage.
 
     Yields (client, workspace_id, artifact_id).
     """
-    app, email, password, workspace_id = await _make_isolated_user(Role.MEMBER)
+    app, email, password, workspace_id = await _make_isolated_user(Role.ADMIN)
     artifact_id, _ = await _seed_skill_artifact(workspace_id, skill_md=_VALID_SKILL_MD)
     # Force multi_tenant mode BEFORE lifespan starts so the startup
     # mode-consistency check sees the correct value.
@@ -912,12 +912,12 @@ async def member_client_with_artifact() -> AsyncIterator[tuple[httpx.AsyncClient
 
 
 @pytest_asyncio.fixture
-async def member_client_with_bad_artifact() -> AsyncIterator[tuple[httpx.AsyncClient, str, str]]:
-    """Fresh member + skill artifact whose SKILL.md has invalid frontmatter.
+async def admin_client_with_bad_artifact() -> AsyncIterator[tuple[httpx.AsyncClient, str, str]]:
+    """Fresh admin + skill artifact whose SKILL.md has invalid frontmatter.
 
     Yields (client, workspace_id, artifact_id).
     """
-    app, email, password, workspace_id = await _make_isolated_user(Role.MEMBER)
+    app, email, password, workspace_id = await _make_isolated_user(Role.ADMIN)
     artifact_id, _ = await _seed_skill_artifact(workspace_id, skill_md=_INVALID_SKILL_MD)
     # Force multi_tenant mode BEFORE lifespan starts so the startup
     # mode-consistency check sees the correct value.

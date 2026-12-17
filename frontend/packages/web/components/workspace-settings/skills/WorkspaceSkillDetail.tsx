@@ -8,6 +8,7 @@ import { markdownComponents } from '@/components/shared/markdownComponents'
 import remarkGfm from 'remark-gfm'
 import { ArrowUpCircle, FileText, Files, GitCompare, History, RefreshCw } from 'lucide-react'
 import {
+  useWorkspaceStore,
   createApiClient,
   deleteWorkspaceSkill,
   formatSkillLabel,
@@ -543,6 +544,7 @@ function WorkspaceActions({
 
 export function WorkspaceSkillDetail({ wsId, skill, onActionDone }: WorkspaceSkillDetailProps) {
   const t = useTranslations('wsSettings.skillDetail')
+  const admin = useWorkspaceStore((s) => s.workspaces.find((w) => w.id === wsId)?.role === 'admin')
   const targetVersion = skill.installed_version ?? skill.current_version
   const contentKey = `/api/v1/ws/${wsId}/skills/${skill.id}?version=${encodeURIComponent(targetVersion)}`
   const versionsKey = `/api/v1/ws/${wsId}/skills/${skill.id}/versions`
@@ -595,7 +597,7 @@ export function WorkspaceSkillDetail({ wsId, skill, onActionDone }: WorkspaceSki
             </Badge>
           )}
           <div className="ml-auto">
-            <WorkspaceActions wsId={wsId} skill={skill} onDone={onActionDone} />
+            {admin && <WorkspaceActions wsId={wsId} skill={skill} onDone={onActionDone} />}
           </div>
         </div>
         <SkillCanonicalNameRow

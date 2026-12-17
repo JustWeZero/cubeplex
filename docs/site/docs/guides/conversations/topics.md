@@ -5,6 +5,8 @@ title: Topics
 
 # Topics
 
+> In the public workspace each participant uses their own sandbox, including after an invitation or an upgrade to a topic. The shared sandbox options below apply to other workspaces.
+
 A **topic** is a container for related conversations. It has a participant roster and can hold several independent message threads; every topic member can see and join each thread.
 
 Use a topic when a team needs several parallel workstreams around one project, investigation, or incident. A topic is not a group chat: a group chat is one shared conversation, while a topic groups multiple conversations (see [Group chats](./group-chats.md)).

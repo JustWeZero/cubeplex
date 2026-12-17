@@ -24,7 +24,7 @@ async def _publish_uploaded(
     """Publish an org-uploaded skill (not auto-enabled). Returns skill name slug."""
     name = slug or f"disc-{secrets.token_hex(4)}"
     resp = await client.post(
-        f"/api/v1/ws/{ws_id}/skills/publish",
+        "/api/v1/admin/skills/upload",
         files={"file": ("a.zip", _zip_skill(name), "application/zip")},
     )
     assert resp.status_code == 201, resp.text
@@ -33,7 +33,7 @@ async def _publish_uploaded(
 
 @pytest.mark.asyncio
 async def test_discover_then_install_local_skill_becomes_enabled(
-    member_client: tuple[httpx.AsyncClient, str],
+    admin_client: tuple[httpx.AsyncClient, str],
 ) -> None:
     """Uploaded skills start as in_catalog; install enables them for the workspace.
 
@@ -41,7 +41,7 @@ async def test_discover_then_install_local_skill_becomes_enabled(
     they already appear as ``enabled``. The discover→install path is covered with
     an org-uploaded skill that is not auto-enabled.
     """
-    client, ws_id = member_client
+    client, ws_id = admin_client
     slug = await _publish_uploaded(client, ws_id)
 
     disc = await client.get(f"/api/v1/ws/{ws_id}/skills/discover", params={"q": slug})
@@ -66,14 +66,17 @@ async def test_discover_then_install_local_skill_becomes_enabled(
 
 @pytest.mark.asyncio
 async def test_install_is_workspace_private_not_visible_in_other_ws(
-    member_client_two_workspaces: tuple[httpx.AsyncClient, str, str],
+    admin_client: tuple[httpx.AsyncClient, str],
 ) -> None:
     """Workspace-private install of an uploaded skill must not bleed to ws_b.
 
     Preinstalled skills are org-wide auto-bound, so they appear in every
     workspace; use an uploaded skill for private-install isolation.
     """
-    client, ws_a, ws_b = member_client_two_workspaces
+    client, ws_a = admin_client
+    org_id = (await client.get("/api/v1/workspaces")).json()[0]["org_id"]
+    sibling = await client.post("/api/v1/workspaces", json={"name": "Sibling", "org_id": org_id})
+    ws_b = sibling.json()["id"]
     slug = await _publish_uploaded(client, ws_a)
 
     disc = await client.get(f"/api/v1/ws/{ws_a}/skills/discover", params={"q": slug})
@@ -90,14 +93,14 @@ async def test_install_is_workspace_private_not_visible_in_other_ws(
 
 @pytest.mark.asyncio
 async def test_installed_skill_resolves_via_find_enabled_by_name(
-    member_client: tuple[httpx.AsyncClient, str],
+    admin_client: tuple[httpx.AsyncClient, str],
 ) -> None:
     """Post-install, find_enabled_by_name (what load_skill calls) returns the skill.
 
     Guards against a regression where the run-loop's per-turn recompute of the
     enabled set could miss a fresh workspace-private install.
     """
-    client, ws_id = member_client
+    client, ws_id = admin_client
 
     slug = await _publish_uploaded(client, ws_id)
     disc = await client.get(f"/api/v1/ws/{ws_id}/skills/discover", params={"q": slug})
@@ -163,7 +166,7 @@ async def test_preinstalled_skill_is_enabled_after_seed_reconcile(
 
 @pytest.mark.asyncio
 async def test_tombstoned_preinstalled_cannot_be_reinstalled_via_discovery(
-    member_client: tuple[httpx.AsyncClient, str],
+    admin_client: tuple[httpx.AsyncClient, str],
 ) -> None:
     """An admin uninstall of a preinstalled skill writes an OrgPreinstalledTombstone.
 
@@ -171,7 +174,7 @@ async def test_tombstoned_preinstalled_cannot_be_reinstalled_via_discovery(
     stale candidate_id pointing at the tombstoned skill — otherwise a workspace
     member could undo the admin decision via the in-chat install path.
     """
-    client, ws_id = member_client
+    client, ws_id = admin_client
 
     disc = await client.get(f"/api/v1/ws/{ws_id}/skills/discover", params={"q": "research"})
     cand = next(c for c in disc.json() if c["name"] == "deep-research")

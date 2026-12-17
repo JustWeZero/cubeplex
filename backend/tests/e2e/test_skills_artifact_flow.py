@@ -10,11 +10,11 @@ from cubeplex.repositories.skill import SkillRepository
 
 @pytest.mark.asyncio
 async def test_publish_from_artifact_creates_marketplace_version(
-    member_client_with_artifact: tuple[httpx.AsyncClient, str, str],
+    admin_client_with_artifact: tuple[httpx.AsyncClient, str, str],
     db_session,
 ) -> None:
     """POST /publish with JSON {artifact_id} should create a SkillVersion."""
-    client, ws_id, artifact_id = member_client_with_artifact
+    client, ws_id, artifact_id = admin_client_with_artifact
 
     resp = await client.post(
         f"/api/v1/ws/{ws_id}/skills/publish",
@@ -33,7 +33,7 @@ async def test_publish_from_artifact_creates_marketplace_version(
 
 @pytest.mark.asyncio
 async def test_publish_from_artifact_enables_skill_in_workspace(
-    member_client_with_artifact: tuple[httpx.AsyncClient, str, str],
+    admin_client_with_artifact: tuple[httpx.AsyncClient, str, str],
 ) -> None:
     """Publishing from an artifact must make the skill enabled in that workspace.
 
@@ -41,7 +41,7 @@ async def test_publish_from_artifact_enables_skill_in_workspace(
     org-wide with auto_bind=False and no workspace binding — invisible to the
     publishing workspace.
     """
-    client, ws_id, artifact_id = member_client_with_artifact
+    client, ws_id, artifact_id = admin_client_with_artifact
 
     pub = await client.post(
         f"/api/v1/ws/{ws_id}/skills/publish",
@@ -58,10 +58,10 @@ async def test_publish_from_artifact_enables_skill_in_workspace(
 
 @pytest.mark.asyncio
 async def test_publish_from_artifact_with_invalid_skill_md_returns_400(
-    member_client_with_bad_artifact: tuple[httpx.AsyncClient, str, str],
+    admin_client_with_bad_artifact: tuple[httpx.AsyncClient, str, str],
 ) -> None:
     """POST /publish with an artifact whose SKILL.md is missing 'name' returns 400."""
-    client, ws_id, artifact_id = member_client_with_bad_artifact
+    client, ws_id, artifact_id = admin_client_with_bad_artifact
 
     resp = await client.post(
         f"/api/v1/ws/{ws_id}/skills/publish",
@@ -74,10 +74,10 @@ async def test_publish_from_artifact_with_invalid_skill_md_returns_400(
 
 @pytest.mark.asyncio
 async def test_publish_same_version_twice_returns_409(
-    member_client_with_artifact: tuple[httpx.AsyncClient, str, str],
+    admin_client_with_artifact: tuple[httpx.AsyncClient, str, str],
 ) -> None:
     """Publishing the same artifact a second time returns 409 VERSION_EXISTS."""
-    client, ws_id, artifact_id = member_client_with_artifact
+    client, ws_id, artifact_id = admin_client_with_artifact
 
     r1 = await client.post(
         f"/api/v1/ws/{ws_id}/skills/publish",

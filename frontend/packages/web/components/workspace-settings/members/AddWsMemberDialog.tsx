@@ -119,7 +119,8 @@ export function AddWsMemberDialog({
                     <SelectContent>
                       {available.map((m) => (
                         <SelectItem key={m.user_id} value={m.user_id}>
-                          {m.email}
+                          {m.display_name || m.user_id}
+                          {m.email && ' · ' + m.email}
                         </SelectItem>
                       ))}
                     </SelectContent>

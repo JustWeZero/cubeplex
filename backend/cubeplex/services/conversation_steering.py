@@ -78,7 +78,7 @@ async def _resolve_sender_display_name(
     user = await session.get(User, actor_user_id)
     if user is None:
         return None
-    return user.display_name or user.email
+    return user.display_name or user.id
 
 
 async def steer_conversation_run(

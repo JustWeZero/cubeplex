@@ -93,7 +93,6 @@ def _serialize_participant(p: Any, users_by_id: dict[str, Any] | None = None) ->
         "role": p.role,
         "joined_at": utc_isoformat(p.joined_at),
         "display_name": (user.display_name if user else None) or None,
-        "email": user.email if user else None,
         "avatar_url": resolve_avatar_url(user.avatar_url, p.user_id, user.updated_at)
         if user
         else None,
@@ -105,7 +104,7 @@ def _serialize_participant(p: Any, users_by_id: dict[str, Any] | None = None) ->
 async def _hydrate_participants(
     session: AsyncSession, participants: list[Any]
 ) -> list[dict[str, Any]]:
-    """Single-query enrichment of participants with the user's display_name + email."""
+    """Single-query enrichment of participants with the user's display name and avatar."""
     if not participants:
         return []
     from cubeplex.models.user import User
@@ -128,7 +127,7 @@ async def create_topic(
     ctx: Annotated[RequestContext, Depends(require_member)],
 ) -> dict[str, Any]:
     ws_mode = await get_workspace_sandbox_mode(session, ctx.workspace_id)
-    effective_sandbox_mode = None if ws_mode == "workspace" else body.sandbox_mode
+    effective_sandbox_mode = body.sandbox_mode if ws_mode == "per_user" else None
     repo = _topic_repo(session, ctx)
     topic = await repo.create_topic(
         title=body.title,
@@ -574,6 +573,8 @@ async def get_topic_sandbox_status(
     sandbox_repo = UserSandboxRepository(session, org_id=ctx.org_id, workspace_id=workspace_id)
     if ws_mode == "workspace":
         row = await sandbox_repo.get_active_by_scope(scope_type="workspace", scope_id=workspace_id)
+    elif ws_mode == "public":
+        row = await sandbox_repo.get_active_by_scope(scope_type="user", scope_id=ctx.user.id)
     else:
         row = await sandbox_repo.get_active_by_scope(scope_type="topic", scope_id=topic_id)
     return build_sandbox_status_out(manager, row)

@@ -277,7 +277,7 @@ export interface ImIdentityLink {
   id: string
   im_user_id: string
   user_id: string
-  user_email: string
+  user_email?: string | null
   user_display_name: string
   created_at: string
 }

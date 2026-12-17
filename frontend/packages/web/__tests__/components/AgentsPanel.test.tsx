@@ -51,7 +51,7 @@ it('tests a saved draft, publishes a named version and restores without republis
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const path = url.replace('/api/v1/ws/ws/', '')
     if (path === 'model-presets') return Response.json({ presets: [{ key: 'fast' }] })
-    if (path === 'members') return Response.json([{ user_id: 'u', email: 'u@example.com' }])
+    if (path === 'members') return Response.json([{ user_id: 'u', display_name: 'Pat' }])
     if (!init.body) return Response.json(path === 'agents' ? [role] : role)
     writes.push([path, JSON.parse(String(init.body))])
     if (path.endsWith('/test')) return Response.json({ answer: 'Preview answer' })
@@ -70,7 +70,7 @@ it('tests a saved draft, publishes a named version and restores without republis
   const click = async (name: string) => fireEvent.click(await screen.findByRole('button', { name }))
   await screen.findByRole('option', { name: 'Expert' })
   await fill(t.role, 'a')
-  fireEvent.click(await screen.findByLabelText('u@example.com'))
+  fireEvent.click(await screen.findByLabelText('Pat'))
   await fill(t.allowed, 'search, inspect')
   await click(t.apply)
   await waitFor(() => expect(screen.getByLabelText(t.message)).toBeEnabled())

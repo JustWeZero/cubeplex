@@ -94,7 +94,7 @@ async def resolve_im_conversation(
     # memory applies, HITL binds to the one user).
     is_shared = settings.routing_mode == "shared" and scope_kind != "dm"
     should_topic = wants_topic(settings)
-    sandbox_mode: str | None = None if ws_mode == "workspace" else settings.sandbox_mode
+    sandbox_mode: str | None = None if ws_mode != "per_user" else settings.sandbox_mode
 
     # Source metadata stamped on both the Topic and the Conversation. Its
     # presence under "im" is the IM-origin marker read by worker/resume.
@@ -221,7 +221,7 @@ async def resolve_im_conversation(
             workspace_id=account.workspace_id,
             creator_user_id=account.acting_user_id if is_shared else effective_user_id,
             title=title,
-            sandbox_mode=None if ws_mode == "workspace" else (sandbox_mode or "dedicated"),
+            sandbox_mode=None if ws_mode != "per_user" else (sandbox_mode or "dedicated"),
             attributes=dict(im_attrs),
             max_participants=100 if is_shared else 20,
         )

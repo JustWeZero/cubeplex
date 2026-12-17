@@ -30,7 +30,7 @@ from cubeplex.api.schemas.im_connector import (
     ImRuntimeStatus,
 )
 from cubeplex.auth.context import RequestContext
-from cubeplex.auth.dependencies import require_member
+from cubeplex.auth.dependencies import can_view_member_emails, require_member
 from cubeplex.credentials.dependencies import (
     build_credential_service,
     get_encryption_backend,
@@ -563,7 +563,7 @@ async def update_bot_settings(
             detail="workspace admin required",
         )
     ws_mode = await get_workspace_sandbox_mode(session, ctx.workspace_id)
-    if ws_mode == "workspace":
+    if ws_mode != "per_user":
         effective_settings = body.model_copy(update={"sandbox_mode": None})
     else:
         if body.routing_mode == "shared" and body.sandbox_mode is None:
@@ -617,13 +617,14 @@ async def list_identity_links(
             .order_by(IMIdentityLink.created_at.desc())  # type: ignore[attr-defined]
         )
     ).all()
+    show_email = await can_view_member_emails(ctx, session)
     return IdentityLinkListOut(
         links=[
             IdentityLinkOut(
                 id=link.id,
                 im_user_id=link.im_user_id,
                 user_id=link.user_id,
-                user_email=email,
+                user_email=email if show_email else None,
                 user_display_name=display_name or "",
                 created_at=utc_isoformat(link.created_at),
             )

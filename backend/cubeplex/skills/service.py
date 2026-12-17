@@ -23,6 +23,7 @@ from cubeplex.models import (
 from cubeplex.objectstore import get_objectstore_client
 from cubeplex.objectstore.artifact_paths import list_artifact_version_objects
 from cubeplex.repositories.artifact import ArtifactRepository
+from cubeplex.repositories.conversation import ConversationRepository
 from cubeplex.repositories.skill import (
     OrgSkillInstallRepository,
     SkillRepository,
@@ -266,7 +267,10 @@ class SkillPublishService:
         """Read artifact files from object storage and run the publish pipeline."""
         repo = ArtifactRepository(self.session, org_id=org_id, workspace_id=workspace_id)
         artifact = await repo.get_by_id(artifact_id)
-        if artifact is None:
+        conversations = ConversationRepository(
+            self.session, org_id=org_id, workspace_id=workspace_id, user_id=actor_user_id
+        )
+        if artifact is None or await conversations.get_by_id(artifact.conversation_id) is None:
             raise SkillMdMissingError(f"artifact {artifact_id} not found")
         if artifact.artifact_type != "skill":
             raise SkillMdMissingError(

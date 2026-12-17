@@ -70,6 +70,7 @@ def create_persona_tools(
     *,
     org_id: str,
     workspace_id: str,
+    actor_user_id: str,
     channel: HitlChannel | None = None,
     allow_write: bool = True,
     memory_enabled: bool = True,
@@ -235,8 +236,13 @@ def create_persona_tools(
                     org_id,
                     workspace_id,
                     new_text,
+                    actor_user_id=actor_user_id,
                     expected_fingerprint=previous_hash if needs_confirm else None,
                 )
+        except PermissionError as exc:
+            return _tool_result(
+                {"updated": False, "reason": "not_allowed", "error": str(exc)}, is_error=True
+            )
         except PersonaTooLongError as exc:
             return _tool_result(
                 {"updated": False, "error": str(exc)},

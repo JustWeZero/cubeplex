@@ -21,8 +21,8 @@ function matchesQuery(member: WsMember, q: string): boolean {
   if (!q) return true
   const needle = q.toLowerCase()
   if (member.display_name?.toLowerCase().includes(needle)) return true
-  if (member.email.toLowerCase().includes(needle)) return true
-  return false
+  if (member.email?.toLowerCase().includes(needle)) return true
+  return member.user_id.toLowerCase().includes(needle)
 }
 
 export function WorkspaceMemberPicker({
@@ -99,8 +99,8 @@ export function WorkspaceMemberPicker({
                     )}
                   >
                     <Checkbox checked={checked} onCheckedChange={() => onToggle(m.user_id)} />
-                    <span className="flex-1 truncate">{m.display_name || m.email}</span>
-                    {m.display_name && (
+                    <span className="flex-1 truncate">{m.display_name || m.user_id}</span>
+                    {m.email && (
                       <span className="truncate text-xs text-muted-foreground">{m.email}</span>
                     )}
                   </label>

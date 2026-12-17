@@ -197,7 +197,7 @@ async def _resolve_topic_run_context(
     # Stamp the sender on every message (1:1 included) so a later 1:1→group
     # conversion can attribute past messages. Display is gated on is_group_chat
     # in the frontend, not on the presence of this field.
-    sender_display_name = ctx.user.display_name or ctx.user.email
+    sender_display_name = ctx.user.display_name or ctx.user.id
 
     return (
         topic_id,
@@ -751,7 +751,7 @@ async def upgrade_conversation_to_topic(
     creator_user_id = conversation.creator_user_id
 
     ws_mode = await get_workspace_sandbox_mode(session, ctx.workspace_id)
-    effective_topic_sandbox_mode = None if ws_mode == "workspace" else body.sandbox_mode
+    effective_topic_sandbox_mode = body.sandbox_mode if ws_mode == "per_user" else None
     topic_repo = TopicRepository(
         session,
         org_id=ctx.org_id,
@@ -786,9 +786,8 @@ async def upgrade_conversation_to_topic(
     # Sandbox rekey: standalone group chat (or personal) -> topic. The
     # running sandbox row (if any) is re-scoped in place under the topic
     # so subsequent operations from any participant hit the same row.
-    # Skipped in workspace-shared sandbox mode where all conversations/topics
-    # already share ("workspace", workspace_id).
-    if ws_mode != "workspace":
+    # Public workspaces keep each user’s sandbox through every transition.
+    if ws_mode == "per_user":
         sbx_repo = UserSandboxRepository(
             session,
             org_id=ctx.org_id,
@@ -947,7 +946,7 @@ async def invite_to_conversation(
         await session.refresh(conversation)
         if conversation.is_group_chat:
             ws_mode = await get_workspace_sandbox_mode(session, ctx.workspace_id)
-            if ws_mode != "workspace":
+            if ws_mode == "per_user":
                 sbx_repo = UserSandboxRepository(
                     session,
                     org_id=ctx.org_id,
@@ -2168,7 +2167,6 @@ async def get_conversation_bootstrap(
                     _hitl_select(
                         _hitl_col(ConversationExecutionAdmission.actor_user_id),
                         _hitl_col(_HitlActorUser.display_name),
-                        _hitl_col(_HitlActorUser.email),
                     )
                     .outerjoin(
                         _HitlActorUser,
@@ -2188,7 +2186,7 @@ async def get_conversation_bootstrap(
             hitl_actor_display_name: str | None = None
             if actor_row is not None:
                 hitl_actor_user_id = str(actor_row[0])
-                raw_name = actor_row[1] or actor_row[2]
+                raw_name = actor_row[1]
                 hitl_actor_display_name = str(raw_name) if raw_name else None
             pending_hitl = serialize_pending_hitl(
                 pending_req,

@@ -26,6 +26,7 @@ export function PersonaEditor({ wsId }: PersonaEditorProps) {
   const [saving, setSaving] = useState(false)
 
   const workspace = useWorkspaceStore((s) => s.workspaces.find((w) => w.id === wsId))
+  const admin = workspace?.role === 'admin'
   const workspaceName = workspace?.name ?? ''
   const sandboxMode = workspace?.sandbox_mode ?? 'per_user'
   const renameWorkspace = useWorkspaceStore((s) => s.rename)
@@ -118,12 +119,14 @@ export function PersonaEditor({ wsId }: PersonaEditorProps) {
                   if (e.key === 'Enter') void handleNameSave()
                 }}
                 className="max-w-sm"
-                disabled={nameSaving}
+                disabled={!admin || nameSaving}
               />
               <Button
                 size="sm"
                 onClick={() => void handleNameSave()}
-                disabled={nameSaving || !nameDraft.trim() || nameDraft.trim() === workspaceName}
+                disabled={
+                  !admin || nameSaving || !nameDraft.trim() || nameDraft.trim() === workspaceName
+                }
               >
                 {nameSaving ? t('workspaceNameSaving') : t('workspaceNameSave')}
               </Button>
@@ -152,6 +155,7 @@ export function PersonaEditor({ wsId }: PersonaEditorProps) {
             ) : (
               <>
                 <Textarea
+                  readOnly={!admin}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   placeholder={tPersona('placeholder')}
@@ -162,10 +166,20 @@ export function PersonaEditor({ wsId }: PersonaEditorProps) {
                     {tPersona('charCount', { count: draft.length })}
                   </span>
                   <div className="flex gap-2">
-                    <Button variant="outline" size="sm" onClick={handleReset} disabled={saving}>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={handleReset}
+                      disabled={!admin || saving}
+                    >
                       {tPersona('reset')}
                     </Button>
-                    <Button size="sm" onClick={() => void handleSave()} disabled={saving}>
+                    <Button
+                      aria-label={tPersona('save') + ' ' + tPersona('title')}
+                      size="sm"
+                      onClick={() => void handleSave()}
+                      disabled={!admin || saving}
+                    >
                       {saving ? tPersona('saving') : tPersona('save')}
                     </Button>
                   </div>
@@ -174,7 +188,7 @@ export function PersonaEditor({ wsId }: PersonaEditorProps) {
             )}
           </div>
 
-          <WorkspaceDangerZone wsId={wsId} />
+          {admin && !workspace.is_public && <WorkspaceDangerZone wsId={wsId} />}
         </div>
       </div>
     </div>

@@ -74,7 +74,7 @@ export function MemberPanel({ wsId, topicId, onClose }: MemberPanelProps): React
 
   const displayNameOf = (userId: string): string => {
     const m = memberByUserId.get(userId)
-    return m?.display_name || m?.email || userId
+    return m?.display_name || userId
   }
 
   const toggleInvite = (userId: string): void => {
@@ -217,7 +217,7 @@ export function MemberPanel({ wsId, topicId, onClose }: MemberPanelProps): React
             // Prefer the participant's hydrated name (always present on
             // /topics responses) and fall back to the workspace-member
             // lookup for legacy state.
-            const name = p.display_name || p.email || displayNameOf(p.user_id)
+            const name = p.display_name || displayNameOf(p.user_id)
             const isSelf = p.user_id === currentUserId
             const canRemove = isOwner && !isSelf
             const canPromote = isOwner && !isSelf && p.role !== 'owner'

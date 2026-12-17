@@ -51,8 +51,12 @@ async def test_remote_discover_preview_install_then_loadable(
     assert preview.status_code == 200, preview.text
     assert "slide-deck" in preview.json()["content"]
 
-    # Member installs the candidate.
-    install = await member.post(
+    denied = await member.post(
+        f"/api/v1/ws/{ws_id}/skills/install",
+        json={"candidate_id": cand["candidate_id"]},
+    )
+    assert denied.status_code == 403
+    install = await admin.post(
         f"/api/v1/ws/{ws_id}/skills/install",
         json={"candidate_id": cand["candidate_id"]},
     )

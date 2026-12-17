@@ -162,7 +162,7 @@ class IdentityLinkOut(BaseModel):
     id: str
     im_user_id: str
     user_id: str
-    user_email: str
+    user_email: str | None
     user_display_name: str
     created_at: str
 

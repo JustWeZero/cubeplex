@@ -5098,6 +5098,7 @@ class RunManager:
 
             _builtin_tools.extend(
                 create_persona_tools(
+                    actor_user_id=ctx.user_id,
                     org_id=ctx.org_id,
                     workspace_id=ctx.workspace_id,
                     channel=sandbox_hitl_channel,

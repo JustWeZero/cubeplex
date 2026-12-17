@@ -35,6 +35,7 @@ class _Cfg:
 async def test_create_persona_tools_always_registers_update() -> None:
     """Tool schema is stable even when writes are disabled."""
     tools = create_persona_tools(
+        actor_user_id="u",
         org_id="o1",
         workspace_id="w1",
         allow_write=False,
@@ -44,7 +45,7 @@ async def test_create_persona_tools_always_registers_update() -> None:
 
 async def test_create_persona_tools_with_write_requires_channel() -> None:
     with pytest.raises(ValueError, match="HITL channel"):
-        create_persona_tools(org_id="o1", workspace_id="w1", allow_write=True)
+        create_persona_tools(actor_user_id="u", org_id="o1", workspace_id="w1", allow_write=True)
 
 
 async def test_persona_get_returns_current(
@@ -63,7 +64,9 @@ async def test_persona_get_returns_current(
         MagicMock(return_value=cm),
     )
 
-    tools = create_persona_tools(org_id="o1", workspace_id="w1", allow_write=False)
+    tools = create_persona_tools(
+        actor_user_id="u", org_id="o1", workspace_id="w1", allow_write=False
+    )
     get = tools[0]
     result = await get.execute("tc", PersonaGetArgs(), signal=None, on_update=None)
     payload = _parse(result)
@@ -95,6 +98,7 @@ async def test_persona_update_empty_first_write_no_hitl(
 
     channel = ScriptedChannel([])  # must not be consumed
     tools = create_persona_tools(
+        actor_user_id="u",
         org_id="o1",
         workspace_id="w1",
         channel=channel,
@@ -143,6 +147,7 @@ async def test_persona_update_overwrite_requires_confirm_and_commits(
 
     channel = ScriptedChannel([{"confirm": "yes"}])
     tools = create_persona_tools(
+        actor_user_id="u",
         org_id="o1",
         workspace_id="w1",
         channel=channel,
@@ -185,6 +190,7 @@ async def test_persona_update_overwrite_denied(
 
     channel = ScriptedChannel([{"confirm": "no"}])
     tools = create_persona_tools(
+        actor_user_id="u",
         org_id="o1",
         workspace_id="w1",
         channel=channel,
@@ -224,6 +230,7 @@ async def test_persona_update_conflict_on_stale_hash(
 
     channel = ScriptedChannel([{"confirm": "yes"}])
     tools = create_persona_tools(
+        actor_user_id="u",
         org_id="o1",
         workspace_id="w1",
         channel=channel,
@@ -251,6 +258,7 @@ async def test_persona_update_rejects_when_write_disallowed(
         set_mock,
     )
     tools = create_persona_tools(
+        actor_user_id="u",
         org_id="o1",
         workspace_id="w1",
         allow_write=False,
@@ -291,6 +299,7 @@ async def test_persona_update_unchanged_short_circuits(
 
     channel = ScriptedChannel([])
     tools = create_persona_tools(
+        actor_user_id="u",
         org_id="o1",
         workspace_id="w1",
         channel=channel,

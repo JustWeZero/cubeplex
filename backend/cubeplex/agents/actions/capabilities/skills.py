@@ -23,9 +23,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cubeplex.agents.actions.context import ScopeContext
 from cubeplex.agents.actions.types import (
     ActionInvalidInput,
+    ActionPermissionDenied,
     AgentCapability,
     AgentOperation,
 )
+from cubeplex.models import Role
+from cubeplex.repositories.membership import MembershipRepository
 from cubeplex.repositories.skill import (
     OrgPreinstalledTombstoneRepository,
     SkillRepository,
@@ -308,10 +311,21 @@ def build_skills_capability(deps: SkillDeps) -> AgentCapability:
     async def preview_handler(ctx: ScopeContext, session: Any, inp: PreviewInput) -> Any:
         return await _handle_preview_impl(deps, ctx, session, inp)
 
+    async def require_admin(ctx: ScopeContext, session: AsyncSession) -> None:
+        if ctx.workspace_id != deps.workspace_id or ctx.org_id != deps.org_id:
+            raise ActionPermissionDenied("Workspace mismatch")
+        role = await MembershipRepository(session).get_role(
+            user_id=ctx.user_id, workspace_id=ctx.workspace_id
+        )
+        if role != Role.ADMIN:
+            raise ActionPermissionDenied("Workspace administrator required")
+
     async def install_handler(ctx: ScopeContext, session: Any, inp: InstallInput) -> Any:
+        await require_admin(ctx, session)
         return await _handle_install_impl(deps, ctx, session, inp)
 
     async def publish_skill_handler(ctx: ScopeContext, session: Any, inp: PublishSkillInput) -> Any:
+        await require_admin(ctx, session)
         return await _handle_publish_skill_impl(deps, ctx, session, inp)
 
     return AgentCapability(

@@ -5,13 +5,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
+from cubeplex.models.organization import Organization
 from cubeplex.models.workspace import Workspace
 
 WorkspaceSandboxMode = Literal["per_user", "workspace"]
+EffectiveSandboxMode = Literal["per_user", "workspace", "public"]
 WORKSPACE_SANDBOX_MODES: tuple[WorkspaceSandboxMode, ...] = ("per_user", "workspace")
 
 
@@ -28,7 +30,7 @@ class ResolvedSandboxTarget:
 def resolve_sandbox_target_pure(
     *,
     workspace_id: str,
-    workspace_sandbox_mode: WorkspaceSandboxMode,
+    workspace_sandbox_mode: EffectiveSandboxMode,
     caller_user_id: str,
     instance_id: str | None = None,
     conversation_id: str | None = None,
@@ -39,6 +41,12 @@ def resolve_sandbox_target_pure(
     topic_creator_user_id: str | None = None,
 ) -> ResolvedSandboxTarget:
     """Pure scope resolution from preloaded workspace/conversation/topic attributes."""
+    # Legacy creator topics and shared groups must never route to another
+    # employee's home in the public workspace. Instances stay independent.
+    if workspace_sandbox_mode == "public":
+        workspace_sandbox_mode = "per_user"
+        topic_id = None
+        is_group_chat = False
     if instance_id is not None:
         if not instance_id:
             raise ValueError("Missing instance ID")
@@ -91,15 +99,25 @@ def resolve_sandbox_target_pure(
 
 async def get_workspace_sandbox_mode(
     session: AsyncSession | None, workspace_id: str
-) -> WorkspaceSandboxMode:
+) -> EffectiveSandboxMode:
     """Load ``Workspace.sandbox_mode``; returns ``'per_user'`` when ``session is None``."""
     if session is None:
         return "per_user"
-    raw = await session.scalar(
-        select(col(Workspace.sandbox_mode)).where(col(Workspace.id) == workspace_id)
+    mode = await session.scalar(
+        select(
+            case(
+                (col(Organization.public_workspace_id) == workspace_id, "public"),
+                else_=col(Workspace.sandbox_mode),
+            )
+        )
+        .select_from(Workspace)
+        .join(Organization, col(Workspace.org_id) == col(Organization.id))
+        .where(col(Workspace.id) == workspace_id)
     )
-    if raw is None:
+    if mode is None:
         raise LookupError(f"Workspace {workspace_id} not found")
-    if raw == "workspace":
+    if mode == "public":
+        return "public"
+    if mode == "workspace":
         return "workspace"
     return "per_user"

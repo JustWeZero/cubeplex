@@ -8,6 +8,7 @@ import remarkGfm from 'remark-gfm'
 import { ShieldCheck, ShieldAlert, ShieldOff, FileText, ExternalLink } from 'lucide-react'
 import {
   createApiClient,
+  useWorkspaceStore,
   useSkillsStore,
   type SkillCandidateOut,
   type SkillPreviewResponse,
@@ -58,6 +59,7 @@ function stripFrontmatter(content: string): string {
 }
 
 export function CandidateDetailPanel({ wsId, candidate }: CandidateDetailPanelProps) {
+  const admin = useWorkspaceStore((s) => s.workspaces.find((w) => w.id === wsId)?.role === 'admin')
   const install = useSkillsStore((s) => s.install)
   const installing = useSkillsStore((s) => s.installing[candidate.candidate_id] ?? false)
   const apiClient = useMemo(() => createApiClient(''), [])
@@ -95,7 +97,7 @@ export function CandidateDetailPanel({ wsId, candidate }: CandidateDetailPanelPr
           <div className="ml-auto flex flex-col items-end gap-1.5">
             <Button
               size="sm"
-              disabled={installing || isInstalled}
+              disabled={!admin || installing || isInstalled}
               onClick={() => void handleInstall()}
             >
               {isInstalled ? 'Installed' : installing ? 'Installing…' : 'Install'}
