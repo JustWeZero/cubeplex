@@ -7,7 +7,12 @@ import { useState } from 'react'
 import useSWR from 'swr'
 import { toast } from 'sonner'
 import { useAuthStore, useWorkspaceStore, type SuperagentModel } from '@cubeplex/core'
-import { profileRequest, type ProfileRecord, type ProfileKind } from '@/lib/api/agents'
+import {
+  DraftConflict,
+  profileRequest,
+  type ProfileRecord,
+  type ProfileKind,
+} from '@/lib/api/agents'
 import { fetchWorkspaceModelPresets } from '@/lib/api/presets'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -73,7 +78,11 @@ export function WorkspaceAgents({ wsId, ...selection }: Selection & { wsId: stri
         orgAdmin: access.is_admin,
       }
     },
-    { dedupingInterval: 0 },
+    {
+      dedupingInterval: 0,
+      revalidateOnFocus: !selection.id,
+      revalidateOnReconnect: !selection.id,
+    },
   )
   return (
     <CatalogView
@@ -118,7 +127,11 @@ export function OrganizationAgents(selection: Selection) {
       ])
       return { rows: [...supervisors, ...workers], models, spaces, connections, orgAdmin: true }
     },
-    { dedupingInterval: 0 },
+    {
+      dedupingInterval: 0,
+      revalidateOnFocus: !selection.id,
+      revalidateOnReconnect: !selection.id,
+    },
   )
   return (
     <CatalogView
@@ -249,7 +262,9 @@ function CatalogView(props: CatalogProps) {
         toast.success(t('saved'))
       }
     } catch (e) {
-      setFailure(e instanceof Error ? e.message : t('failed'))
+      setFailure(
+        e instanceof DraftConflict ? t('conflict') : e instanceof Error ? e.message : t('failed'),
+      )
     } finally {
       setBusy(false)
     }
@@ -366,16 +381,17 @@ function CatalogView(props: CatalogProps) {
           root={root}
           id={row?.id}
           kind={kind}
-          draft={row?.draft}
+          record={row}
           models={models}
           workers={workers}
           connections={connections}
-          save={(body) =>
+          save={(body, version) =>
             void run(async () => {
               const saved = await profileRequest<ProfileRecord>(
                 path + (row ? '/draft' : ''),
                 row ? 'PUT' : 'POST',
                 body,
+                version,
               )
               open(saved.id)
             })
@@ -406,12 +422,29 @@ function CatalogView(props: CatalogProps) {
                 className="grid gap-3"
                 onSubmit={(e) => {
                   e.preventDefault()
-                  const notes = new FormData(e.currentTarget).get('notes')
+                  const fields = new FormData(e.currentTarget)
                   void run(async () => {
-                    await profileRequest(path + '/publish', 'POST', { notes })
+                    await profileRequest(
+                      path + '/publish',
+                      'POST',
+                      Object.fromEntries(fields),
+                      row.draft_version,
+                    )
                   })
                 }}
               >
+                {kind === 'supervisor' && (
+                  <>
+                    <p>
+                      {t('draftNumber', { version: row.draft_version ?? 1 })} ·{' '}
+                      {t(row.draft.dispatch_mode ?? 'summary_only')}
+                    </p>
+                    <label>
+                      {t('versionName')}
+                      <Input name="version_name" maxLength={128} />
+                    </label>
+                  </>
+                )}
                 <label>
                   {t('notes')}
                   <Input name="notes" maxLength={2000} />
@@ -421,15 +454,22 @@ function CatalogView(props: CatalogProps) {
               {row.revisions?.map((r) => (
                 <div className="grid gap-2 border-t pt-3" key={r.id}>
                   <strong>
-                    v{r.version} · {r.name} {r.id === row.active_revision_id && t('live')}
+                    v{r.version} · {r.version_name || r.name}{' '}
+                    {r.dispatch_mode && t(r.dispatch_mode)}{' '}
+                    {r.id === row.active_revision_id && t('live')}
                   </strong>
                   <p>{r.notes}</p>
                   <Button
                     variant="outline"
                     onClick={() =>
                       void run(async () => {
-                        await profileRequest(path + '/revisions/' + r.id + '/restore', 'POST')
-                        open(row.id + '/edit')
+                        await profileRequest(
+                          path + '/revisions/' + r.id + '/restore',
+                          'POST',
+                          {},
+                          row.draft_version,
+                        )
+                        open(row.id)
                       })
                     }
                   >

@@ -173,6 +173,10 @@ PATCH `/{entry_id}` with a new `secret_value` to rotate a local value, or DELETE
 
 ## Publish and distribute SuperAgents
 
+New SuperAgents default to **Autonomous** (`dispatch_mode: autonomous`). Until the runtime supports autonomous tasks, new autonomous requests return 409. Choose **Delegate then summarize** (`summary_only`) for read-only summaries. Existing drafts, copies and restored revisions without a mode keep this behavior. Publishing affects new tasks. In-flight work keeps its revision.
+
+Save, publish and restore with the current `draft_version` in the `If-Match` header. Each operation advances the version. On 412, copy your edits, reload and reconcile them with the latest draft. Older clients may omit the header but cannot detect stale edits. Publication accepts optional `version_name` and `notes`. A trial is optional, even after edits or a failed trial. Check the live marker in revision history before starting a task.
+
 Use `/api/v1/admin` for organization definitions or `/api/v1/ws/{workspace_id}` for private definitions. POST to `/superagents` with `name`, `system_prompt` and a verified `model` containing both IDs above. Optional fields include `description`, `avatar`, `worker_ids`, built-in `tools`, `mcp_tools` (each has `connector_id` and `name`), `skill_version_ids`, `env_ids` and `policy`. Put generation parameters inside `model`. Policy accepts `enabled`, `member_access` (`all`, `none` or `selected`) and `allowed_user_ids` for selected members.
 
 Create organization Workers under `/agents`. Native Workers use the same model fields. External Workers take a name, description and `connection_id` instead of a prompt and model. Use `/agents` for workspace native roles and `/external-workers` for workspace external roles. Keep the connection itself in `/external-agents`. Choose organization Worker IDs in organization drafts and workspace Worker IDs in private drafts.

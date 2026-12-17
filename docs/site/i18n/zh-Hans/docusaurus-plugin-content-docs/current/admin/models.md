@@ -173,6 +173,10 @@ CLIProxyAPI 的模型列表会与 CubePlex 自带的 models.dev 供应商快照�
 
 ## 发布与分发 SuperAgent
 
+新建 SuperAgent 默认选择**自主调度**（`dispatch_mode: autonomous`）。执行服务支持自主任务前，新的自主请求返回 409。选择**委派后汇总**（`summary_only`）可保留只读汇总。已有草稿、复制或恢复的版本缺少模式时沿用只读汇总。发布影响新任务，执行中的任务保留原版本。
+
+保存、发布和恢复时在 `If-Match` 请求头传入当前 `draft_version`。每次操作都会递增版本。遇到 412 时，复制修改内容并刷新，再与最新草稿核对。旧客户端可省略请求头，但无法识别过期修改。发布可选填 `version_name` 和 `notes`。试运行可选，试运行失败或继续编辑后仍可发布。开始任务前可在版本历史中核对生效标记。
+
 组织定义使用 `/api/v1/admin`，私有定义使用 `/api/v1/ws/{workspace_id}`。向 `/superagents` 发送 POST，填写 `name`、`system_prompt` 和含上述两个 ID 的已验证 `model`。可选字段包括 `description`、`avatar`、`worker_ids`、内置 `tools`、`mcp_tools`（每项含 `connector_id` 和 `name`）、`skill_version_ids`、`env_ids` 和 `policy`。生成参数放在 `model` 内。策略支持 `enabled`、`member_access`（`all`、`none` 或 `selected`），选择指定成员时填写 `allowed_user_ids`。
 
 在 `/agents` 创建组织 Worker。原生 Worker 使用相同的模型字段。外部 Worker 填写名称、说明和 `connection_id`，无需提示词和模型。空间原生角色使用 `/agents`，空间外部角色使用 `/external-workers`，连接本身在 `/external-agents` 管理。组织草稿选择组织 Worker ID，私有草稿选择空间内 Worker ID。

@@ -60,7 +60,7 @@ export function ProfileEditor({
   root,
   id,
   kind,
-  draft,
+  record,
   models,
   connections,
   workers,
@@ -69,13 +69,16 @@ export function ProfileEditor({
   root: string
   id?: string
   kind: ProfileKind
-  draft?: ProfileDraft
+  record?: ProfileRecord
   models: SuperagentModel[]
   connections: Option[]
   workers: ProfileRecord[]
-  save: (body: ProfileDraft) => void
+  save: (body: ProfileDraft, version?: number) => void
 }) {
   const t = useTranslations('agentCenter')
+  // A background catalog refresh must never advance an open form's precondition.
+  const [source] = useState(record)
+  const draft = source?.draft
   const selected = models.findIndex(
     (m) => m.model_id === draft?.model?.model_id && m.provider_id === draft.model.provider_id,
   )
@@ -108,11 +111,29 @@ export function ProfileEditor({
           body.mcp_tools = form.getAll('mcp').map((v) => JSON.parse(String(v)))
           body.skill_version_ids = form.getAll('skills').map(String)
           body.env_ids = form.getAll('env').map(String)
-          if (kind === 'supervisor') body.worker_ids = form.getAll('workers').map(String)
+          if (kind === 'supervisor') {
+            body.worker_ids = form.getAll('workers').map(String)
+            body.dispatch_mode = value('dispatch') as ProfileDraft['dispatch_mode']
+          }
         }
-        save(body)
+        save(body, source?.draft_version)
       }}
     >
+      {kind === 'supervisor' && (
+        <label>
+          {t('dispatch')}
+          {source && ' · ' + t('draftNumber', { version: source.draft_version ?? 1 })}
+          <select
+            className={selectClass}
+            name="dispatch"
+            defaultValue={draft ? (draft.dispatch_mode ?? 'summary_only') : 'autonomous'}
+          >
+            <option value="autonomous">{t('autonomous')}</option>
+            <option value="summary_only">{t('summary_only')}</option>
+          </select>
+          <span className="text-muted-foreground">{t('dispatchHint')}</span>
+        </label>
+      )}
       <label>
         {t('name')}
         <Input name="name" required maxLength={128} defaultValue={draft?.name} />

@@ -45,6 +45,8 @@ async def model(chat_endpoint: str, four_layer_admin_and_member: Pair) -> dict[s
 async def publish(
     admin: httpx.AsyncClient, path: str, data: dict[str, object]
 ) -> dict[str, object]:
+    if path.endswith("/superagents"):
+        data = {"dispatch_mode": "summary_only", **data}
     create = await admin.post(path, json=data)
     assert create.status_code == 200, create.text
     response = await admin.post(path + "/" + create.json()["id"] + "/publish")
@@ -334,7 +336,9 @@ async def test_external_worker_live_access(four_layer_admin_and_member: Pair) ->
     assert not (await member.get(workers + "/" + str(role["id"]))).json()["available"]
 
 
-async def test_distribution_rechecks_connection(four_layer_admin_and_member: Pair) -> None:
+async def test_distribution_rechecks_connection(
+    four_layer_admin_and_member: Pair, model: dict[str, str]
+) -> None:
     (admin, ws, _), _ = four_layer_admin_and_member
     path = "/api/v1/admin/external-agents"
     connection = await admin.post(
@@ -351,6 +355,11 @@ async def test_distribution_rechecks_connection(four_layer_admin_and_member: Pai
     assert connection.status_code == 201, connection.text
     key = connection.json()["id"]
     worker = await publish(admin, "/api/v1/admin/agents", {"name": "Search", "connection_id": key})
+    supervisor = await publish(
+        admin,
+        A,
+        {"name": "Find", "system_prompt": "Search", "model": model, "worker_ids": [worker["id"]]},
+    )
     dist = f"/api/v1/admin/agents/{worker['id']}/distribution"
     target = {
         "scope": "selected",
@@ -362,6 +371,12 @@ async def test_distribution_rechecks_connection(four_layer_admin_and_member: Pai
     assert (await admin.patch(path + "/" + key, json={"api_key": "rotated"})).status_code == 200
     stale = await admin.put(dist, json={**target, "token": plan.json()["token"]})
     assert stale.status_code == 409, stale.text
+    assert (await admin.patch(path + "/" + key, json={"enabled": False})).is_success
+    profile = f"{A}/{supervisor['id']}"
+    assert (await admin.post(profile + "/publish")).status_code == 422
+    current = (await admin.get(profile)).json()
+    assert current["active_revision_id"] == supervisor["active_revision_id"]
+    assert current["draft_version"] == supervisor["draft_version"]
 
 
 async def test_management_returns_every_draft_of_selected_kind(
@@ -880,7 +895,13 @@ async def test_supervisor_live_resources(
 
     (admin, ws, _), (member, _, actor) = four_layer_admin_and_member
     base = f"/api/v1/ws/{ws}"
-    draft = {"name": "Writer", "system_prompt": "write", "tools": ["execute"], "model": model}
+    draft = {
+        "dispatch_mode": "summary_only",
+        "name": "Writer",
+        "system_prompt": "write",
+        "tools": ["execute"],
+        "model": model,
+    }
     key = (await admin.post(base + "/superagents", json=draft)).json()["id"]
     path = f"{base}/superagents/{key}"
     secret = {"env_name": "TOKEN", "secret_value": "never-in-prompt", "hosts": ["api.example.com"]}
@@ -947,3 +968,64 @@ async def test_supervisor_live_resources(
             await allowed["execute"].execute(
                 "denied", allowed["execute"].parameters(description="Check access", command="true")
             )
+
+
+@pytest.mark.parametrize("organization", [True, False])
+async def test_dispatch_version(
+    four_layer_admin_and_member: Pair,
+    model: dict[str, str],
+    organization: bool,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    (admin, ws, _), _ = four_layer_admin_and_member
+    root = A if organization else f"/api/v1/ws/{ws}/superagents"
+    data = {"name": "Writer", "system_prompt": "Write", "model": model}
+    created = (await admin.post(root, json=data)).json()
+    assert created["draft"]["dispatch_mode"] == "autonomous"
+    path = f"{root}/{created['id']}"
+    match = {"If-Match": str(created["draft_version"])}
+    result = await admin.post(path + "/publish", headers=match, json={"version_name": "First"})
+    assert result.status_code == 200, result.text
+    live = result.json()
+    assert live["revisions"][0]["version_name"] == "First"
+    assert live["revisions"][0]["dispatch_mode"] == "autonomous"
+    if not organization:
+        conv = f"/api/v1/ws/{ws}/conversations"
+        created_chat = await admin.post(f"{conv}?multi_agent=true&superagent_id={created['id']}")
+        url = f"{conv}/{created_chat.json()['id']}/messages"
+        goal = {"client_message_id": "one", "content": "Write"}
+        blocked = await admin.post(url, json=goal)
+        assert blocked.status_code == 409, blocked.text
+    restore = f"{path}/revisions/{live['active_revision_id']}/restore"
+    for stale in (
+        await admin.post(path + "/publish", headers=match),
+        await admin.post(restore, headers=match),
+        await admin.put(path + "/draft", headers=match, json=data),
+    ):
+        assert stale.status_code == 412
+        assert stale.json()["detail"]["draft_version"] == live["draft_version"]
+    saved = await admin.put(
+        path + "/draft",
+        json={**data, "dispatch_mode": "summary_only"},
+        headers={"If-Match": str(live["draft_version"])},
+    )
+    assert saved.json()["draft_version"] == live["draft_version"] + 1
+    second = (await admin.post(path + "/publish")).json()
+    restored = (await admin.post(restore)).json()
+    assert restored["draft"]["dispatch_mode"] == "autonomous"
+    assert restored["active_revision_id"] == second["active_revision_id"]
+    assert restored["revisions"][0]["dispatch_mode"] == "summary_only"
+    if not organization:
+        accepted = await admin.post(url, json=goal)
+        assert accepted.status_code == 200, accepted.text
+
+    from cubeplex.models.agent_role import AgentRevision, OrganizationAgentRevision
+
+    async with session_factory.begin() as db:
+        table = OrganizationAgentRevision if organization else AgentRevision
+        old = await db.get(table, live["active_revision_id"])
+        assert old
+        old.snapshot = {k: v for k, v in old.snapshot.items() if k != "dispatch_mode"}
+    legacy = (await admin.post(restore)).json()
+    assert legacy["draft"]["dispatch_mode"] == "summary_only"
+    assert legacy["active_revision_id"] == second["active_revision_id"]
