@@ -99,19 +99,28 @@ async def execute(client: httpx.AsyncClient, run: Run) -> str:
     if run.stream_events:
         await _watch(client, remote)
     while True:
-        status = await document(client, f"v1/runs/{remote}")
-        if not _matches(status, run):
-            raise ValueError("Unexpected run or session")
-        if status.get("pending_steer") or status.get("pending_controls"):
-            raise ValueError("Unresolved remote input")
-        if status["status"] == "completed":
-            output = status["output"]
-            if not isinstance(output, str):
-                raise ValueError("Invalid output")
-            run.session = session
+        output = await query(client, run)
+        if output is not None:
             return output
-        if status["status"] in ("cancelled", "failed", "interrupted"):
-            raise Rejected
-        if status["status"] not in ("queued", "running"):
-            raise ValueError("Unrecognized remote state")
         await asyncio.sleep(1)
+
+
+async def query(client: httpx.AsyncClient, run: Run) -> str | None:
+    remote = identifier(run.remote_id)
+    session = identifier(run.session or run.operation)
+    status = await document(client, f"v1/runs/{remote}")
+    if not _matches(status, run):
+        raise ValueError("Unexpected run or session")
+    if status.get("pending_steer") or status.get("pending_controls"):
+        raise ValueError("Unresolved remote input")
+    if status["status"] == "completed":
+        output = status["output"]
+        if not isinstance(output, str):
+            raise ValueError("Invalid output")
+        run.session = session
+        return output
+    if status["status"] in ("cancelled", "failed", "interrupted"):
+        raise Rejected
+    if status["status"] not in ("queued", "running"):
+        raise ValueError("Unrecognized remote state")
+    return None

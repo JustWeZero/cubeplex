@@ -146,7 +146,8 @@ class ConversationSearchService:
     def _visibility_sql() -> str:
         """SQL visibility predicate matching ``ConversationRepository`` exactly."""
         return """
-            (
+            NOT EXISTS (SELECT 1 FROM supervisor_trials t WHERE t.conversation_id = c.id)
+            AND (
                 (c.topic_id IS NULL AND c.creator_user_id = :user_id)
                 OR (
                     c.topic_id IS NULL

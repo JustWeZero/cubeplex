@@ -142,6 +142,15 @@
     }
   },
   "agentCenter": {
+    "trial": "试运行草稿",
+    "trialWarning": "使用你的授权和真实服务，可能产生费用和外部影响。写入或风险不明的操作需要逐次确认。",
+    "trialHistory": "试运行历史",
+    "newTrial": "开始新试运行",
+    "trialSnapshot": "草稿快照",
+    "trialMessage": "输入试运行消息",
+    "trialFailure": "无法读取或发送试运行消息，请检查权限和已保存的草稿版本。",
+    "continueTrial": "继续试运行",
+    "resetTrial": "清空上下文",
     "environment": "环境变量",
     "afterSave": "请先保存草稿，再添加环境变量。",
     "addVariable": "添加变量",

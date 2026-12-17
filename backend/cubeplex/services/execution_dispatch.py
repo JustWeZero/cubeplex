@@ -32,6 +32,11 @@ async def dispatch_one(queue: str) -> bool:
 
 
 async def main() -> None:
+    from cubeplex.plugins import ensure_registry_bound
+    from cubeplex.services.agent_adapters.reconciliation import monitor
+
+    ensure_registry_bound()
+    checks = asyncio.create_task(monitor())
     try:
         while True:
             published = False
@@ -47,6 +52,8 @@ async def main() -> None:
             if not published:
                 await asyncio.sleep(1)
     finally:
+        checks.cancel()
+        await asyncio.gather(checks, return_exceptions=True)
         HEARTBEAT.unlink(missing_ok=True)
         await engine.dispose()
 

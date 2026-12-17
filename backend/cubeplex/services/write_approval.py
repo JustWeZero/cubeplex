@@ -54,11 +54,13 @@ async def consent_policy(
     roles = RoleRepository(db, org_id=attempt.org_id, workspace_id=attempt.workspace_id)
     profile = attempt.intent["superagent_id"]
     live = await roles.for_use(profile, actor)
-    if not live or not live.active_revision_id:
+    if not live or not (live.active_revision_id or source.intent.get("trial_id")):
         raise PermissionError
     confirm = False
     writes = False
     for revision in {attempt.intent["profile_revision_id"], live.active_revision_id}:
+        if not revision:
+            continue
         published = await roles.revision(profile, revision)
         rule = published.snapshot.get("risk_rules", {}).get(action, "confirm")
         writes |= rule not in {"read", "draft"}

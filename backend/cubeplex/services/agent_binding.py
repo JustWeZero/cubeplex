@@ -86,11 +86,26 @@ async def bind_instance(
         if not profiles:
             raise ValueError("Missing profile resolver")
         role = await profiles.roles.for_use(superagent_id, user_id)
-        if not role or not role.active_revision_id:
+        if not role or not (profile_revision_id or role.active_revision_id):
             raise LookupError("unknown assistant")
         profile = await profiles.roles.revision(
-            role.id, profile_revision_id or role.active_revision_id
+            role.id, profile_revision_id or role.active_revision_id or ""
         )
+        if profile.version < 0:
+            from cubeplex.models.agent_role import SupervisorTrial
+
+            trial = await instances.session.scalar(
+                select(SupervisorTrial).filter_by(
+                    org_id=instances.org_id,
+                    workspace_id=instances.workspace_id,
+                    actor_user_id=user_id,
+                    conversation_id=conversation_id,
+                    revision_id=profile.id,
+                    agent_id=role.id,
+                )
+            )
+            if not trial:
+                raise LookupError("Invalid trial binding")
         try:
             workers = await profiles.authorized_workers(role, profile, worker_revisions)
             if worker_revisions is None:

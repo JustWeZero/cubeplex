@@ -109,7 +109,7 @@ async def test_explicit_external_admission(
         "defaultInputModes": ["text/plain"],
     }
 
-    for key in ("timeout", "success", "late", "cancel"):
+    for key in ("timeout", "success", "late", "cancel", "connect"):
         child = (await member.post(url, json={**body, "client_message_id": key})).json()
         child_url = f"{base}/tasks/{child['task_id']}"
         with respx.mock as network:
@@ -117,6 +117,8 @@ async def test_explicit_external_admission(
             submitted = network.post("https://10.2.3.5/message:send")
             if key == "timeout":
                 submitted.mock(side_effect=httpx.ReadTimeout)
+            elif key == "connect":
+                submitted.mock(side_effect=[httpx.ConnectTimeout, httpx.ConnectTimeout])
             elif key == "cancel":
                 submitted.respond(
                     json={
@@ -191,6 +193,11 @@ async def test_explicit_external_admission(
                 submitted.mock(side_effect=reply)
             await execute_step(await claim_external(session_factory, child))
             call = submitted.calls.last.request
+            if key == "connect":
+                assert submitted.call_count == 2
+                assert submitted.calls[0].request.content == call.content
+            if key == "timeout":
+                assert submitted.call_count == 1
             assert call.headers["authorization"] == "Bearer test-key"
             assert b"private" not in call.content and b"YWJj" in call.content
         evidence = (await member.get(child_url + "/external")).json()
@@ -211,6 +218,40 @@ async def test_explicit_external_admission(
                     },
                 )
             ).status_code == 409
+            from cubeplex.models import ExternalOperation
+            from cubeplex.utils.time import utc_isoformat
+
+            until = datetime.fromisoformat(evidence["verify_until"])
+            assert 270 < (until - datetime.now(UTC)).total_seconds() <= 300
+            async with session_factory.begin() as db:
+                op = await db.get(ExternalOperation, evidence["operation_id"])
+                assert op is not None
+                op.delivery = {
+                    **(op.delivery or {}),
+                    "verify_until": utc_isoformat(datetime.now(UTC)),
+                }
+            expired = (await member.get(child_url + "/external")).json()
+            assert expired["verification"] == "manual"
+            check = child_url + "/reconcile"
+            command = {
+                "client_message_id": "record",
+                "operation_id": evidence["operation_id"],
+                "state_version": evidence["state_version"],
+                "action": "record",
+                "conclusion": "executed",
+            }
+            assert (await member.post(check, json=command)).status_code == 422
+            command["evidence_ref"] = "ticket-233"
+            assert (await admin.post(check, json=command)).status_code == 404
+            registered = (await member.post(check, json=command)).json()
+            assert registered["records"][0]["actor"] == uid
+            assert registered["state"] == "unknown"
+            stale = await member.post(check, json={**command, "client_message_id": "stale"})
+            assert stale.status_code == 409
+            assert (await member.get(child_url)).json()["result_ref"] is None
+        elif key == "connect":
+            assert evidence["state"] == "rejected"
+            assert evidence["records"][0]["conclusion"] == "not_executed"
         elif key == "cancel":
             assert result["status"] == "cancelled" and evidence["state"] == "cancelled"
         elif key == "late":
@@ -237,12 +278,12 @@ async def test_explicit_external_admission(
             ]
 
 
-@pytest.mark.parametrize("missing_task", [False, True])
+@pytest.mark.parametrize("missing_task", [False, True, "recover"])
 async def test_jsonrpc_poll_uses_same_vault_credential(
     four_layer_admin_and_member: Clients,
     monkeypatch: pytest.MonkeyPatch,
     session_factory: async_sessionmaker[AsyncSession],
-    missing_task: bool,
+    missing_task: bool | str,
 ) -> None:
     import respx
 
@@ -266,9 +307,12 @@ async def test_jsonrpc_poll_uses_same_vault_credential(
     child = sent.json()
     interface = {"url": endpoint, "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}
     methods: list[str] = []
+    operation = (await member.get(tasks + child["task_id"] + "/external")).json()["operation_id"]
 
     def rpc(request: httpx.Request) -> httpx.Response:
         packet = json.loads(request.content)
+        if packet["id"] != operation:
+            return httpx.Response(404)
         methods.append(packet["method"])
         assert request.headers["A2A-Version"] == "1.0"
         assert packet["jsonrpc"] == "2.0"
@@ -302,6 +346,34 @@ async def test_jsonrpc_poll_uses_same_vault_credential(
     assert evidence["remote_id_received"]
     if missing_task:
         assert evidence["state"] == "unknown" and result["status"] == "failed"
+        assert evidence["verification"] == "automatic"
+        auto = missing_task == "recover"
+        missing_task = False
+        command = {
+            "client_message_id": "check",
+            "operation_id": evidence["operation_id"],
+            "state_version": evidence["state_version"],
+            "action": "query",
+        }
+        url = tasks + child["task_id"] + "/reconcile"
+        with respx.mock(assert_all_called=False) as checks:
+            checks.post(url__startswith="http://test/").pass_through()
+            checks.post(endpoint + "/").mock(side_effect=rpc)
+            if auto:
+                from cubeplex.services.agent_adapters.reconciliation import recover
+
+                await recover()
+                with respx.mock(assert_all_called=False) as local:
+                    local.get(url__startswith="http://test/").pass_through()
+                    verified = await member.get(tasks + child["task_id"] + "/external")
+                assert verified.json()["state"] == "success"
+                assert methods == ["SendMessage", "GetTask", "GetTask"]
+                return
+            checked = await member.post(url, json=command)
+            assert checked.is_success, checked.text
+            assert checked.json()["state"] == "success"
+            assert (await member.post(url, json=command)).json() == checked.json()
+        assert methods == ["SendMessage", "GetTask", "GetTask"]
     else:
         assert evidence["state"] == "success" and result["result"] == "Echo: local"
 

@@ -2,7 +2,7 @@
 
 import asyncio
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 import httpx
@@ -21,6 +21,7 @@ from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, 
 from cubeplex.services.credential import CredentialService
 from cubeplex.services.orchestration.files import authorized_version, record_transfer
 from cubeplex.services.orchestration.tasks import TaskScope
+from cubeplex.utils.time import utc_isoformat
 
 from . import a2a, cancel, dify, hermes, probe
 from .network import apply_auth, connection_client
@@ -90,12 +91,41 @@ async def audit(
         )
 
 
+async def authenticate(
+    db: AsyncSession, request: httpx.Request, item: Binding, actor: str, org_id: str
+) -> None:
+    if item.credential_id:
+        service = CredentialService(
+            CredentialRepository(db, org_id=org_id),
+            FernetBackend(parse_vault_keys(config.get("auth.vault_key"))),
+            org_id=org_id,
+            actor_user_id=actor,
+        )
+        token = await service.get_decrypted(
+            credential_id=item.credential_id, requesting_kind="agent_adapter"
+        )
+        apply_auth(request, item.kind, token)
+
+
 async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str) -> bool:
     key = attempt.intent["external_operation"]
 
+    async def owned_operation(db: AsyncSession) -> ExternalOperation:
+        # A late worker cannot replace a newer check or extend the verification clock.
+        current = await db.get(ExecutionAttempt, lease.attempt_id, with_for_update=True)
+        if (
+            not current
+            or current.status != "running"
+            or current.lease_epoch != lease.epoch
+            or not current.lease_until
+            or current.lease_until <= datetime.now(UTC)
+        ):
+            raise PermissionError
+        return await operation(db, lease, key)
+
     async def record_remote_id(remote_id: str) -> None:
         async with async_session_maker.begin() as db:
-            op = await operation(db, lease, key)
+            op = await owned_operation(db)
             if op.state != "unknown" or op.remote_id not in (None, remote_id):
                 raise PermissionError
             op.remote_id = remote_id
@@ -114,21 +144,11 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
             scope, task, item = await authorize(db, lease, op, actor, stopping=stopping)
             if not item.permits(request.url):
                 raise PermissionError
-            if item.credential_id:
-                service = CredentialService(
-                    CredentialRepository(db, org_id=lease.org_id),
-                    FernetBackend(parse_vault_keys(config.get("auth.vault_key"))),
-                    org_id=lease.org_id,
-                    actor_user_id=actor,
-                )
-                token = await service.get_decrypted(
-                    credential_id=item.credential_id, requesting_kind="agent_adapter"
-                )
-                apply_auth(request, item.kind, token)
+            await authenticate(db, request, item, actor, lease.org_id)
             if request.method == "POST" and not stopping and not a2a.is_poll(request):
                 if op.state != "pending":
                     raise PermissionError
-                if attempt.intent.get("autonomous"):
+                if attempt.enforce_write_policy:
                     from cubeplex.services.worker_approval import resume_answer
                     from cubeplex.services.write_approval import external_question
 
@@ -138,6 +158,11 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                 await audit(scope, op, "unknown")
                 if item.kind == "workflow":
                     op.delivery = {**(op.delivery or {}), "form_revision": fingerprint(run.form)}
+                op.delivery = {
+                    **(op.delivery or {}),
+                    "rpc": run.a2a_rpc,
+                    "verify_until": utc_isoformat(datetime.now(UTC) + timedelta(minutes=5)),
+                }
                 op.state = state = "unknown"
             if run.remote_id:
                 op.remote_id = run.remote_id
@@ -178,12 +203,40 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                 if len(run.attachment) > 1048576:
                     raise PermissionError
             try:
-                if item.kind == "hermes":
-                    output = await hermes.execute(client, run)
-                elif item.kind == "a2a":
-                    output = await a2a.execute(client, run)
-                else:
-                    output = await dify.execute(client, item.kind, run)
+                for retry in (False, True):
+                    try:
+                        if item.kind == "hermes":
+                            output = await hermes.execute(client, run)
+                        elif item.kind == "a2a":
+                            output = await a2a.execute(client, run)
+                        else:
+                            output = await dify.execute(client, item.kind, run)
+                        break
+                    except (httpx.ConnectTimeout, httpx.ConnectError, httpx.PoolTimeout):
+                        # Only failure to establish the initial connection proves non-delivery.
+                        if run.remote_id or state != "unknown":
+                            raise
+                        async with async_session_maker.begin() as db:
+                            op = await operation(db, lease, key)
+                            await authorize(db, lease, op, actor)
+                            if op.state != "unknown":
+                                raise PermissionError from None
+                            delivery = op.delivery or {}
+                            op.delivery = {
+                                **delivery,
+                                "records": [
+                                    *delivery.get("records", []),
+                                    {
+                                        "actor": actor,
+                                        "at": utc_isoformat(datetime.now(UTC)),
+                                        "action": "connect_failed",
+                                        "conclusion": "not_executed",
+                                    },
+                                ],
+                            }
+                            op.state = state = "rejected" if retry else "pending"
+                        if retry:
+                            raise
                 state = "success"
             except asyncio.CancelledError:
                 if run.stoppable and run.remote_id:
@@ -226,12 +279,17 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
             int((time.monotonic() - started) * 1000),
         )
         async with async_session_maker.begin() as db:
-            op = await operation(db, lease, key)
+            op = await owned_operation(db)
             if op.state in ("pending", "unknown") and (op.state == "pending" or state != "denied"):
                 op.state = state
                 op.remote_id = run.remote_id
                 op.remote_session = run.session
                 op.output = output
+                if state == "unknown":
+                    op.delivery = {
+                        **(op.delivery or {}),
+                        "verify_until": utc_isoformat(datetime.now(UTC) + timedelta(minutes=5)),
+                    }
                 if state in ("target_changed", "needs_input"):
                     op.delivery = {
                         **(op.delivery or {}),

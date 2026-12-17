@@ -142,6 +142,15 @@
     }
   },
   "agentCenter": {
+    "trial": "Run draft",
+    "trialWarning": "Uses your accounts and real services. Charges may apply. Confirm each write or unknown action before it runs.",
+    "trialHistory": "Trial history",
+    "newTrial": "Start new trial",
+    "trialSnapshot": "Draft snapshot",
+    "trialMessage": "Enter a trial message",
+    "trialFailure": "Could not load or send this trial. Check access and the saved draft version.",
+    "continueTrial": "Continue trial",
+    "resetTrial": "Clear context",
     "environment": "Environment variables",
     "afterSave": "Save a draft before adding environment variables.",
     "addVariable": "Add variable",

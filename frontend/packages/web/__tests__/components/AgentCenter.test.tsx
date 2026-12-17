@@ -418,3 +418,63 @@ it('opens published candidates for members without loading or mutating a draft',
   ])
   expect(calls.every((url) => url.startsWith('GET '))).toBe(true)
 })
+
+it('continues only the same saved version and keeps old trials after reset', async () => {
+  const { WorkspaceTrials } = await import('@/components/agents/WorkspaceTrials')
+  const path = '/api/v1/ws/test/superagents/main/trials'
+  const requests: unknown[] = []
+  const history = {
+    trial_id: 'old',
+    conversation_id: 'conv',
+    draft_version: 3,
+    created_at: '2026-01-01T00:00:00Z',
+  }
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (init.method === 'POST') {
+      requests.push([url, JSON.parse(String(init.body)).draft_version])
+      return Response.json(history)
+    }
+    return Response.json(
+      url === path
+        ? [history]
+        : {
+            ...history,
+            messages: [],
+            active_runs: [],
+            pending_approvals: [],
+            snapshot: { name: 'old' },
+          },
+    )
+  })
+  const renderVersion = (version: number) => (
+    <NextIntlClientProvider locale="en" messages={en}>
+      <WorkspaceTrials root="/api/v1/ws/test" id="main" version={version} disabled={false} />
+    </NextIntlClientProvider>
+  )
+  const ui = render(renderVersion(3))
+  fireEvent.click(screen.getByText('Run draft'))
+  await screen.findByText(/2026/)
+  const choose = () =>
+    fireEvent.change(screen.getByLabelText('Trial history'), { target: { value: 'old' } })
+  choose()
+  await screen.findByText('Continue trial')
+  const send = async (name: string) => {
+    fireEvent.change(screen.getByLabelText('Enter a trial message'), { target: { value: 'test' } })
+    fireEvent.click(screen.getByRole('button', { name }))
+    await screen.findByText('Continue trial')
+  }
+  await send('Continue trial')
+  expect(requests).toEqual([[path + '/old/messages', 3]])
+  fireEvent.click(screen.getByText('Clear context'))
+  choose()
+  await screen.findByText('Continue trial')
+  ui.rerender(renderVersion(4))
+  fireEvent.change(screen.getByLabelText('Enter a trial message'), { target: { value: 'test2' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Start new trial' }))
+  await waitFor(() =>
+    expect(requests).toEqual([
+      [path + '/old/messages', 3],
+      [path, 4],
+    ]),
+  )
+})

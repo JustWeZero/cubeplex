@@ -10,7 +10,12 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
-from cubeplex.models import Conversation, ConversationExecutionAdmission
+from cubeplex.models import (
+    AgentTask,
+    Conversation,
+    ConversationExecutionAdmission,
+    ExternalOperation,
+)
 from cubeplex.models.execution_attempt import ExecutionAttempt, ExecutionDispatch
 from cubeplex.services.conversation_execution import (
     ConversationExecutionService,
@@ -427,6 +432,17 @@ class ExecutionAttemptRepository:
         if not admission or not admission.run_started_at:
             return False
         now = self.clock()
+        if (
+            status == "failed"
+            and attempt.intent.get("autonomous")
+            and (key := attempt.intent.get("external_operation"))
+        ):
+            op = await self.db.get(ExternalOperation, key)
+            if op and op.attempt_id == attempt.id and op.state == "unknown":
+                attempt.status = "reconciling"
+                attempt.lease_until = None
+                await self._event(attempt, admission.actor_user_id)
+                return True
         if status != "waiting":
             service = self._service(attempt)
             if not await service.record_run_terminal_outcome(
@@ -441,3 +457,29 @@ class ExecutionAttemptRepository:
         attempt.lease_until = None
         await self._event(attempt, admission.actor_user_id)
         return True
+
+    async def finish_verified(
+        self, task: AgentTask, attempt: ExecutionAttempt, output: str
+    ) -> None:
+        """Publish only while the waiting attempt still owns this task and admission."""
+        if task.cancelled or attempt.status != "reconciling":
+            return
+        service = self._service(attempt)
+        try:
+            admission = await service.lock_live_admission(attempt.admission_id)
+        except (LookupError, ExecutionRevokedError):
+            return
+        if admission.run_finished_at or not await permitted(self.db, attempt, admission):
+            return
+        now = self.clock()
+        if not await service.record_run_terminal_outcome(
+            admission_id=admission.id, attempt_id=attempt.id, status="completed", now=now
+        ):
+            return
+        if not await service.record_run_finished(
+            admission_id=admission.id, attempt_id=attempt.id, worker_started=True, now=now
+        ):
+            raise RuntimeError("Admission changed during reconciliation")
+        task.result = output
+        attempt.status = "completed"
+        await self._event(attempt, admission.actor_user_id)

@@ -150,7 +150,7 @@ async def _prompt(
     if "external_operation" in attempt.intent:
         from cubeplex.services.agent_adapters.execution import dispatch
 
-        if attempt.intent.get("autonomous"):
+        if attempt.enforce_write_policy:
             from cubeplex.services.write_approval import external_question
 
             async with async_session_maker.begin() as db:
@@ -193,7 +193,7 @@ async def _prompt(
             thread_id=attempt.session_id,
             run_id=attempt.run_id,
             default_timeout=None,
-            allow_inside_custom_tool=bool(attempt.intent.get("autonomous")),
+            allow_inside_custom_tool=attempt.enforce_write_policy,
         )
         prompt, tools, groups = await role_inputs(
             stack,
@@ -415,7 +415,7 @@ async def execute_step(lease: ExecutionLease) -> None:
         elif not pending:
             if status == "completed":
                 summary_queue = inputs.summary_queue
-            elif "external_operation" in attempt.intent and attempt.intent.get("autonomous"):
+            elif "external_operation" in attempt.intent and attempt.enforce_write_policy:
                 op = await operation(db, lease, attempt.intent["external_operation"])
                 if op.state == "pending":
                     op.state = "denied"

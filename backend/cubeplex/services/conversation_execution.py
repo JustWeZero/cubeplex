@@ -1125,6 +1125,7 @@ class ConversationExecutionService:
         now: datetime,
         route: MessageRoute | None = None,
         backend: EncryptionBackend | None = None,
+        trial_id: str | None = None,
         profile_revision_id: str | None = None,
         worker_revisions: dict[str, str] | None = None,
         connection_revisions: dict[str, dict[str, Any]] | None = None,
@@ -1136,6 +1137,8 @@ class ConversationExecutionService:
         if not intent.content.strip() and not intent.attachment_ids:
             raise ValueError("a user input requires content or attachments")
         conversation = await self.lock_authorized_conversation(conversation_id, actor_user_id)
+        if trial_id != conversation.attributes.get("trial_id"):
+            raise LookupError("Conversation not found")
         if conversation.multi_agent:
             if namespace != "web":
                 raise ExecutionConflictError("worker admission disabled")
@@ -1335,6 +1338,7 @@ class ConversationExecutionService:
             intent={
                 **intent.model_dump(mode="json"),
                 "route": route.model_dump(mode="json"),
+                **({"trial_id": trial_id} if trial_id else {}),
                 "role_kind": binding.kind,
                 "revision_id": binding.instance.revision_id,
                 "system_prompt": binding.prompt,
@@ -1919,7 +1923,11 @@ class ConversationExecutionService:
             .with_for_update(key_share=True)
         )
         accessible = ConversationRepository(
-            self.session, org_id=self.org_id, workspace_id=self.workspace_id, user_id=actor_user_id
+            self.session,
+            org_id=self.org_id,
+            workspace_id=self.workspace_id,
+            user_id=actor_user_id,
+            execution=True,
         ).accessible_id_subquery()
         conversation = await self.session.scalar(
             select(Conversation)
