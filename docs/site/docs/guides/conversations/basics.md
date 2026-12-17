@@ -309,7 +309,9 @@ From `backend/`, run `uv run pytest -m real_llm tests/e2e/test_dify_worker.py --
 
 For a dedicated A2A 1.0 JSON-RPC test server at `http://127.0.0.1:9999/`, set `kind: a2a`, `allow_loopback_http: true`, `allow_anonymous: true` and `timeout_seconds: 60` on the binding. Omit `credential_id`. The worker and the service must share the same network namespace.
 
-To run the opt-in test, use a server that handles `/echo`, `/stream`, `/long`, `/error` and `/delay` locally. Start the backend test services and configure a separate Redis broker in `multi_agent.broker_url`. From `backend/`, set `CUBEPLEX_TEST_A2A_LOOPBACK=1` and run `uv run pytest tests/e2e/test_a2a_loopback.py --no-cov`. The test starts its own worker and checks authorization, duplicate delivery, file refusal, streaming, result retrieval, errors, cancellation and a 21-second wait.
+Start the local `test-a2a-server` in echo mode and the backend test services. Configure a separate Redis broker in `multi_agent.broker_url`. From `backend/`, set `CUBEPLEX_TEST_A2A_LOOPBACK=1` and run `uv run pytest tests/e2e/test_a2a_loopback.py --no-cov`.
+
+The test starts its own worker. It checks that CubePlex refuses and audits an unsupported attachment locally, then sends four commands. It assembles the three parts of `/stream`, continues with `/long` in the same A2A context under a new task ID and reads the long result by reference. It also checks rejection with `/error` and cancels `/delay 30` as soon as the remote task ID arrives. This verifies protocol continuity without relying on model memory.
 
 ### Use Hermes on an isolated network
 

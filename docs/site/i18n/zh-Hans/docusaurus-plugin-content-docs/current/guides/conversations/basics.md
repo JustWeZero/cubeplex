@@ -251,7 +251,9 @@ JSON-RPC 适配器仅接受文本。使用 `HTTP+JSON` 时，若 `allow_attachme
 
 如果专用 A2A 1.0 JSON-RPC 测试服务监听 `http://127.0.0.1:9999/`，在绑定中设置 `kind: a2a`、`allow_loopback_http: true`、`allow_anonymous: true` 和 `timeout_seconds: 60`，省略 `credential_id`。Worker 和服务必须位于同一网络命名空间。
 
-运行这项可选测试前，请确认服务在本地处理 `/echo`、`/stream`、`/long`、`/error` 和 `/delay`。启动后端测试依赖，并在 `multi_agent.broker_url` 中配置独立的 Redis 消息代理。在 `backend/` 下设置 `CUBEPLEX_TEST_A2A_LOOPBACK=1` 并执行 `uv run pytest tests/e2e/test_a2a_loopback.py --no-cov`。测试会启动独立 Worker，验证权限、重复投递、附件拒绝、流式传输、结果读取、错误、取消和 21 秒延迟。
+以回显模式启动本地 `test-a2a-server`，启动后端测试依赖，并在 `multi_agent.broker_url` 中配置独立的 Redis 消息代理。在 `backend/` 下设置 `CUBEPLEX_TEST_A2A_LOOPBACK=1` 并执行 `uv run pytest tests/e2e/test_a2a_loopback.py --no-cov`。
+
+测试会启动独立 Worker，先验证 CubePlex 在本地拒绝不支持的附件并记录审计信息，再发送四条命令。测试会检查 `/stream` 的三段文本能否正确拼接，使用 `/long` 在同一 A2A 上下文中以新任务 ID 续聊，并通过引用读取长结果。最后用 `/error` 验证拒绝处理，并在收到 `/delay 30` 的远端任务 ID 后立即取消。续聊检查只验证协议层的上下文衔接，无需模型记忆。
 
 ### 在离线网络中接入 Hermes
 

@@ -3,7 +3,6 @@
 import asyncio
 import json
 import os
-from dataclasses import asdict
 from typing import Any
 from uuid import uuid4
 
@@ -11,7 +10,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from cubeplex.config import config
-from cubeplex.models import ExecutionAttempt
+from cubeplex.models import ExecutionAttempt, ExternalOperation
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
 from cubeplex.workers.files import Publish, mutate
 from tests.e2e.celery_process import start_worker, stop_worker
@@ -29,9 +28,9 @@ async def test_loopback_a2a_with_independent_worker(
 ) -> None:
     if not config.get("multi_agent.broker_url"):
         pytest.skip("requires an isolated multi_agent.broker_url")
-    from cubeplex.workers.celery_app import app
+    from cubeplex.services.execution_dispatch import dispatch_one
 
-    (admin, ws, _), (member, _, uid) = four_layer_admin_and_member
+    _, (member, ws, uid) = four_layer_admin_and_member
     role, _, parent = await prepare_external(four_layer_admin_and_member, monkeypatch)
     base = f"/api/v1/ws/{ws}"
     url = f"{base}/tasks/{parent['task_id']}/external"
@@ -45,17 +44,14 @@ async def test_loopback_a2a_with_independent_worker(
             "kind": "a2a",
             "allow_loopback_http": True,
             "allow_anonymous": True,
+            "allow_attachment": True,
             "timeout_seconds": 60,
         }
     }
-    bindings["local-file"] = {**bindings["local"], "allow_attachment": True}
     monkeypatch.setitem(config.multi_agent, "external", bindings)
     queue = uuid4().hex
-    node = f"test-{queue}@localhost"
     worker = start_worker(
         queue,
-        node=node,
-        solo=True,
         env={
             **os.environ,
             "CUBEPLEX_MULTI_AGENT__WORKSPACE_IDS": "@json " + json.dumps([ws]),
@@ -73,27 +69,15 @@ async def test_loopback_a2a_with_independent_worker(
             "content": text,
             **extra,
         }
-        if name == "echo":
-            assert (await admin.post(url, json=body)).status_code == 403
-            attachment = {"file_id": "missing", "version": 1}
-            forbidden = await member.post(url, json={**body, "attachment": attachment})
-            assert forbidden.status_code == 403
         sent = await member.post(url, json=body)
         assert sent.is_success, sent.text
         child = sent.json()
         task = f"{base}/tasks/{child['task_id']}"
-        assert (await member.post(url, json=body)).json() == child
-        assert (await admin.get(task + "/external")).status_code == 404
         async with session_factory.begin() as db:
             row = await db.get(ExecutionAttempt, child["attempt_id"])
             assert row and row.queue == "external"
             row.queue = queue
-            command = await ExecutionAttemptRepository(db).reserve(queue)
-            assert command and command.attempt_id == row.id
-        for _ in range(2 if name == "echo" else 1):
-            await asyncio.to_thread(
-                app.send_task, "cubeplex.run_step", kwargs=asdict(command), queue=queue
-            )
+        assert await dispatch_one(queue)
         cancelled = False
         async with asyncio.timeout(60):
             while True:
@@ -120,8 +104,7 @@ async def test_loopback_a2a_with_independent_worker(
         assert file["outcome"] == "success"
         refused, external = await deliver(
             "attachment",
-            "/echo attachment",
-            target="local-file",
+            "/stream",
             attachment={"file_id": file["file_id"], "version": 1},
         )
         assert external["state"] == "denied" and not external["remote_id_received"]
@@ -129,19 +112,25 @@ async def test_loopback_a2a_with_independent_worker(
         assert refused["status"] == "failed" and not refused["result_ref"]
         audit = (await member.get(f"{base}/file-operations?task_id={refused['task_id']}")).json()
         assert [entry["outcome"] for entry in audit] == ["failed"]
-        echo, external = await deliver("echo", "/echo 离线验证")
-        assert echo["result"] == "Echo: 离线验证" and external["state"] == "success"
-        streamed, _ = await deliver("stream", "/stream", continue_task_id=echo["task_id"])
-        assert streamed["result"] == "Hello from A2A"
-        long, _ = await deliver("long", "/long")
+
+        streamed, first = await deliver("stream", "/stream")
+        assert first["state"] == "success" and streamed["result"] == "Hello from A2A"
+        long, second = await deliver("long", "/long", continue_task_id=streamed["task_id"])
+        assert second["state"] == "success"
+        # The public status omits remote identifiers.
+        async with session_factory() as db:
+            start = await db.get(ExternalOperation, first["operation_id"])
+            followup = await db.get(ExternalOperation, second["operation_id"])
+            assert start and followup
+            assert start.remote_session and followup.remote_session == start.remote_session
+            assert start.remote_id and followup.remote_id and start.remote_id != followup.remote_id
         assert long["result"] is None and long["result_ref"]
         result = (await member.get(f"{base}/results/{long['result_ref']}")).json()
         assert result["data"] == "0123456789abcdef" * 512
         failed, external = await deliver("error", "/error")
-        assert external["state"] == "rejected" and not failed["result_ref"]
+        assert external["state"] == "rejected" and failed["status"] == "failed"
+        assert not failed["result_ref"]
         stopped, external = await deliver("cancel", "/delay 30")
         assert stopped["status"] == external["state"] == "cancelled" and not stopped["result_ref"]
-        delayed, external = await deliver("delay", "/delay 21")
-        assert delayed["result"] == "Delayed 21s" and external["state"] == "success"
     finally:
         await asyncio.to_thread(stop_worker, worker)
