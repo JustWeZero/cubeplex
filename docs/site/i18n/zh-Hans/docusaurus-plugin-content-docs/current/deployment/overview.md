@@ -181,3 +181,26 @@ Postgres、Redis 也应使用各自的 exporter。
 
 - [Docker Compose 安装指南](./docker-compose.md)
 - [Kubernetes 安装指南](./kubernetes.md)
+
+## 升级已有智能体中心环境
+
+先用合成或脱敏数据在隔离环境演练。暂停新派发，排空消费者。记录镜像摘要、源码版本和下方首条命令对各组织生成的只读报告。升级结构前，分别备份 PostgreSQL、对象存储、沙箱持久卷和密钥恢复材料。在第二套隔离环境还原并核对数量、文件和解密结果。保留备份用于回滚。不要清空在用数据库或另行注册账号取代 Owner。
+
+在目标版本的 `backend` 目录使用对应密钥配置运行。变量依次填写组织、有效 Owner 或管理员、工作空间、已批准且验证通过的供应商和模型的数据库 ID。所有组织共用一次结构升级。
+
+```bash
+uv run python -m cubeplex.cli.agent_upgrade --org "$ORG"
+uv run alembic upgrade head
+uv run python -m cubeplex.cli.agent_upgrade --org "$ORG" --apply --admin "$ADMIN"
+uv run python -m cubeplex.cli.agent_upgrade --org "$ORG" --apply --admin "$ADMIN" \
+  --workspace "$WS" --provider "$PROVIDER" --model "$MODEL" --batch 100
+uv run python -m cubeplex.cli.agent_upgrade --org "$ORG"
+```
+
+首次写入新建公共空间，仅指定用户获得该空间管理员权限，其他已有成员以普通成员加入。私有空间的成员关系保持不变。恢复管理员可使用 `cubeplex admin grant-admin EMAIL --org-slug SLUG`。缺少 Owner 时需另行核验身份、恢复并记录审批和操作。
+
+对 `remaining` 中各工作空间重复执行回填命令，直至列表为空。每次事务最多绑定 100 个尚未绑定的多智能体对话。重跑会跳过已完成的记录。缺少模型或默认助手冲突时先核查。导入的助手沿用工作空间提示词，按成员过滤私有 Worker。普通对话保持未绑定。对照首份报告核查任务数量、执行状态和原有角色。
+
+对 `review` 中的操作保持暂停，核实远端结果、目标和凭据后再恢复。无法确认时保留记录，不重试。管理员在页面登记连接、凭据、角色和授权。旧外部绑定的空名单表示无人可用。确认后移除部署中的旧 YAML 绑定。后续修改连接无需重启。
+
+使用相同版本启动 API 和消费者，保持暂停派发。重复只读检查，再用授权账号试跑任务并确认未授权账号被拒绝。两项均通过后再恢复流量。可在隔离测试工作树运行 `uv run pytest tests/e2e/test_agent_upgrade.py --no-cov` 复验迁移。开发账号需完成初始化后手动选择创建。

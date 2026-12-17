@@ -576,7 +576,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     _create_schemas(slug)
     _alembic_upgrade(info.path)
 
-    if not getattr(args, "no_seed_agent", False):
+    if args.seed_agent:
         _seed_dev_agent(info.path)
 
     return cmd_show(args)
@@ -727,8 +727,7 @@ def cmd_reseed_db(args: argparse.Namespace) -> int:
     _create_schemas(slug)
     _alembic_upgrade(info.path)
 
-    # reseed wiped every row, so the dev agent must be re-created.
-    _seed_dev_agent(info.path)
+    # Leave first-owner setup to the operator, including after a reseed.
 
     print("Done. Worktree databases reseeded from base; alembic at head.")
     return 0
@@ -956,9 +955,10 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     init_parser = sub.add_parser("init", help="Allocate slot and provision the current worktree")
     init_parser.add_argument(
-        "--no-seed-agent",
-        action="store_true",
-        help="Skip seeding the dev agent (user + org/workspace + API token)",
+        "--seed-agent",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Seed an agent only after owner setup or in multi-tenant mode",
     )
     sub.add_parser("show", help="Print current worktree's allocations")
     sub.add_parser("doctor", help="Verify schema, ports, services")
