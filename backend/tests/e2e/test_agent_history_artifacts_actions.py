@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 from collections.abc import AsyncIterator
@@ -326,25 +327,29 @@ async def test_history_search_returns_only_visible_conversation_context_ids(seed
         build_conversation_history_capability,
     )
     from cubeplex.db.engine import async_session_maker
+    from cubeplex.models.embedding_job import EmbeddingJobState
     from cubeplex.repositories.embedding_job import EmbeddingJobRepository
-    from cubeplex.services.conversation_search.worker import EmbeddingWorker
 
     async with async_session_maker() as session:
-        await EmbeddingJobRepository(
+        visible = await EmbeddingJobRepository(
             session,
             org_id=seed.member_context.org_id,
             workspace_id=seed.member_context.workspace_id,
             user_id=seed.member_context.user_id,
         ).enqueue(conversation_id=seed.visible_conversation_id)
-        await EmbeddingJobRepository(
+        participant = await EmbeddingJobRepository(
             session,
             org_id=seed.member_context.org_id,
             workspace_id=seed.member_context.workspace_id,
             user_id=seed.stranger_context.user_id,
         ).enqueue(conversation_id=seed.participant_conversation_id)
-    worker = EmbeddingWorker(None)
-    while await worker._claim_one() is not None:
-        pass
+        # An empty queue can mean the app worker is still building the index.
+        async with asyncio.timeout(10):
+            for job in (visible, participant):
+                while job.state != EmbeddingJobState.done:
+                    assert job.attempts == 0, job.last_error
+                    await asyncio.sleep(0.05)
+                    await session.refresh(job)
 
     result = await _invoke(
         build_conversation_history_capability(ConversationHistoryDeps(None, None)),

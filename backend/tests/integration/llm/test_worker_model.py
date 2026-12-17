@@ -16,6 +16,7 @@ from cubeplex.llm.builder import build_chain_model
 from cubeplex.llm.config import ModelConfig, ProviderConfig
 from cubeplex.llm.snapshot import LLMSnapshot, ModelPreset
 from cubeplex.workers.model import WorkerModelError, build_worker_model
+from tests.fixtures.responses import response_events
 
 PRIMARY = "http://127.0.0.1:18081/v1"
 BACKUP = "http://127.0.0.1:18082/v1"
@@ -126,33 +127,6 @@ async def _generate(
             assert len(wire.calls) == 1
 
 
-def _response_events(item: dict[str, Any]) -> list[dict[str, Any]]:
-    initial = dict(item, status="in_progress")
-    text = item["type"] == "message"
-    initial.update({"content": []} if text else {"arguments": ""})
-    events = [
-        {
-            "type": "response.created",
-            "response": {"id": "r", "status": "in_progress", "output": []},
-        },
-        {"type": "response.output_item.added", "output_index": 0, "item": initial},
-        {
-            "type": "response.output_text.delta"
-            if text
-            else "response.function_call_arguments.delta",
-            "item_id": item["id"],
-            "output_index": 0,
-            "delta": item["content"][0]["text"] if text else item["arguments"],
-        },
-        {"type": "response.output_item.done", "output_index": 0, "item": item},
-        {
-            "type": "response.completed",
-            "response": {"id": "r", "status": "completed", "output": [item]},
-        },
-    ]
-    return [dict(event, sequence_number=i) for i, event in enumerate(events)]
-
-
 @pytest.mark.parametrize(
     "outcome",
     [
@@ -168,7 +142,7 @@ def _response_events(item: dict[str, Any]) -> list[dict[str, Any]]:
 async def test_responses_needs_a_matching_terminal(
     monkeypatch: pytest.MonkeyPatch, outcome: str
 ) -> None:
-    events = _response_events(
+    events = response_events(
         {
             "id": "msg",
             "role": "assistant",
@@ -222,7 +196,7 @@ async def test_responses_tool_matches_one_complete_call(
     }
     if outcome == "broken_json":
         item["arguments"] = '{"target":"analyst"'
-    events = _response_events(item)
+    events = response_events(item)
     if outcome == "valid":
         result = await _generate(monkeypatch, events)
         assert result.content[0].id == "call|fn"

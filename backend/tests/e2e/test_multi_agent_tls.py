@@ -33,6 +33,7 @@ from tests.e2e.external_fixtures import (
     invoke_adapter_cli,
     prepare_external,
 )
+from tests.fixtures.responses import response_events
 
 
 def issue_certificate(directory: Path) -> tuple[ssl.SSLContext, Path]:
@@ -149,11 +150,15 @@ async def endpoint(tmp_path: Path) -> AsyncIterator[Endpoint]:
         if req.path == "/v1/message:send":
             return web.json_response({"message": {"role": "ROLE_AGENT", "parts": [{"text": "ok"}]}})
         if req.path == "/v1/responses":
-            events = [
-                {"type": "response.output_item.added", "item": {"type": "message"}},
-                {"type": "response.output_text.delta", "delta": "ok"},
-                {"type": "response.completed", "response": {"status": "completed", "usage": None}},
-            ]
+            events = response_events(
+                {
+                    "id": "msg",
+                    "role": "assistant",
+                    "type": "message",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": "ok", "annotations": []}],
+                }
+            )
             return web.Response(
                 content_type="text/event-stream",
                 text="".join(f"data: {json.dumps(event)}\n\n" for event in events),

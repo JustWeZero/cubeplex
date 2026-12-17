@@ -121,7 +121,13 @@ async def test_explicit_external_admission(
                 submitted.mock(side_effect=httpx.ReadTimeout)
             elif key == "cancel":
                 submitted.respond(
-                    json={"task": {"id": "r1", "status": {"state": "TASK_STATE_WORKING"}}}
+                    json={
+                        "task": {
+                            "id": "r1",
+                            "contextId": "cancel-session",
+                            "status": {"state": "TASK_STATE_WORKING"},
+                        }
+                    }
                 )
 
                 async def interrupt(
@@ -149,7 +155,11 @@ async def test_explicit_external_admission(
 
                 network.get("https://service.invalid/tasks/r1").mock(side_effect=interrupt)
                 network.post("https://service.invalid/tasks/r1:cancel").respond(
-                    json={"id": "r1", "status": {"state": "TASK_STATE_CANCELED"}}
+                    json={
+                        "id": "r1",
+                        "contextId": "cancel-session",
+                        "status": {"state": "TASK_STATE_CANCELED"},
+                    }
                 )
             else:
 
