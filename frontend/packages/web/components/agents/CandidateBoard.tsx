@@ -300,12 +300,23 @@ export function CandidateBoard({
                   {[
                     [
                       t('workerInputs'),
-                      worker.input_fields ?? Object.keys(details?.input_schema?.properties ?? {}),
+                      [
+                        ...(worker.input_fields ??
+                          Object.keys(details?.input_schema?.properties ?? {})),
+                        ...(worker.a2a?.inputs ?? []),
+                      ],
                     ],
-                    [t('workerOutputs'), Object.keys(details?.output_schema?.properties ?? {})],
+                    [
+                      t('workerOutputs'),
+                      [
+                        ...Object.keys(details?.output_schema?.properties ?? {}),
+                        ...(worker.a2a?.outputs ?? []),
+                      ],
+                    ],
                     [
                       t('workerAbilities'),
                       [
+                        ...(worker.a2a?.skills ?? []),
                         ...(details?.tools ?? []),
                         ...(details?.mcp_tools ?? []).map((a) => a.name),
                         ...(details?.skill_version_ids ?? []),

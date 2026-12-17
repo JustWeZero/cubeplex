@@ -148,7 +148,29 @@ class Profiles:
             )
         )
 
+    async def a2a_details(self, row: Definition, data: Data) -> Data:
+        if row.kind != "external" or not data.get("connection_id"):
+            return {}
+        ws = self.ws if isinstance(row, AgentDefinition) and not row.source_agent_id else None
+        try:
+            connection = await Connections(self.db, self.org, ws).authorized(
+                data["connection_id"], self.actor if self.ws else None
+            )
+        except (ValueError, HTTPException):
+            return {}
+        check = connection.last_check or {}
+        if (
+            connection.settings["kind"] != "a2a"
+            or check.get("revision") != connection.revision
+            or not check.get("reachable")
+            or check.get("error")
+        ):
+            return {}
+        card = check["capabilities"].get("a2a")
+        return {"a2a": card} if card else {}
+
     async def managed(self, row: Definition) -> Data:
+        history = await self.history(row)
         draft = row.draft.copy()
         if row.kind == "supervisor":
             draft.setdefault("dispatch_mode", "summary_only")
@@ -167,9 +189,13 @@ class Profiles:
                     if row.kind == "supervisor"
                     else None,
                 }
-                for r in await self.history(row)
+                for r in history
             ],
         }
+        if row.kind == "external" and row.active_revision_id:
+            active = next((r for r in history if r.id == row.active_revision_id), None)
+            if active:
+                info.update(await self.a2a_details(row, active.snapshot))
         if isinstance(row, OrganizationAgent):
             info.update(
                 scope=row.distribution,
@@ -469,6 +495,7 @@ class Profiles:
         except (ValueError, HTTPException):
             info.update(available=False, repair="Review model, worker, credential and tool access")
         if info["available"]:
+            info.update(await self.a2a_details(row, data))
             info["is_default"] = (await self.workspace()).default_superagent_id == row.id
         if admin:
             info["source_agent_id"] = row.source_agent_id

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -12,6 +13,21 @@ from cubeplex.utils.time import utc_isoformat
 from . import a2a, dify, hermes
 from .network import apply_auth, connection_client
 from .wire import Run, document
+
+
+def _card_values(values: Any, *, skills: bool = False) -> list[str]:
+    if not isinstance(values, list):
+        return []
+    result: list[str] = []
+    pattern = r"[\w.+-]{1,128}" if skills else r"[\w.+*-]{1,64}/[\w.+*-]{1,64}"
+    for item in values:
+        if skills:
+            item = item.get("id") if isinstance(item, dict) else None
+        if isinstance(item, str) and re.fullmatch(pattern, item) and item not in result:
+            result.append(item)
+            if len(result) == 50:
+                break
+    return result
 
 
 async def inspect_capabilities(
@@ -29,7 +45,15 @@ async def inspect_capabilities(
     elif kind == "a2a":
         info = await document(client, ".well-known/agent-card.json")
         if a2a.supports(info, str(client.base_url)):
-            return {"agent_card": True, "matching_interface": True}
+            return {
+                "agent_card": True,
+                "matching_interface": True,
+                "a2a": {
+                    "skills": _card_values(info.get("skills"), skills=True),
+                    "inputs": _card_values(info.get("defaultInputModes")),
+                    "outputs": _card_values(info.get("defaultOutputModes")),
+                },
+            }
     elif dify.supports(await document(client, "info"), kind):
         capabilities: dict[str, Any] = {"mode": dify.MODES[kind]}
         if kind == "workflow":

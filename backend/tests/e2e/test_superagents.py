@@ -1335,3 +1335,56 @@ async def test_replan_from_delivered_receipts(
     await execute_step(await claim(session_factory, latest["attempt_id"]))
     assert len(received) == 3 and tokens[1] in received[2]
     assert tokens[0] not in received[2]
+
+
+async def test_a2a_candidate_details(
+    four_layer_admin_and_member: Pair, model: dict[str, str]
+) -> None:
+    import respx
+
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    path = f"/api/v1/ws/{ws}"
+    endpoint = "https://10.0.0.7/v1"
+    connection = await admin.post(
+        path + "/external-agents",
+        json={
+            "name": "Calculator",
+            "endpoint": endpoint,
+            "kind": "a2a",
+            "enabled": True,
+            "member_access": "all",
+        },
+    )
+    key = connection.json()["id"]
+    url = path + "/external-agents/" + key
+    workers = path + "/external-workers"
+    role = await publish(admin, workers, {"name": "Math", "connection_id": key})
+    agent = await publish(
+        admin,
+        path + "/superagents",
+        {"name": "Lead", "system_prompt": "v1", "model": model, "worker_ids": [role["id"]]},
+    )
+    interface = {"url": endpoint, "protocolVersion": "1.0", "protocolBinding": "HTTP+JSON"}
+    with respx.mock as network:
+        network.post(url__startswith="http://test/").pass_through()
+        network.get(endpoint + "/.well-known/agent-card.json").respond(
+            json={
+                "supportedInterfaces": [interface],
+                "skills": [{"id": "calculate", "description": "private"}, {"id": {"bad": 1}}],
+                "defaultInputModes": ["text/plain"],
+                "defaultOutputModes": ["application/json"],
+            }
+        )
+        check = await admin.post(url + "/check")
+        assert check.json()["error"] is None, check.text
+    published = path + f"/superagents/{agent['id']}/workers"
+    for response in (await member.get(published), await admin.get(workers + "/manage")):
+        assert response.json()[0]["a2a"] == {
+            "skills": ["calculate"],
+            "inputs": ["text/plain"],
+            "outputs": ["application/json"],
+        }
+        assert endpoint not in response.text and "private" not in response.text
+    assert key not in (await member.get(published)).text
+    assert (await admin.patch(url, json={"timeout_seconds": 22})).is_success
+    assert "calculate" not in (await member.get(published)).text
