@@ -99,6 +99,9 @@ wait_for_deployment_new_rs() {
   return 1
 }
 
+NAMESPACE="$NAMESPACE" RELEASE="$RELEASE" KUBE_CONTEXT="$KUBE_CONTEXT" \
+  bash "$ROOT/deploy/kubernetes/scripts/prepare-setup.sh"
+
 echo "==> helm upgrade --install $RELEASE -n $NAMESPACE"
 # Intentionally omit --wait: Helm's --wait blocks until old Terminating backend
 # pods vanish, which would hang for hours while long-running agent runs drain.

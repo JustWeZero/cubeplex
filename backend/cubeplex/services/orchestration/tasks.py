@@ -14,6 +14,7 @@ from cubeplex.models import (
     AgentTask,
     ConversationExecutionAdmission,
     ExecutionAttempt,
+    ExecutionDispatch,
 )
 from cubeplex.services.conversation_execution import ConversationExecutionService
 from cubeplex.streams.conversation_view import ConversationView, project_links
@@ -44,6 +45,22 @@ def describe(task: AgentTask, attempt: ExecutionAttempt) -> dict[str, Any]:
     }
 
 
+async def explain_queue(db: AsyncSession, items: list[dict[str, Any]]) -> None:
+    queued = {item["attempt_id"]: item for item in items if item["status"] == "queued"}
+    if not queued:
+        return
+    # The durable outbox remains readable even when the broker is down.
+    stages = {"pending": "dispatcher", "sending": "broker", "sent": "worker"}
+    deliveries = await db.execute(
+        select(ExecutionDispatch.attempt_id, ExecutionDispatch.status).where(
+            col(ExecutionDispatch.attempt_id).in_(list(queued)),
+            col(ExecutionDispatch.status).in_(list(stages)),
+        )
+    )
+    for attempt_id, status in deliveries:
+        queued[attempt_id]["queue_wait"] = stages[status]
+
+
 async def task_views(
     db: AsyncSession, attempts: Sequence[ExecutionAttempt]
 ) -> list[dict[str, Any]]:
@@ -55,7 +72,9 @@ async def task_views(
             select(AgentTask).where(col(AgentTask.attempt_id).in_([a.id for a in attempts]))
         )
     }
-    return [describe(tasks[a.id], a) for a in attempts if a.id in tasks]
+    items = [describe(tasks[a.id], a) for a in attempts if a.id in tasks]
+    await explain_queue(db, items)
+    return items
 
 
 class TaskScope:
@@ -101,6 +120,7 @@ class TaskScope:
 
     async def project(self, task: AgentTask, attempt: ExecutionAttempt) -> dict[str, Any]:
         item = describe(task, attempt)
+        await explain_queue(self.db, [item])
         view = ConversationView(task.conversation_id, self.ctx)
         ids = await self.db.scalars(
             view.attempts()

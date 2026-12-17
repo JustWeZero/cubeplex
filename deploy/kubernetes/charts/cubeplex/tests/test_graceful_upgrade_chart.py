@@ -125,12 +125,18 @@ def test_backend_defaults_configure_long_drain_and_rolling_surge(tmp_path: Path)
     deploy = _deployment(docs, "backend")
     cfg = _backend_config(docs)
 
-    assert not any(
-        doc["metadata"].get("labels", {}).get("app.kubernetes.io/component")
-        in {"dispatcher", "worker", "interactive"}
+    for role in ("backend", "dispatcher", "worker", "interactive"):
+        container = _deployment(docs, role)["spec"]["template"]["spec"]["containers"][0]
+        env = {var["name"]: var for var in container["env"]}
+        ref = env["CUBEPLEX_MULTI_AGENT__BROKER_URL"]["valueFrom"]["secretKeyRef"]
+        assert ref == {"name": "cubeplex-broker", "key": "broker_url"}
+    assert any(
+        doc["kind"] == "StatefulSet" and doc["metadata"]["name"] == "cubeplex-broker-master"
         for doc in docs
-        if doc.get("kind") == "Deployment"
     )
+    api = deploy["spec"]["template"]["spec"]["containers"][0]
+    digest = next(v for v in api["env"] if v["name"] == "CUBEPLEX_AUTH__SETUP_KEY_SHA256")
+    assert digest["valueFrom"]["secretKeyRef"] == {"name": "cubeplex-setup", "key": "sha256"}
     strategy = deploy["spec"]["strategy"]
     assert strategy["type"] == "RollingUpdate"
     assert strategy["rollingUpdate"]["maxUnavailable"] == 0

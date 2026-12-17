@@ -37,13 +37,23 @@ kubectl -n "$NAMESPACE" rollout status \
   "deploy/${RELEASE}-frontend" --timeout=300s
 
 step "2. Postgres / Redis / RustFS ready"
-for app in postgresql redis-master rustfs; do
+for app in postgresql redis-master broker-master rustfs; do
   if kubectl -n "$NAMESPACE" get sts "${RELEASE}-${app}" >/dev/null 2>&1; then
     kubectl -n "$NAMESPACE" rollout status "sts/${RELEASE}-${app}" --timeout=300s
   elif kubectl -n "$NAMESPACE" get deploy "${RELEASE}-${app}" >/dev/null 2>&1; then
     kubectl -n "$NAMESPACE" rollout status "deploy/${RELEASE}-${app}" --timeout=300s
   else
     echo "  (skip $app — no sts/deploy found, may be disabled)"
+  fi
+done
+
+for role in dispatcher interactive worker; do
+  selector="app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=$role"
+  deployment="$(kubectl -n "$NAMESPACE" get deployment -l "$selector" -o name)"
+  [[ -n "$deployment" ]] || fail "missing $role deployment"
+  kubectl -n "$NAMESPACE" rollout status "$deployment" --timeout=300s
+  if [[ "$role" != dispatcher ]]; then
+    kubectl -n "$NAMESPACE" exec "$deployment" -- python -m cubeplex.scripts.execution_smoke
   fi
 done
 
@@ -72,4 +82,5 @@ probe_api_via_frontend
 step "8. Summary"
 kubectl -n "$NAMESPACE" get pods,svc,ingress
 echo
+probe_offline_docs
 echo "SMOKE TEST PASSED."

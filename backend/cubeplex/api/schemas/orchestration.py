@@ -133,6 +133,7 @@ class TaskOut(BaseModel):
     session_id: str
     agent_id: str = Field(description="supervisor or a published specialist ID.")
     status: AttemptStatus
+    queue_wait: Literal["dispatcher", "broker", "worker"] | None = None
     goal: str
     result_ref: str | None = Field(description="Use this ID with GET /results/{result_id}.")
     result: str | None = Field(description="Short output text only. Fetch result_ref for data.")

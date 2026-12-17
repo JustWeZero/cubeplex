@@ -1,6 +1,6 @@
 # CubePlex on docker-compose — Install Guide
 
-`docker compose -f compose.yaml -f compose.tempo.yaml up -d` deploys CubePlex
+`bash scripts/up.sh` deploys CubePlex
 (backend + frontend + Postgres + Redis + rustfs S3 store + Tempo) on one
 host, using the same container images as the Kubernetes deployment mode —
 only the orchestration differs. `scripts/up.sh` includes the Tempo overlay

@@ -3,7 +3,7 @@ default:
   env: default
   debug: false
   multi_agent:
-    workspace_ids: []
+    workspace_ids: null
     # Additional PEM roots for external adapters and allowlisted worker models.
     ca_file: null
     max_queued_per_workspace: 32

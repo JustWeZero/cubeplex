@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -18,6 +19,8 @@ pytestmark = pytest.mark.skipif(shutil.which("docker") is None, reason="docker n
 _DUMMY_ENV = {
     "COMPOSE_DISABLE_ENV_FILE": "true",
     "POSTGRES_PASSWORD": "pg-password-generated",
+    "BROKER_PASSWORD": "generated-broker-password",
+    "SETUP_KEY_SHA256": "a" * 64,
     "REDIS_PASSWORD": "redis-password-generated",
     "RUSTFS_SECRET_KEY": "rustfs-secret-generated",
     "BACKEND_TAG": "v0.7.2",
@@ -62,6 +65,24 @@ def _network_names(service: dict[str, Any]) -> set[str]:
     return {str(name) for name in networks}
 
 
+@pytest.mark.skipif(shutil.which("bash") is None, reason="installer needs bash")
+def test_preparation_preserves_the_setup_key_and_broker_password(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text("REDIS_PASSWORD=existing\n")
+    installer = tmp_path / "scripts"
+    installer.mkdir()
+    shutil.copy(COMPOSE_DIR / "scripts/prepare.sh", installer)
+    cmd = ["bash", "scripts/prepare.sh"]
+    result = subprocess.run(cmd, cwd=tmp_path, capture_output=True, check=True)
+    key = (tmp_path / ".setup-key").read_bytes().strip()
+    settings = (tmp_path / ".env").read_text()
+    assert len(key) == 64 and key not in result.stdout + result.stderr
+    assert f"SETUP_KEY_SHA256={hashlib.sha256(key).hexdigest()}" in settings
+    assert "BROKER_PASSWORD=" in settings and "REDIS_PASSWORD=existing" in settings
+    (tmp_path / ".setup-key").unlink()
+    subprocess.run(cmd, cwd=tmp_path, check=True)
+    assert not (tmp_path / ".setup-key").exists() and (tmp_path / ".env").read_text() == settings
+
+
 def test_overlay_adds_internal_tempo_and_wires_backend() -> None:
     cfg = _compose_config("compose.yaml", "compose.tempo.yaml")
     services = cfg["services"]
@@ -97,7 +118,6 @@ def test_model_overrides_reach_all_processes_only_when_set(monkeypatch: pytest.M
         "CUBEPLEX_MULTI_AGENT__ATTEMPT_TIMEOUT_SECONDS": "1200",
     }
     roles = ("backend", "dispatcher", "interactive", "worker")
-    monkeypatch.setenv("COMPOSE_PROFILES", "workers")
     for key in overrides:
         monkeypatch.delenv(key, raising=False)
     services = _compose_config("compose.yaml")["services"]
@@ -115,7 +135,6 @@ def test_model_overrides_reach_all_processes_only_when_set(monkeypatch: pytest.M
 def test_worker_shutdown_budget_reaches_celery_and_docker(
     monkeypatch: pytest.MonkeyPatch, override: str | None, seconds: int
 ) -> None:
-    monkeypatch.setenv("COMPOSE_PROFILES", "workers")
     monkeypatch.setenv("CUBEPLEX_MULTI_AGENT__ATTEMPT_TIMEOUT_SECONDS", "1200")
     if override:
         monkeypatch.setenv("WORKER_STOP_GRACE_SECONDS", override)
@@ -128,10 +147,7 @@ def test_worker_shutdown_budget_reaches_celery_and_docker(
         assert service["stop_grace_period"] == ("1h0m0s" if override else "22m0s")
 
 
-def test_private_ca_is_optional_and_preserves_runtime_config(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("COMPOSE_PROFILES", "workers")
+def test_private_ca_is_optional_and_preserves_runtime_config() -> None:
     base = _compose_config("compose.yaml")["services"]
     secured = _compose_config("compose.yaml", "compose.ca.yaml")["services"]
     for role in ("backend", "dispatcher", "interactive", "worker"):
@@ -144,12 +160,16 @@ def test_private_ca_is_optional_and_preserves_runtime_config(
         assert Path(mount["source"]).name == "intranet-ca.pem"
 
 
-def test_workers_are_opt_in_and_isolate_interactive(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_workers_default_to_a_separate_broker_and_isolate_interactive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.delenv("COMPOSE_PROFILES", raising=False)
     services = _compose_config("compose.yaml")["services"]
-    assert not {"dispatcher", "worker", "interactive"}.intersection(services)
-    monkeypatch.setenv("COMPOSE_PROFILES", "workers")
-    services = _compose_config("compose.yaml")["services"]
+    assert _service_env(services["backend"])["CUBEPLEX_AUTH__SETUP_KEY_SHA256"] == "a" * 64
+    assert not services["broker"].get("ports")
+    assert services["broker"]["volumes"] != services["redis"]["volumes"]
+    for name in ("backend", "dispatcher", "interactive", "worker"):
+        assert "@broker:" in _service_env(services[name])["CUBEPLEX_MULTI_AGENT__BROKER_URL"]
     for role in ("dispatcher", "worker", "interactive"):
         service = services[role]
         assert service["image"] == services["backend"]["image"]

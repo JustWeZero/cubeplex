@@ -2052,6 +2052,9 @@
     "title": "Workspaces"
   },
   "executionTasks": {
+    "dispatcher": "Waiting for dispatch",
+    "broker": "Waiting for broker confirmation",
+    "worker": "Waiting for a worker",
     "tasks": "Tasks",
     "agents": "Agents",
     "tools": "Tools",

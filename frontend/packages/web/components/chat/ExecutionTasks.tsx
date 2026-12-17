@@ -360,6 +360,7 @@ function TaskRow({
       <div className="flex flex-wrap items-center gap-2">
         <span className="rounded bg-muted px-2 py-1 text-xs">
           {name} · {t(task.status)}
+          {task.status === 'queued' && task.queue_wait && <> · {t(task.queue_wait)}</>}
         </span>
         <strong className="min-w-0 flex-1 basis-40 break-words font-medium">{task.goal}</strong>
         {canFollow && (

@@ -73,7 +73,10 @@ it('keeps replies, retry and follow-up bound to the selected task after reorderi
       </NextIntlClientProvider>
     )
   }
-  const { rerender } = render(view([a, b]))
+  const { rerender } = render(view([a, { ...b, status: 'queued', queue_wait: 'worker' }]))
+  expect(screen.getByText(/Waiting for a worker/)).toBeTruthy()
+  rerender(view([a, b]))
+  expect(screen.queryByText(/Waiting for a worker/)).toBeNull()
   const row = (id: string) => within(screen.getByRole('article', { name: id }))
   fireEvent.click(row('B').getByText('Follow up'))
   fireEvent.change(row('B').getByRole('textbox'), { target: { value: 'More detail' } })

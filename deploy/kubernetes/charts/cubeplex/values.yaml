@@ -331,9 +331,9 @@ opensandbox:
     controller:
       replicaCount: 1
 
-# Opt-in workers. The separate Redis Secret must contain a broker_url key.
+# Set brokerSecret to an external Redis Secret with broker_url to omit the bundled broker.
 workers:
-  enabled: false
+  enabled: true
   brokerSecret: ""
   # The chart also reserves 60s for Celery cleanup and 60s for pod shutdown after the attempt.
   terminationGracePeriodSeconds: 960

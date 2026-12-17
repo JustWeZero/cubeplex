@@ -84,3 +84,13 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- define "cubeplex.tempo.host" -}}
 {{- printf "%s-tempo" .Release.Name -}}
 {{- end -}}
+
+{{- define "cubeplex.brokerEnv" -}}
+{{- if .Values.workers.enabled }}
+- name: CUBEPLEX_MULTI_AGENT__BROKER_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.workers.brokerSecret | default (printf "%s-broker" .Release.Name) | quote }}
+      key: broker_url
+{{- end }}
+{{- end }}

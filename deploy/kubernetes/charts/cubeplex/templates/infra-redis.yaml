@@ -1,23 +1,32 @@
-{{- if .Values.redis.enabled -}}
-{{- $redisPass := required "redis.auth.password must be set in values.local.yaml" .Values.redis.auth.password -}}
+{{- range $role := list "redis" "broker" }}
+{{- $bundled := and $.Values.workers.enabled (not $.Values.workers.brokerSecret) }}
+{{- if ternary $bundled $.Values.redis.enabled (eq $role "broker") }}
+{{- $redisPass := required "redis.auth.password must be set" $.Values.redis.auth.password }}
+{{- if eq $role "broker" }}
+{{- $redisPass = printf "cubeplex-broker:%s" $redisPass | sha256sum }}
+{{- end }}
+---
 apiVersion: v1
 kind: Secret
 metadata:
-  name: {{ .Release.Name }}-redis
+  name: {{ $.Release.Name }}-{{ $role }}
   labels:
-    {{- include "cubeplex.labels" . | nindent 4 }}
-    app.kubernetes.io/component: redis
+    {{- include "cubeplex.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $role }}
 type: Opaque
 stringData:
+  {{- if eq $role "broker" }}
+  broker_url: {{ printf "redis://:%s@%s-broker-master:6379/0" $redisPass $.Release.Name | quote }}
+  {{- end }}
   REDIS_PASSWORD: {{ $redisPass | quote }}
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ .Release.Name }}-redis-master
+  name: {{ $.Release.Name }}-{{ $role }}-master
   labels:
-    {{- include "cubeplex.labels" . | nindent 4 }}
-    app.kubernetes.io/component: redis
+    {{- include "cubeplex.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $role }}
 spec:
   type: ClusterIP
   ports:
@@ -26,34 +35,34 @@ spec:
       protocol: TCP
       name: redis
   selector:
-    app.kubernetes.io/name: {{ include "cubeplex.name" . }}
-    app.kubernetes.io/instance: {{ .Release.Name }}
-    app.kubernetes.io/component: redis
+    app.kubernetes.io/name: {{ include "cubeplex.name" $ }}
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+    app.kubernetes.io/component: {{ $role }}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: {{ .Release.Name }}-redis-master
+  name: {{ $.Release.Name }}-{{ $role }}-master
   labels:
-    {{- include "cubeplex.labels" . | nindent 4 }}
-    app.kubernetes.io/component: redis
+    {{- include "cubeplex.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $role }}
 spec:
   replicas: 1
-  serviceName: {{ .Release.Name }}-redis-master
+  serviceName: {{ $.Release.Name }}-{{ $role }}-master
   selector:
     matchLabels:
-      app.kubernetes.io/name: {{ include "cubeplex.name" . }}
-      app.kubernetes.io/instance: {{ .Release.Name }}
-      app.kubernetes.io/component: redis
+      app.kubernetes.io/name: {{ include "cubeplex.name" $ }}
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      app.kubernetes.io/component: {{ $role }}
   template:
     metadata:
       labels:
-        {{- include "cubeplex.labels" . | nindent 8 }}
-        app.kubernetes.io/component: redis
+        {{- include "cubeplex.labels" $ | nindent 8 }}
+        app.kubernetes.io/component: {{ $role }}
     spec:
       containers:
         - name: redis
-          image: {{ .Values.redis.image }}
+          image: {{ $.Values.redis.image }}
           imagePullPolicy: IfNotPresent
           command: ["redis-server"]
           args:
@@ -65,7 +74,7 @@ spec:
             - "/data"
           envFrom:
             - secretRef:
-                name: {{ .Release.Name }}-redis
+                name: {{ $.Release.Name }}-{{ $role }}
           ports:
             - name: redis
               containerPort: 6379
@@ -80,7 +89,7 @@ spec:
             initialDelaySeconds: 30
             periodSeconds: 15
           resources:
-            {{- toYaml .Values.redis.resources | nindent 12 }}
+            {{- toYaml $.Values.redis.resources | nindent 12 }}
           volumeMounts:
             - name: data
               mountPath: /data
@@ -89,8 +98,9 @@ spec:
         name: data
       spec:
         accessModes: ["ReadWriteOnce"]
-        storageClassName: {{ .Values.redis.persistence.storageClass }}
+        storageClassName: {{ $.Values.redis.persistence.storageClass }}
         resources:
           requests:
-            storage: {{ .Values.redis.persistence.size }}
+            storage: {{ $.Values.redis.persistence.size }}
+{{- end }}
 {{- end }}

@@ -64,8 +64,8 @@ def get_command_default_timeout_seconds() -> int:
 
 
 def multi_agent_enabled(workspace_id: str) -> bool:
-    allowed = config.get("multi_agent.workspace_ids", [])
-    return isinstance(allowed, list) and workspace_id in allowed
+    allowed = config.get("multi_agent.workspace_ids")
+    return allowed is None or (isinstance(allowed, list) and workspace_id in allowed)
 
 
 def worker_timeout_seconds(key: Literal["attempt", "model_read"]) -> int:

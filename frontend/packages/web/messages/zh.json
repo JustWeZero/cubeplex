@@ -2052,6 +2052,9 @@
     "title": "工作区"
   },
   "executionTasks": {
+    "dispatcher": "等待派发器派发",
+    "broker": "等待消息队列确认",
+    "worker": "等待执行进程接单",
     "tasks": "任务",
     "agents": "智能体",
     "tools": "工具",

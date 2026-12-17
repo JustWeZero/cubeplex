@@ -22,7 +22,15 @@ disable_proxies
 
 step "1. Compose service health"
 ROOT="$(git rev-parse --show-toplevel)"
-( cd "$ROOT/deploy/docker-compose" && docker compose ps )
+(
+  cd "$ROOT/deploy/docker-compose"
+  docker compose ps
+  docker compose exec -T dispatcher python -m cubeplex.workers.readiness dispatcher
+  for role in interactive worker; do
+    docker compose exec -T "$role" python -m cubeplex.workers.readiness worker
+    docker compose exec -T "$role" python -m cubeplex.scripts.execution_smoke
+  done
+)
 
 step "2. Backend /health/live"
 probe_backend_health
@@ -37,4 +45,5 @@ step "5. Frontend → backend rewrite (via Next.js)"
 probe_api_via_frontend
 
 echo
+probe_offline_docs
 echo "SMOKE TEST PASSED."

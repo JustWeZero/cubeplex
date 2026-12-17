@@ -127,7 +127,7 @@ REGISTRY=your-registry.example.com REPO=cubeplex \
 
 ### 离线集群
 
-安装前完成[离线部署检查](./backend-config.md#离线部署)。将 Chart 和沙箱所需的全部镜像同步到内网仓库，或预装到每个节点。设置 `tempo.enabled: false`。使用独立 Worker 时，启用 `workers.enabled`，将 `workers.brokerSecret` 指向含专用 Redis broker 地址键 `broker_url` 的 Secret，并配置 `backend.configOverrides.multi_agent`。
+安装前完成[离线部署检查](./backend-config.md#离线部署)。将 Chart 和沙箱所需的全部镜像同步到内网仓库，或预装到每个节点。设置 `tempo.enabled: false`。默认启动派发器、两个消费池和独立 Broker。
 
 使用[内网 CA 证书](./backend-config.md#内网-ca-证书)时，在部署所在命名空间创建 ConfigMap。将下例的 `cubeplex` 替换为实际命名空间。
 
@@ -694,6 +694,8 @@ backend:
 ```
 
 ## 5. 安装
+
+源码安装器自动运行 `bash deploy/kubernetes/scripts/prepare-setup.sh`。直接使用 Helm 前，请先使用相同的上下文、`NAMESPACE` 和 `RELEASE`（默认均为 `cubeplex`）执行此脚本。它按需创建命名空间并保留已有的 `<release>-setup` Secret。单租户首次初始化时，通过受限 Secret 查看器读取 `key`，私下解码 base64 值。API 仅接收 `sha256`。完成后删除 `key` 字段并保留摘要。重复安装不会重新开放初始化。
 
 ### 推荐：使用已发布的 chart
 

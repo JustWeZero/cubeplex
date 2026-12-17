@@ -21,6 +21,8 @@ if [[ "$missing" -eq 1 ]]; then
   exit 1
 fi
 
+bash scripts/prepare.sh
+
 # Bundled Tempo is on by default. TEMPO_ENABLED=false omits the overlay so
 # tracing env is not forced on and the Tempo container is not started.
 TEMPO_ENABLED=true
@@ -41,11 +43,13 @@ if [[ "$TEMPO_ENABLED" != "false" ]]; then
   compose_files+=(-f compose.tempo.yaml)
 fi
 
-echo "==> Pulling images"
-docker compose "${compose_files[@]}" pull
+if [[ "${PULL_POLICY:-always}" != "never" ]]; then
+  echo "==> Pulling images"
+  docker compose "${compose_files[@]}" pull
+fi
 
 echo "==> Bringing up services"
-docker compose "${compose_files[@]}" up -d --remove-orphans
+docker compose "${compose_files[@]}" up -d --pull never --wait --wait-timeout 600 --remove-orphans
 
 echo
 echo "==> Status"

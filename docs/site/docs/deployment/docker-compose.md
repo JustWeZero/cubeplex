@@ -80,15 +80,16 @@ Then point `IMAGE_REGISTRY`, `IMAGE_REPO`, `BACKEND_TAG`, and `FRONTEND_TAG` in
 
 ### Isolated hosts
 
-Before bringing images into the isolated network, set `NEXT_PUBLIC_MCP_ALLOW_REMOTE_ICONS=false` when running the build script. Follow the [offline checklist](./backend-config.md#isolated-deployments) and configure a dedicated Redis broker in `production.multi_agent.broker_url` in the secrets YAML. Use the [operator command](./backend-config.md#adapter-credentials) for adapter tokens after the backend starts.
+Before bringing images into the isolated network, set `NEXT_PUBLIC_MCP_ALLOW_REMOTE_ICONS=false` when running the build script. Follow the [offline checklist](./backend-config.md#isolated-deployments). Use the [operator command](./backend-config.md#adapter-credentials) for adapter tokens after the backend starts.
 
 For a [private CA](./backend-config.md#private-ca-certificates), place the public PEM bundle in `config/intranet-ca.pem` and set `production.multi_agent.ca_file` to `/etc/cubeplex/intranet-ca.pem`. The included `compose.ca.yaml` mounts it read-only in the API, dispatcher and both worker pools. Omit `-f compose.ca.yaml` from both commands if you do not use this bundle.
 
 After completing the configuration below, run the first command in `deploy/docker-compose/`, preload the listed images on the host and start with the second command. The standard `up.sh` runs `docker compose pull`. For [slow models](./backend-config.md#slow-models-on-a-private-network), check the attempt and shutdown limits before starting.
 
 ```bash
-docker compose -f compose.yaml -f compose.ca.yaml --profile workers config --images
-docker compose -f compose.yaml -f compose.ca.yaml --profile workers up -d --pull never
+bash scripts/prepare.sh
+docker compose -f compose.yaml -f compose.ca.yaml config --images
+docker compose -f compose.yaml -f compose.ca.yaml up -d --pull never
 ```
 
 ## 4. Configure (`.env` + two YAML files + `opensandbox.toml`)
@@ -197,11 +198,14 @@ the full field reference and examples.
 
 ## 5. Up / down / logs
 
+The installer runs `scripts/prepare.sh` with OpenSSL to add the broker password and the SHA-256 digest of the initial owner key to `.env`. Retrieve the key privately from `deploy/docker-compose/.setup-key` (mode 0600), use it in single-tenant setup, then remove that file. Keep `.env`. Repeat installs preserve existing credentials and setup state. Set `PULL_POLICY=never` for preloaded images.
+
 ```bash
 # bring up (also pulls the latest tags; includes Tempo unless TEMPO_ENABLED=false)
 deploy/docker-compose/scripts/up.sh
 
 # equivalent raw compose (always pass both files for the default install)
+bash deploy/docker-compose/scripts/prepare.sh
 docker compose -f deploy/docker-compose/compose.yaml \
   -f deploy/docker-compose/compose.tempo.yaml up -d
 

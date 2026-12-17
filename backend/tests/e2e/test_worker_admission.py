@@ -38,7 +38,6 @@ async def test_worker_outage_bounds_new_work_but_allows_retries_and_reads(
     member_client: tuple[httpx.AsyncClient, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client, workspace = member_client
-    monkeypatch.setitem(config.multi_agent, "workspace_ids", [workspace])
     monkeypatch.setitem(config.multi_agent, "max_queued_per_workspace", 1)
     base = f"/api/v1/ws/{workspace}/conversations"
     paths = []
@@ -56,6 +55,9 @@ async def test_worker_outage_bounds_new_work_but_allows_retries_and_reads(
     winner = next(i for i, response in enumerate(responses) if response.status_code == 200)
     retry = await client.post(f"{paths[winner]}/messages", json=bodies[winner])
     assert retry.json() == responses[winner].json()
-    assert (await client.get(f"{paths[winner]}/bootstrap")).status_code == 200
+    snapshot = (await client.get(f"{paths[winner]}/bootstrap")).json()
+    assert snapshot["tasks"][0]["queue_wait"] == "dispatcher"
+    task_path = f"/api/v1/ws/{workspace}/tasks/{retry.json()['task_id']}"
+    assert (await client.get(task_path)).json()["queue_wait"] == "dispatcher"
     stop = await client.post(f"{paths[winner]}/cancel", json={"run_id": retry.json()["run_id"]})
     assert stop.status_code == 202
