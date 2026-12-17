@@ -63,11 +63,19 @@ class ReadResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
     result_ref: str = Field(min_length=1, max_length=20, pattern=r"^[a-zA-Z0-9-]+$")
     offset: int = Field(default=0, ge=0)
+    deliver_original: bool = Field(
+        default=False,
+        strict=True,
+        description="Autonomous only. Finish with this exact result and its file versions.",
+    )
 
 
 class PlanStep(Assignment):
     reason: str = Field(default="", max_length=500, description="Public reason for this step")
     required: bool = Field(default=True, strict=True)
+    replaces: str | None = Field(
+        default=None, max_length=20, description="Failed read-only task this lookup replaces"
+    )
 
 
 class DelegateTask(PlanStep):
@@ -156,6 +164,7 @@ def collaboration_tools(lease: ExecutionLease, snapshot: LLMSnapshot) -> list[Ag
                         external=kind == "external",
                         reason=step.reason,
                         required=step.required,
+                        replaces=step.replaces,
                     )
                     child_id = child["task_id"]
                     aliases[f"${len(children)}"] = child_id
@@ -167,10 +176,10 @@ def collaboration_tools(lease: ExecutionLease, snapshot: LLMSnapshot) -> list[Ag
                 source.intent = {**source.intent, "awaited_task_ids": pending}
                 terminate = bool(pending)
             else:
-                if args.additional_steps:
+                if args.additional_steps or args.replaces:
                     raise PermissionError("Batch delegation requires autonomous mode")
                 job = args.model_dump(
-                    exclude={"wake_on_result", "reason", "required", "additional_steps"}
+                    exclude={"wake_on_result", "reason", "required", "additional_steps", "replaces"}
                 )
                 for gate in ("start_after", "submit_after"):
                     job[gate] = sorted(set(job[gate]))
@@ -218,6 +227,14 @@ def result_tool(lease: ExecutionLease) -> AgentTool[ReadResult]:
             scope, task = await owned(db, lease, tool="read_task_result")
             try:
                 result = await authorized_result(scope, args.result_ref, task)
+                if args.deliver_original:
+                    _, source = await scope.load(task.id)
+                    if not source.autonomous or source.awaiting_result:
+                        raise PermissionError(
+                            "Original delivery requires a settled autonomous goal"
+                        )
+                    source.intent = {**source.intent, "deliver_original": args.result_ref}
+                    return AgentToolResult(content=[TextContent(text="{}")], terminate=True)
             except HTTPException as exc:
                 if exc.status_code != 404:
                     raise

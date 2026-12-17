@@ -32,6 +32,9 @@ class ResultEnvelope(BaseModel):
     producer: ResultProducer
     validation: ResultValidation
     artifacts: list[FileReference]
+    sources: list[str] = Field(default_factory=list)
+    original: str | None = None
+    unmet_requirements: list[str] = Field(default_factory=list)
 
 
 class TextResult(ResultEnvelope):

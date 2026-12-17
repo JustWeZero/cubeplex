@@ -570,6 +570,8 @@ async def test_direct_supervisor_delegates_to_workspace_preset(
     calls: list[str] = []
 
     def respond(messages: Any, model: Any, prompt: str, tools: Any) -> Any:
+        if failure:
+            return faux_assistant_message("Operation not performed")
         if len(calls) == (1 if autonomous else 2):
             assert "Check inventory" in prompt and "New instructions" not in prompt
         calls.append(model.id)
@@ -592,7 +594,7 @@ async def test_direct_supervisor_delegates_to_workspace_preset(
             )
         if autonomous and len(calls) == 5:
             assert "17 units" in str(messages[-1])
-            return faux_assistant_message("Available: 17")
+            return faux_assistant_message(f"Available: 17\n{root['task_id']}\n{root['run_id']}")
         return faux_assistant_message(
             "17 units" if len(calls) == (2 if autonomous else 3) else "intermediate"
         )
@@ -628,6 +630,11 @@ async def test_direct_supervisor_delegates_to_workspace_preset(
             await finish_parent()
         resumed = (await member.get(path + "/tasks/" + root["task_id"])).json()
         assert resumed["status"] == "queued" and resumed["attempt_id"] != lease.attempt_id
+        await execute_step(await claim(session_factory, resumed["attempt_id"]))
+        final = (await member.get(path + "/tasks/" + root["task_id"])).json()
+        assert final["status"] == "failed"
+        assert final["business_status"] == "failed" and not final["final_result_ref"]
+        assert final["unmet_requirements"] == ["count stock"]
         return
     await execute_step(await claim(session_factory, root["attempt_id"]))
     graph = (await member.get(url + "/bootstrap")).json()
@@ -654,6 +661,11 @@ async def test_direct_supervisor_delegates_to_workspace_preset(
         await execute_step(await claim(session_factory, queued["attempt_id"]))
         final = (await member.get(task_url)).json()
         assert final["status"] == "completed" and final["result"] == "Available: 17"
+        assert final["final_result_ref"] == final["result_ref"]
+        result = (await member.get(path + "/results/" + final["result_ref"])).json()
+        assert result["sources"] == [
+            (await member.get(path + "/tasks/" + child["task_id"])).json()["result_ref"]
+        ]
         history = (await member.get(task_url + "/timeline")).json()
         assert history["history_complete"]
         start = next(
@@ -1268,7 +1280,9 @@ async def autonomous_root(
     return url, workers, root["task_id"]
 
 
+@pytest.mark.parametrize("failed", [False, True])
 async def test_parallel_plan(
+    failed: bool,
     four_layer_admin_and_member: Pair,
     autonomous_root: tuple[str, list[str], str],
     session_factory: async_sessionmaker[AsyncSession],
@@ -1324,6 +1338,18 @@ async def test_parallel_plan(
     await finish(await start(staged))
     assert (await view(staged))["status"] == "preparing"
     assert (await view(dependent))["status"] == "blocked"
+    if failed:
+        async with session_factory.begin() as db:
+            assert await ExecutionAttemptRepository(db).finish(quick, "failed")
+        assert (await view(staged))["status"] == "failed"
+        assert (await view(dependent))["status"] == "failed"
+        assert (await view(slow))["status"] == "running"
+        await finish(outstanding)
+        for _ in range(4):
+            if (await view(root))["status"] == "queued":
+                await finish(await start(root))
+        assert (await view(root))["status"] == "failed"
+        return
     await finish(quick)
     assert (await view(staged))["status"] == "completed"
     assert (await view(slow))["status"] == "running"
@@ -1343,7 +1369,97 @@ async def test_parallel_plan(
     # Staged and fast can share the first queued decision only within 300 ms.
     if (await view(root))["status"] == "queued":
         await finish(await start(root))
-    assert (await view(root))["status"] == "completed"
+    # The worker leases finished, but none supplied business data or a file.
+    empty = await view(root)
+    assert empty["status"] == "failed" and empty["final_result_ref"] is None
+
+
+@pytest.mark.parametrize("replace", [False, True])
+async def test_original_delivery_after_failed_lookup(
+    four_layer_admin_and_member: Pair,
+    autonomous_root: tuple[str, list[str], str],
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    replace: bool,
+) -> None:
+    from typing import Any
+
+    from cubeloop.providers.faux import FauxProvider, faux_assistant_message
+
+    from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
+    from cubeplex.workers.step import execute_step
+    from tests.e2e.test_supervisor_delivery import call, claim, tools_for
+
+    (_, ws, _), (member, _, _) = four_layer_admin_and_member
+    url, workers, root = autonomous_root
+    base = f"/api/v1/ws/{ws}"
+    original = '{"amount":17.00,"voucher":"007"}'
+
+    def provider(*args: Any, **kwargs: Any) -> FauxProvider:
+        faux = FauxProvider(provider_id="test")
+        faux.set_responses([faux_assistant_message(original)])
+        return faux
+
+    monkeypatch.setattr("cubeplex.llm.builder.build_provider", provider)
+
+    async def view(task: str) -> dict[str, Any]:
+        row: dict[str, Any] = (await member.get(f"{base}/tasks/{task}")).json()
+        return row
+
+    async def delegate(agent: str, **kwargs: Any) -> str:
+        lease = await claim(session_factory, (await view(root))["attempt_id"])
+        tools = await tools_for(session_factory, member, lease)
+        child = await call(tools["delegate_task"], agent_id=agent, content="lookup", **kwargs)
+        async with session_factory.begin() as db:
+            assert await ExecutionAttemptRepository(db).finish(lease, "completed")
+        return str(child["task_id"])
+
+    failed = await delegate(workers[0], reason="Stock")
+    owned = await claim(session_factory, (await view(failed))["attempt_id"])
+    async with session_factory.begin() as db:
+        repo = ExecutionAttemptRepository(db)
+        assert await repo.start(owned)
+        assert await repo.finish(owned, "failed")
+    child = await delegate(workers[1], **({"replaces": failed} if replace else {}))
+    await execute_step(await claim(session_factory, (await view(child))["attempt_id"]))
+    source = (await view(child))["result_ref"]
+    lease = await claim(session_factory, (await view(root))["attempt_id"])
+    from cubeloop.providers.faux import faux_tool_call
+
+    def deliver(*args: Any, **kwargs: Any) -> FauxProvider:
+        faux = FauxProvider(provider_id="test")
+        args_dict = {"result_ref": source, "deliver_original": True}
+        faux.set_responses(
+            [
+                faux_assistant_message(
+                    faux_tool_call("read_task_result", args_dict), stop_reason="tool_use"
+                )
+            ]
+        )
+        return faux
+
+    monkeypatch.setattr("cubeplex.llm.builder.build_provider", deliver)
+    await execute_step(lease)
+    result = await view(root)
+    assert result["status"] == ("completed" if replace else "failed")
+    assert result["business_status"] == ("completed" if replace else "partial")
+    assert result["unmet_requirements"] == ([] if replace else ["Stock"])
+    assert result["result_ref"] == (result["final_result_ref"] if replace else None)
+    delivery = (await member.get(f"{base}/results/{result['final_result_ref']}")).json()
+    assert delivery["sources"] == [source]
+    assert delivery["original"] == original
+    assert delivery["data"]["voucher"] == "007"
+    history = (await member.get(url + "/bootstrap")).json()["messages"]
+    reply = [m for m in history if m["role"] == "assistant"]
+    assert len(reply) == 1 and original in reply[0]["content"][0]["text"]
+    assert "read_task_result" not in str(reply) and source not in str(reply)
+    if not replace:
+        assert "Stock" in str(reply)
+    (admin, _, _), _ = four_layer_admin_and_member
+    revoked = {"enabled": False, "allowed_user_ids": [], "allowed_tools": []}
+    assert (await admin.put(f"{base}/agents/{workers[1]}/policy", json=revoked)).is_success
+    assert (await member.get(f"{base}/results/{result['final_result_ref']}")).status_code == 404
+    assert original not in str((await member.get(url + "/bootstrap")).json())
 
 
 async def test_replan_from_delivered_receipts(

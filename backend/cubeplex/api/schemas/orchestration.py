@@ -137,6 +137,9 @@ class TaskOut(BaseModel):
     session_id: str
     agent_id: str = Field(description="supervisor or a published specialist ID.")
     status: AttemptStatus
+    business_status: str | None = None
+    final_result_ref: str | None = None
+    unmet_requirements: list[str] = Field(default_factory=list)
     queue_wait: Literal["dispatcher", "broker", "worker"] | None = None
     goal: str
     reason: str | None = None
