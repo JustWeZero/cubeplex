@@ -121,11 +121,18 @@ export function InputBar({
   const steer = useMessageStore((s) => s.steer)
   const appendHistoryMessage = useMessageStore((s) => s.appendHistoryMessage)
   const { workspaceId } = useWorkspaceContext()
-  const last = useMessageStore((s) =>
-    multiAgent && !onSubmit && conversationId
-      ? s.executions[conversationId]?.roots.at(-1)
-      : undefined,
-  )
+  const last = useMessageStore((s) => {
+    if (!multiAgent || onSubmit || !conversationId) return undefined
+    const execution = s.executions[conversationId]
+    // The run list also includes delegated workers. Only user targets carry forward.
+    if (!execution?.tasks?.length) return execution?.roots.at(-1)
+    const roots = new Set(
+      execution.tasks
+        .filter((task) => task.task_id === task.root_task_id && !task.inbox_summary)
+        .map((task) => task.task_id),
+    )
+    return execution.roots.findLast((run) => run.task_id && roots.has(run.task_id))
+  })
   const picker = useAgentTarget(
     multiAgent ? workspaceId : null,
     onSubmit ? undefined : conversationId,

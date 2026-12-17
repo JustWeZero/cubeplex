@@ -18,6 +18,7 @@ async def test_independent_goals(
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     base = f"/api/v1/ws/{ws}"
     worker = await publish_test_worker(ws)
+    availability = await publish_test_worker(ws)
     created = await create_worker_conversation(member, base + "/conversations", autonomous=True)
     conv = base + "/conversations/" + created.json()["id"]
 
@@ -95,7 +96,7 @@ async def test_independent_goals(
             quote,
             faux_assistant_message(
                 faux_tool_call(
-                    "delegate_task", {"agent_id": worker, "content": "Check availability"}
+                    "delegate_task", {"agent_id": availability, "content": "Check availability"}
                 ),
                 stop_reason="tool_use",
             ),
