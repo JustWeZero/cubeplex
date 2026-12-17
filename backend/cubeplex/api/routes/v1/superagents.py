@@ -340,6 +340,7 @@ async def workers(ctx: Member, s: Local, agent_id: str) -> list[Data]:
             }
         )
         if agent.kind == "external":
+            result[-1].update(await s.a2a_details(agent, data))
             result[-1].update(
                 await s.roles.workflow_inputs(
                     s.actor, data["connection_id"], bool(agent.source_agent_id)

@@ -392,10 +392,11 @@ it('opens published candidates for members without loading or mutating a draft',
       return Response.json([
         {
           id: 'w',
-          kind: 'native',
+          kind: 'external',
           name: 'Worker',
           description: 'Write articles',
           input_fields: ['topic'],
+          a2a: { skills: ['calculate'], inputs: ['text/plain'], outputs: ['application/json'] },
         },
       ])
     return Response.json([])
@@ -407,7 +408,9 @@ it('opens published candidates for members without loading or mutating a draft',
   )
   fireEvent.click(await screen.findByRole('button', { name: 'List' }))
   fireEvent.click(screen.getByRole('button', { name: 'Worker' }))
-  expect(screen.getByText(/topic/)).toBeTruthy()
+  expect(screen.getByText(/topic.*text\/plain/)).toBeTruthy()
+  expect(screen.getByText(/application\/json/)).toBeTruthy()
+  expect(screen.getByText(/calculate/)).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Remove Worker' })).toBeNull()
   expect(calls.filter((url) => url.includes('/superagents'))).toEqual([
     'GET /api/v1/ws/reader/superagents',

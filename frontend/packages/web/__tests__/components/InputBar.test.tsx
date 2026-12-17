@@ -8,6 +8,7 @@ import { ApiError } from '@cubeplex/core'
 import { toast } from 'sonner'
 
 const storeMocks = vi.hoisted(() => ({
+  fetchSuperagentModels: vi.fn(),
   send: vi.fn(),
   loadMessages: vi.fn(),
   steer: vi.fn(),
@@ -52,6 +53,7 @@ vi.mock('@cubeplex/core', () => ({
   createApiClient: () => ({
     setWorkspaceId: storeMocks.setWorkspaceId,
   }),
+  fetchSuperagentModels: storeMocks.fetchSuperagentModels,
   compactConversation: storeMocks.compactConversation,
   useAuthStore: () => 'user',
   useMessageStore: (
@@ -535,3 +537,36 @@ it('keeps new goals addressed to the supervisor during delegation', () => {
   const target = screen.getByRole('combobox', { name: en.specialists.role }) as HTMLSelectElement
   expect(target.value).toBe('')
 })
+
+it.each([true, false])(
+  'checks the supervisor model after loading (available=%s)',
+  async (available) => {
+    const model = { provider_id: 'p', model_id: 'm' }
+    const assistant = {
+      id: `writer-${available}`,
+      name: 'Writer',
+      active_revision_id: 'rev',
+      available: true,
+      is_default: true,
+      model,
+    }
+    let finish!: () => void
+    storeMocks.fetchSuperagentModels.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () =>
+          resolve(available ? [{ ...model, provider_name: 'P', display_name: 'M' }] : [])
+      }),
+    )
+    renderWithIntl(<InputBar multiAgent assistant={assistant} />)
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'hello' } })
+    const picker = screen.getByRole('combobox', { name: en.home.directModel })
+    expect(picker).toHaveDisplayValue(en.chat.modelPicker.loading)
+    expect(screen.getByTestId('send-button')).toBeDisabled()
+
+    finish()
+    await waitFor(() =>
+      expect(picker).toHaveDisplayValue(available ? 'P · M' : en.home.missingModel),
+    )
+    expect(screen.getByTestId('send-button')).toHaveProperty('disabled', !available)
+  },
+)
