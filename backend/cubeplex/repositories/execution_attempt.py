@@ -63,6 +63,15 @@ class ExecutionAttemptRepository:
         await self.db.flush()
 
     async def _event(self, attempt: ExecutionAttempt, actor: str) -> None:
+        if (
+            attempt.status in {"failed", "cancelled"}
+            and attempt.task_id
+            and attempt.intent.get("autonomous")
+        ):
+            from cubeplex.services.orchestration.wake import resume_failure
+
+            await self.db.flush()
+            await resume_failure(self.db, attempt.task_id)
         if attempt.status == "completed" and attempt.awaiting_result:
             from cubeplex.services.orchestration.wake import resume_pending
 

@@ -25,6 +25,40 @@ from cubeplex.services.orchestration.inbox import visible
 from cubeplex.services.orchestration.tasks import enqueue_attempt
 
 
+async def resume_failure(db: AsyncSession, child_id: str) -> None:
+    """A failed attempt has no result publication. Both finish paths hold the actor lock."""
+    child = await db.get(AgentTask, child_id)
+    if not child or not child.parent_task_id:
+        return
+    owner = await db.get(AgentTask, child.parent_task_id)
+    if not owner or owner.cancelled or owner.root_task_id != child.root_task_id:
+        return
+    target = await visible(db, owner, owner.id)
+    if (
+        not target
+        or not target.awaiting_result
+        or target.status != "completed"
+        or target.intent["awaited_task_id"] != child.id
+    ):
+        return
+    source = await db.get(ExecutionAttempt, child.attempt_id)
+    if not source or source.status not in {"failed", "cancelled"}:
+        return
+    service = ConversationExecutionService(db, org_id=owner.org_id, workspace_id=owner.workspace_id)
+    try:
+        previous = await service.lock_live_admission(target.admission_id)
+    except (LookupError, ExecutionRevokedError):
+        return
+    intent = {
+        **target.intent,
+        "receipt": source.id,
+        "child_failure": source.status,
+        "attachment_ids": [],
+    }
+    del intent["awaited_task_id"]
+    await enqueue_attempt(db, owner, target, previous, intent, "inbox", source.id)
+
+
 async def resume_pending(db: AsyncSession, attempt: ExecutionAttempt) -> None:
     # The child can commit before the supervisor has released its lease.
     await db.flush()
@@ -39,6 +73,7 @@ async def resume_pending(db: AsyncSession, attempt: ExecutionAttempt) -> None:
     )
     for delivery, message in rows:
         await schedule(db, delivery, message)
+    await resume_failure(db, attempt.intent["awaited_task_id"])
 
 
 async def schedule(db: AsyncSession, delivery: AgentDelivery, message: AgentMessage) -> None:
@@ -80,6 +115,7 @@ async def schedule(db: AsyncSession, delivery: AgentDelivery, message: AgentMess
             return
         intent = {**target.intent, "receipt": delivery.id, "attachment_ids": []}
         del intent["awaited_task_id"]
+        intent.pop("child_failure", None)
         resumed = await enqueue_attempt(db, owner, target, previous, intent, "inbox", delivery.id)
         delivery.checkpoint_attempt_id = resumed.id
         return

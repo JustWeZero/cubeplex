@@ -103,6 +103,11 @@ class InstanceCompaction(CompactionMiddleware):
 
 async def turn_content(db: AsyncSession, attempt: ExecutionAttempt, actor: str) -> str:
     content = str(attempt.intent["content"])
+    if attempt.autonomous and attempt.intent.get("child_failure"):
+        return (
+            f"The delegated task ended with status {attempt.intent['child_failure']}. "
+            "There is no result. Explain the missing evidence or choose another specialist."
+        )
     if attempt.autonomous and attempt.intent.get("receipt"):
         return (
             "Call read_task_inbox then read_task_result to answer the original goal. "

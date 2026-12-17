@@ -520,9 +520,12 @@ async def test_pinned_conversation(
             await load_snapshot_and_release(db, retried.org_id, backend, selected=selected)
 
 
-@pytest.mark.parametrize("autonomous", [False, True])
+@pytest.mark.parametrize(
+    "autonomous,failure", [(False, ""), (True, ""), (True, "early"), (True, "late")]
+)
 async def test_direct_supervisor_delegates_to_workspace_preset(
     autonomous: bool,
+    failure: str,
     four_layer_admin_and_member: Pair,
     model: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
@@ -600,6 +603,32 @@ async def test_direct_supervisor_delegates_to_workspace_preset(
         return faux
 
     monkeypatch.setattr("cubeplex.llm.builder.build_provider", provider)
+    if failure:
+        from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
+        from tests.e2e.test_supervisor_delivery import call, tools_for
+
+        lease = await claim(session_factory, root["attempt_id"])
+        tools = await tools_for(session_factory, member, lease)
+        delegated = await call(tools["delegate_task"], agent_id=worker, content="count stock")
+        child_url = path + "/tasks/" + delegated["task_id"]
+        child_attempt = (await member.get(child_url)).json()["attempt_id"]
+
+        async def finish_parent() -> None:
+            async with session_factory.begin() as db:
+                assert await ExecutionAttemptRepository(db).finish(lease, "completed")
+
+        if failure == "late":
+            await finish_parent()
+        owned = await claim(session_factory, child_attempt)
+        async with session_factory.begin() as db:
+            repo = ExecutionAttemptRepository(db)
+            assert await repo.start(owned)
+            assert await repo.finish(owned, "failed")
+        if failure == "early":
+            await finish_parent()
+        resumed = (await member.get(path + "/tasks/" + root["task_id"])).json()
+        assert resumed["status"] == "queued" and resumed["attempt_id"] != lease.attempt_id
+        return
     await execute_step(await claim(session_factory, root["attempt_id"]))
     graph = (await member.get(url + "/bootstrap")).json()
     (child,) = [t for t in graph["tasks"] if t["parent_task_id"] == root["task_id"]]
