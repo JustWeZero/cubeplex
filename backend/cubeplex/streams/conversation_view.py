@@ -159,6 +159,15 @@ class ConversationView:
                         }.items()
                     ],
                 }
+            current = {t["attempt_id"]: t for t in tasks}
+            autonomous_ids = {a.id for a in attempts if a.autonomous}
+            roots = [
+                {**root, "status": current[root["attempt_id"]]["status"]}
+                if root["attempt_id"] in autonomous_ids
+                else root
+                for root in roots
+                if root["attempt_id"] not in autonomous_ids or root["attempt_id"] in current
+            ]
             history = await load_history_window(
                 session,
                 self.conversation_id,
@@ -174,6 +183,7 @@ class ConversationView:
                 if row.status in {"queued", "running"}
                 and row.task_id not in children
                 and not row.intent.get("inbox_for")
+                and not row.intent.get("receipt")
             ]
             if uncommitted:
                 recorded = set(

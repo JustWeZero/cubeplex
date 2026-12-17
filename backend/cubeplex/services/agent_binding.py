@@ -113,9 +113,6 @@ async def bind_instance(
         except ValueError as exc:
             raise LookupError("Assistant or worker unavailable") from exc
     if agent_id == "supervisor" and profile:
-        # Never enqueue an autonomous root for a legacy execution worker.
-        if profile.snapshot.get("dispatch_mode") == "autonomous":
-            raise ExecutionConflictError("Autonomous dispatch is not available yet")
         revision = profile
         prompt = profile.snapshot["system_prompt"]
     elif agent_id == "supervisor":

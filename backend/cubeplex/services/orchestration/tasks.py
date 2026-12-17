@@ -34,7 +34,13 @@ def describe(task: AgentTask, attempt: ExecutionAttempt) -> dict[str, Any]:
         "session_id": attempt.session_id,
         "agent_id": attempt.agent_id,
         "external": "external_operation" in attempt.intent,
-        "status": "cancelled" if task.cancelled else attempt.status,
+        "status": "cancelled"
+        if task.cancelled
+        else (
+            "running"
+            if attempt.awaiting_result and attempt.status == "completed"
+            else attempt.status
+        ),
         "queue_wait": None,
         "inbox_summary": bool(attempt.intent.get("inbox_for")),
         "goal": "" if attempt.intent.get("inbox_for") else attempt.intent["content"],

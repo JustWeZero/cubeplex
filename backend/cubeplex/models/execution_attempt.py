@@ -46,6 +46,18 @@ class ExecutionAttempt(CubeplexBase, OrgScopedMixin, table=True):
     )
 
     @property
+    def autonomous(self) -> bool:
+        return bool(
+            self.is_supervisor
+            and self.intent.get("autonomous")
+            and not self.intent.get("inbox_for")
+        )
+
+    @property
+    def awaiting_result(self) -> bool:
+        return self.autonomous and bool(self.intent.get("awaited_task_id"))
+
+    @property
     def definition_id(self) -> str:
         """Supervisor is a routing alias. Its capabilities belong to the bound profile."""
         if self.is_supervisor:

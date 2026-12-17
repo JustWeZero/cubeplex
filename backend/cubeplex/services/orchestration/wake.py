@@ -25,6 +25,22 @@ from cubeplex.services.orchestration.inbox import visible
 from cubeplex.services.orchestration.tasks import enqueue_attempt
 
 
+async def resume_pending(db: AsyncSession, attempt: ExecutionAttempt) -> None:
+    # The child can commit before the supervisor has released its lease.
+    await db.flush()
+    rows = await db.execute(
+        select(AgentDelivery, AgentMessage)
+        .join(AgentMessage, col(AgentMessage.id) == AgentDelivery.message_id)
+        .where(
+            AgentDelivery.recipient_task_id == attempt.task_id,
+            AgentMessage.source_task_id == attempt.intent["awaited_task_id"],
+            col(AgentDelivery.checkpoint_attempt_id).is_(None),
+        )
+    )
+    for delivery, message in rows:
+        await schedule(db, delivery, message)
+
+
 async def schedule(db: AsyncSession, delivery: AgentDelivery, message: AgentMessage) -> None:
     """The caller serializes the actor with cancellation and claim."""
     owner = await db.get(AgentTask, delivery.recipient_task_id)
@@ -53,6 +69,19 @@ async def schedule(db: AsyncSession, delivery: AgentDelivery, message: AgentMess
         previous = await service.lock_live_admission(target.admission_id)
         await service.lock_live_admission(source.admission_id)
     except (LookupError, ExecutionRevokedError):
+        return
+    if target.autonomous:
+        if (
+            target.intent.get("awaited_task_id") != origin.id
+            or origin.parent_task_id != owner.id
+            or message.client_message_id != f"result:{source.id}"
+            or not origin.result_ref
+        ):
+            return
+        intent = {**target.intent, "receipt": delivery.id, "attachment_ids": []}
+        del intent["awaited_task_id"]
+        resumed = await enqueue_attempt(db, owner, target, previous, intent, "inbox", delivery.id)
+        delivery.checkpoint_attempt_id = resumed.id
         return
     queued = await db.scalar(
         select(ExecutionAttempt)

@@ -520,7 +520,9 @@ async def test_pinned_conversation(
             await load_snapshot_and_release(db, retried.org_id, backend, selected=selected)
 
 
+@pytest.mark.parametrize("autonomous", [False, True])
 async def test_direct_supervisor_delegates_to_workspace_preset(
+    autonomous: bool,
     four_layer_admin_and_member: Pair,
     model: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
@@ -534,7 +536,7 @@ async def test_direct_supervisor_delegates_to_workspace_preset(
     from cubeplex.workers.step import execute_step
     from tests.e2e.test_supervisor_delivery import claim
 
-    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    (admin, ws, _), (member, _, actor) = four_layer_admin_and_member
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     path = f"/api/v1/ws/{ws}"
     draft = {"name": "Warehouse", "model_id": "pro", "system_prompt": "Check inventory"}
@@ -543,13 +545,21 @@ async def test_direct_supervisor_delegates_to_workspace_preset(
     agent = await publish(
         admin,
         path + "/superagents",
-        {"name": "Dispatcher", "system_prompt": "Dispatch", "model": model, "worker_ids": [worker]},
+        {
+            "name": "Dispatcher",
+            "system_prompt": "Dispatch",
+            "model": model,
+            "worker_ids": [worker],
+            "dispatch_mode": "autonomous" if autonomous else "summary_only",
+        },
     )
     conv = await member.post(path + f"/conversations?multi_agent=true&superagent_id={agent['id']}")
     url = path + f"/conversations/{conv.json()['id']}"
-    root = (
-        await member.post(url + "/messages", json={"content": "check", "client_message_id": "main"})
-    ).json()
+    sent = await member.post(
+        url + "/messages", json={"content": "check", "client_message_id": "main"}
+    )
+    assert sent.is_success, sent.text
+    root = sent.json()
     role_path = f"{path}/agents/{worker}"
     updated = {**draft, "system_prompt": "New instructions"}
     assert (await admin.put(role_path + "/draft", json=updated)).is_success
@@ -557,7 +567,7 @@ async def test_direct_supervisor_delegates_to_workspace_preset(
     calls: list[str] = []
 
     def respond(messages: Any, model: Any, prompt: str, tools: Any) -> Any:
-        if len(calls) == 2:
+        if len(calls) == (1 if autonomous else 2):
             assert "Check inventory" in prompt and "New instructions" not in prompt
         calls.append(model.id)
         if len(calls) == 1:
@@ -565,18 +575,85 @@ async def test_direct_supervisor_delegates_to_workspace_preset(
                 faux_tool_call("delegate_task", {"agent_id": worker, "content": "count stock"}),
                 stop_reason="tool_use",
             )
-        return faux_assistant_message("done")
+        if autonomous and len(calls) == 3:
+            return faux_assistant_message(
+                faux_tool_call("read_task_inbox", {}), stop_reason="tool_use"
+            )
+        if autonomous and len(calls) == 4:
+            import json
+
+            message = json.loads(messages[-1].content[0].text)[0]
+            return faux_assistant_message(
+                faux_tool_call("read_task_result", {"result_ref": message["result_ref"]}),
+                stop_reason="tool_use",
+            )
+        if autonomous and len(calls) == 5:
+            assert "17 units" in str(messages[-1])
+            return faux_assistant_message("Available: 17")
+        return faux_assistant_message(
+            "17 units" if len(calls) == (2 if autonomous else 3) else "intermediate"
+        )
 
     def provider(*args: Any, **kwargs: Any) -> FauxProvider:
         faux = FauxProvider(provider_id="test")
-        faux.set_responses([respond, respond])
+        faux.set_responses([respond, respond, respond])
         return faux
 
     monkeypatch.setattr("cubeplex.llm.builder.build_provider", provider)
     await execute_step(await claim(session_factory, root["attempt_id"]))
     graph = (await member.get(url + "/bootstrap")).json()
     (child,) = [t for t in graph["tasks"] if t["parent_task_id"] == root["task_id"]]
+    task_url = path + "/tasks/" + root["task_id"]
+    if autonomous:
+        current = (await member.get(task_url)).json()
+        assert current["status"] == "running" and not current["result_ref"]
+        assert any(r["task_id"] == root["task_id"] for r in graph["active_runs"])
+        assert "intermediate" not in str(graph["messages"])
+        overview = (await member.get(url + "/graph")).json()
+        assert (
+            next(t for t in overview["tasks"] if t["task_id"] == root["task_id"])["status"]
+            == "running"
+        )
+        assert (
+            next(a for a in overview["attempts"] if a["attempt_id"] == root["attempt_id"])["status"]
+            == "completed"
+        )
     await execute_step(await claim(session_factory, child["attempt_id"]))
+    if autonomous:
+        queued = (await member.get(task_url)).json()
+        assert queued["status"] == "queued"
+        await execute_step(await claim(session_factory, queued["attempt_id"]))
+        final = (await member.get(task_url)).json()
+        assert final["status"] == "completed" and final["result"] == "Available: 17"
+        assert (await member.get(path + "/results/" + final["result_ref"])).json()[
+            "data"
+        ] == "Available: 17"
+        view = (await member.get(url + "/bootstrap")).json()
+        assert not view["active_runs"]
+        assert len(view["messages"]) == 2 and "Available: 17" in str(view["messages"])
+        import json
+
+        from cubeplex.auth.dependencies import request_context
+        from cubeplex.models import User
+        from cubeplex.streams.conversation_view import ConversationView
+
+        async with session_factory() as db:
+            user = await db.get(User, actor)
+            assert user
+            events = ConversationView(conv.json()["id"], await request_context(ws, user, db))
+        finished = []
+        async for frame in events.stream(0):
+            if frame.startswith(":"):
+                break
+            event = json.loads(frame.split("data: ")[1])
+            if event["task_id"] == root["task_id"] and event["type"] in {
+                "run_completed",
+                "run_failed",
+                "run_cancelled",
+            }:
+                finished.append((event["type"], event["attempt_id"]))
+        assert finished == [("run_completed", final["attempt_id"])]
+        return
     assert calls[:2] == ["same", "same"]
     import os
 
@@ -1067,8 +1144,9 @@ async def test_dispatch_version(
         created_chat = await admin.post(f"{conv}?multi_agent=true&superagent_id={created['id']}")
         url = f"{conv}/{created_chat.json()['id']}/messages"
         goal = {"client_message_id": "one", "content": "Write"}
-        blocked = await admin.post(url, json=goal)
-        assert blocked.status_code == 409, blocked.text
+        accepted = await admin.post(url, json=goal)
+        assert accepted.status_code == 200, accepted.text
+        goal["client_message_id"] = "two"
     restore = f"{path}/revisions/{live['active_revision_id']}/restore"
     for stale in (
         await admin.post(path + "/publish", headers=match),

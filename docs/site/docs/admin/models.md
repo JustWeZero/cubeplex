@@ -173,7 +173,7 @@ PATCH `/{entry_id}` with a new `secret_value` to rotate a local value, or DELETE
 
 ## Publish and distribute SuperAgents
 
-New SuperAgents default to **Autonomous** (`dispatch_mode: autonomous`). Until the runtime supports autonomous tasks, new autonomous requests return 409. Choose **Delegate then summarize** (`summary_only`) for read-only summaries. Existing drafts, copies and restored revisions without a mode keep this behavior. Publishing affects new tasks. In-flight work keeps its revision.
+New SuperAgents default to **Autonomous** (`dispatch_mode: autonomous`). When the supervisor delegates to a native worker, the original task stays active while it waits. The supervisor resumes on receipt and publishes one final answer. The execution graph shows each attempt separately. Choose **Delegate then summarize** (`summary_only`) for read-only summaries. Existing drafts, copies and restored revisions without a mode keep this behavior. Publishing affects new tasks. In-flight work keeps its revision.
 
 Each new goal uses the current publication and your selected main model. It pins all eligible local Workers, including their tool lists, skill versions and model settings, before the first delegation. Changing your main model affects later goals only. A native Worker uses its own model or workspace preset. Permissions remain live. A changed connection target, protocol, identity or credential requires confirmation before sending. The task stores connection fingerprints and revision numbers without secrets. Remote services control their own configuration.
 

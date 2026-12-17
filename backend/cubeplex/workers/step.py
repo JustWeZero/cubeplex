@@ -208,7 +208,15 @@ async def _prompt(
             )
 
             tools.extend(collaboration_tools(lease, snap))
-            if attempt.intent.get("inbox_for"):
+            if attempt.autonomous:
+                tools = [
+                    tool
+                    for tool in tools
+                    if tool.name
+                    in {"list_agents", "delegate_task", "read_task_inbox", "read_task_result"}
+                ]
+                groups = []
+            elif attempt.intent.get("inbox_for"):
                 tools = summary_tools(tools)
                 groups = summary_groups(groups)
         using_evidence = False
@@ -259,7 +267,7 @@ async def _prompt(
             )
         async with asyncio.TaskGroup() as tasks:
             client = await stack.enter_async_context(worker_fragments.cache())
-            streaming = True
+            streaming = not attempt.intent.get("autonomous")
             buffered: list[str] = []
             last_flush = 0.0
 

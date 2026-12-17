@@ -63,6 +63,11 @@ class ExecutionAttemptRepository:
         await self.db.flush()
 
     async def _event(self, attempt: ExecutionAttempt, actor: str) -> None:
+        if attempt.status == "completed" and attempt.awaiting_result:
+            from cubeplex.services.orchestration.wake import resume_pending
+
+            await resume_pending(self.db, attempt)
+            return
         if attempt.status == "completed":
             from cubeplex.services.orchestration.dependencies import complete
 
@@ -128,6 +133,8 @@ class ExecutionAttemptRepository:
                 attempt.status = "cancelled"
             elif attempt.status in ("blocked", "preparing"):
                 attempt.status = "failed"
+            elif attempt.awaiting_result:
+                attempt.status = "completed"
             elif admission.run_started_at and await self.db.scalar(
                 text("""
                 SELECT completed_at FROM cubepi_runs

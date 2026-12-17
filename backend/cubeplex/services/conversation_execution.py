@@ -1298,6 +1298,11 @@ class ConversationExecutionService:
                 "superagent_id": conversation.superagent_id,
                 "profile_revision_id": binding.profile.id if binding.profile else None,
                 "previous_instance_id": binding.previous_instance_id,
+                "autonomous": bool(
+                    (supervisor or profile_revision_id)
+                    and binding.profile
+                    and binding.profile.snapshot.get("dispatch_mode") == "autonomous"
+                ),
                 "worker_revisions": binding.worker_revisions,
                 "connection_revisions": binding.connection_revisions,
                 "model": selection.model_dump(exclude_none=True) if selection else None,

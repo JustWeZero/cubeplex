@@ -117,6 +117,14 @@ def collaboration_tools(lease: ExecutionLease, snapshot: LLMSnapshot) -> list[Ag
     async def delegate(tool_call_id: str, args: DelegateTask, **kwargs: Any) -> AgentToolResult:
         async with async_session_maker.begin() as db:
             scope, task = await owned(db, lease)
+            _, source = await scope.load(task.id)
+            if source.awaiting_result:
+                raise PermissionError("A delegation is already pending")
+            if source.autonomous and not any(
+                worker.id == args.agent_id and worker.kind == "native"
+                for worker in await scope.workers(source)
+            ):
+                raise PermissionError("Autonomous delegation requires a native worker")
             # Model retries can assign new tool call IDs to the same work.
             job = args.model_dump(exclude={"wake_on_result"})
             for gate in ("start_after", "submit_after"):
@@ -124,10 +132,17 @@ def collaboration_tools(lease: ExecutionLease, snapshot: LLMSnapshot) -> list[Ag
             key = json.dumps([task.goal_revision, job], sort_keys=True).encode()
             body = Delegate(client_message_id=sha256(key).hexdigest(), **job)
             child = await handoff(scope, task.id, body, snapshot)
-            if args.wake_on_result:
+            if source.autonomous or args.wake_on_result:
                 await subscribe(scope, task.id, child["task_id"], "result", 0)
+            terminate = source.autonomous and child["status"] not in {
+                "completed",
+                "failed",
+                "cancelled",
+            }
+            if terminate:
+                source.intent = {**source.intent, "awaited_task_id": child["task_id"]}
         receipt = {key: child[key] for key in ("task_id", "agent_id", "status")}
-        return AgentToolResult(content=[TextContent(text=json.dumps(receipt))])
+        return AgentToolResult(content=[TextContent(text=json.dumps(receipt))], terminate=terminate)
 
     return [
         AgentTool(

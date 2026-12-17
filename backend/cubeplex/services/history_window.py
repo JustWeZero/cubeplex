@@ -88,7 +88,17 @@ async def load_history_window(
                        m.role,m.metadata,m.payload
                 FROM execution_attempts a
                 JOIN cubepi_messages m ON m.thread_id=a.session_id AND m.run_id=a.run_id
+                LEFT JOIN agent_tasks t ON t.id=a.task_id
                 WHERE a.conversation_id=:tid AND a.run_id=ANY(CAST(:runs AS text[]))
+                  AND (a.intent->>'autonomous' IS DISTINCT FROM 'true'
+                    OR (a.agent_id='supervisor' AND (
+                        (m.role='user' AND a.intent->>'receipt' IS NULL)
+                        OR (m.role='assistant' AND t.attempt_id=a.id
+                            AND t.result_ref IS NOT NULL AND a.status='completed'
+                            AND m.seq=(SELECT max(last.seq) FROM cubepi_messages last
+                                WHERE last.thread_id=m.thread_id AND last.run_id=m.run_id
+                                AND last.role='assistant'))
+                    )))
                   AND (m.role <> 'user' OR a.intent->>'inbox_for' IS NULL)
             ) visible WHERE TRUE
         """
