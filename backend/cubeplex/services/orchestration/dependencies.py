@@ -64,6 +64,8 @@ async def invalidate_waiters(db: AsyncSession, source: AgentTask) -> None:
         admission.run_finished_at = admission.run_terminal_at = datetime.now(UTC)
         admission.run_terminal_status = "failed"
         await changed(db, task, run)
+        if run.intent.get("supervisor_step"):
+            await invalidate_waiters(db, task)
 
 
 async def ready(db: AsyncSession, task: AgentTask, gates: dict[str, int]) -> bool:
@@ -137,10 +139,33 @@ async def complete(db: AsyncSession, attempt: ExecutionAttempt) -> None:
             if isinstance(content, str)
             else "\n".join(part["text"] for part in content if part.get("type") == "text")
         )
+    if attempt.intent.get("supervisor_step") and task.submit_after:
+        failed_gate = await db.scalar(
+            select(AgentTask.id)
+            .join(ExecutionAttempt, col(AgentTask.attempt_id) == ExecutionAttempt.id)
+            .where(
+                AgentTask.root_task_id == task.root_task_id,
+                col(AgentTask.id).in_(task.submit_after),
+                col(ExecutionAttempt.status).in_(("failed", "cancelled")),
+            )
+        )
+        if failed_gate:
+            from cubeplex.services.orchestration.wake import resume_failure
+
+            attempt.status = "failed"
+            task.result = None
+            await changed(db, task, attempt)
+            await resume_failure(db, task.id)
+            return
     if not await ready(db, task, task.submit_after):
         attempt.status = "preparing"
         return
     await db.flush()
+    if attempt.autonomous:
+        from cubeplex.services.orchestration.results import finalize
+
+        if not await finalize(db, task, attempt):
+            return
     await publish_result(db, task, attempt)
     pending = list(
         (

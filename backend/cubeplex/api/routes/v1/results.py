@@ -23,6 +23,7 @@ Member = Annotated[RequestContext, Depends(require_member)]
 @router.get(
     "/results/{result_id}",
     response_model=AgentResultOut,
+    response_model_exclude_unset=True,
     responses={**READ_ERRORS, 200: {"content": {"application/json": {"example": RESULT_EXAMPLE}}}},
 )
 async def result(result_id: str, ctx: Member) -> dict[str, Any]:

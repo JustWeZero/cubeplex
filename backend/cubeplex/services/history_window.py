@@ -83,9 +83,12 @@ async def load_history_window(
         # Each instance has its own checkpoint sequence. Merge only the actor's
         # admitted runs, keeping a conversation-wide cursor for backscroll.
         sql = """
-            SELECT seq,role,metadata,payload FROM (
+            SELECT seq,role,metadata,payload,answer,gaps FROM (
                 SELECT row_number() OVER (ORDER BY m.created_at,m.thread_id,m.seq) AS seq,
-                       m.role,m.metadata,m.payload
+                       m.role,m.metadata,m.payload,
+                       CASE WHEN m.role='assistant' AND a.intent->'delivery' IS NOT NULL
+                            THEN coalesce(t.result,'') END AS answer,
+                       a.intent->'delivery'->'unmet_requirements' AS gaps
                 FROM execution_attempts a
                 JOIN cubepi_messages m ON m.thread_id=a.session_id AND m.run_id=a.run_id
                 LEFT JOIN agent_tasks t ON t.id=a.task_id
@@ -94,7 +97,8 @@ async def load_history_window(
                     OR (a.agent_id='supervisor' AND (
                         (m.role='user' AND a.intent->>'receipt' IS NULL)
                         OR (m.role='assistant' AND t.attempt_id=a.id
-                            AND t.result_ref IS NOT NULL AND a.status='completed'
+                            AND (a.intent->'delivery' IS NOT NULL
+                                OR (t.result_ref IS NOT NULL AND a.status='completed'))
                             AND m.seq=(SELECT max(last.seq) FROM cubepi_messages last
                                 WHERE last.thread_id=m.thread_id AND last.run_id=m.run_id
                                 AND last.role='assistant'))
@@ -114,8 +118,15 @@ async def load_history_window(
 
     decoded: list[dict[str, Any]] = []
     for row in reversed(rows):  # DB returned newest-first; flip to chronological
-        seq, _role, raw_meta, payload = row
+        seq, _role, raw_meta, payload = row[:4]
         data = msgpack.unpackb(bytes(payload), raw=False)
+        if visible_run_ids is not None and row.answer is not None:
+            answer = row.answer
+            if row.gaps:
+                answer += "\n\nMissing: " + ", ".join(row.gaps)
+            data["content"] = [
+                {"type": "text", "text": answer.strip() if not row.answer else answer}
+            ]
         # Filter the public copy only. The provider may need thinking blocks on replay.
         if (visible_run_ids is not None or omit_reasoning) and _role == "assistant":
             content = data.get("content")

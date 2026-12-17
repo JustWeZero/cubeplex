@@ -73,7 +73,30 @@ async def dispatch_step(
     external: bool,
     reason: str,
     required: bool,
+    replaces: str | None,
 ) -> dict[str, Any]:
+    if replaces:
+        old, failed = await scope.load(replaces)
+        if (
+            old.parent_task_id != parent.id
+            or failed.intent.get("supervisor_step", {}).get("revision") != parent.goal_revision
+            or failed.status != "failed"
+            or failed.agent_id == proposal.agent_id
+        ):
+            raise PermissionError("Expected a failed lookup in this goal")
+        from cubeplex.repositories.agent_role import RoleRepository
+
+        roles = RoleRepository(scope.db, org_id=parent.org_id, workspace_id=parent.workspace_id)
+        profile = await roles.revision(
+            failed.intent["superagent_id"], failed.intent["profile_revision_id"]
+        )
+        rules = profile.snapshot.get("risk_rules", {})
+        worker = await roles.revision(failed.agent_id, failed.intent["revision_id"])
+        actions = [f"{failed.agent_id}/{name}" for name in worker.snapshot.get("tools", [])]
+        if "external_operation" in failed.intent:
+            actions.append(failed.agent_id)
+        if any(rules.get(action) != "read" for action in actions):
+            raise PermissionError("Only read-only lookups may be replaced")
     fields = proposal.inputs or {}
     values, deliveries = await resolve_fields(scope, parent, fields)
     # Keep wording and model-selected step names out of the business identity.
@@ -101,7 +124,8 @@ async def dispatch_step(
             raise PermissionError("Only earlier steps may be dependencies")
         dep, producer = await scope.load(dependency)
         if (
-            dep.parent_task_id != parent.id
+            producer.status in {"failed", "cancelled"}
+            or dep.parent_task_id != parent.id
             or dep.root_task_id != parent.root_task_id
             or dep.cancelled
             or producer.intent.get("supervisor_step", {}).get("revision") != parent.goal_revision
@@ -109,6 +133,8 @@ async def dispatch_step(
             raise PermissionError("Expected a current dependency in this goal")
     if existing:
         task, attempt = await scope.load(existing)
+        if attempt.intent["supervisor_step"].get("replaces") != replaces:
+            raise PermissionError("Cannot change the purpose of an approved task")
         if sorted(task.start_after) != starts or sorted(task.submit_after) != submits:
             raise PermissionError("Cannot replace approved dependencies")
         return await scope.project(task, attempt)
@@ -129,6 +155,7 @@ async def dispatch_step(
             "revision": parent.goal_revision,
             "reason": reason,
             "required": required,
+            "replaces": replaces,
             "inputs": fields,
             "deliveries": sorted(deliveries.values()),
             "key": key,

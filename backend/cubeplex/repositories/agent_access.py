@@ -101,6 +101,14 @@ def attempt_permits(org: str, ws: str, actor: str) -> ColumnElement[bool]:
             .exists()
         )
 
+    # A synthesized answer and an original may expose their producers' content through
+    # snapshots, history, SSE or the result endpoint. Apply the same live checks to all.
+    producers = select(func.json_array_elements_text(intent["delivery"]["agents"])).correlate(
+        ExecutionAttempt
+    )
+    allowed = select(col(AgentPolicy.agent_id)).where(policy_permits(org, ws, actor))
+    sources_permitted = ~producers.except_(allowed).exists()
+
     # Only unbound historical records lack the server-issued role kind and profile.
     historical = and_(
         assistant.is_(None),
@@ -112,5 +120,6 @@ def attempt_permits(org: str, ws: str, actor: str) -> ColumnElement[bool]:
         and_(
             or_(assistant.is_(None), authorized(assistant)),
             or_(supervisor, authorized(col(ExecutionAttempt.agent_id))),
+            or_(intent["delivery"].as_json().is_(None), sources_permitted),
         ),
     )

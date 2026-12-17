@@ -87,7 +87,12 @@ async def authorized_result(
     if not task_id:
         raise HTTPException(404)
     task, attempt = await scope.load(task_id)
-    if task.cancelled or task.result_ref != result_id or attempt.status != "completed":
+    partial = attempt.intent.get("delivery", {}).get("business_status") == "partial"
+    if (
+        task.cancelled
+        or task.result_ref != result_id
+        or (attempt.status != "completed" and (reader or not partial))
+    ):
         raise HTTPException(404)
     envelope = await scope.db.scalar(
         select(AgentResult.envelope).where(
@@ -109,6 +114,76 @@ async def authorized_result(
         if deliveries is not None:
             deliveries[task.id] = message_id
     return envelope
+
+
+async def finalize(db: AsyncSession, task: AgentTask, a: ExecutionAttempt) -> bool:
+    rows = await db.execute(
+        select(AgentTask, ExecutionAttempt)
+        .join(ExecutionAttempt, col(AgentTask.attempt_id) == ExecutionAttempt.id)
+        .where(
+            AgentTask.parent_task_id == task.id,
+            AgentTask.root_task_id == task.id,
+            AgentTask.conversation_id == task.conversation_id,
+            AgentTask.actor_user_id == task.actor_user_id,
+            col(ExecutionAttempt.intent)["supervisor_step"]["revision"].as_integer()
+            == task.goal_revision,
+        )
+        .order_by(col(AgentTask.created_at), col(AgentTask.id))
+    )
+    direct = a.intent.get("deliver_original")
+    gaps: dict[str, str] = {}
+    replaced: set[str] = set()
+    sources: list[str] = []
+    artifacts: list[dict[str, Any]] = []
+    agents: set[str] = set()
+    children = rows.all()
+    for child, run in children:
+        step = run.intent["supervisor_step"]
+        result = await db.get(AgentResult, child.result_ref) if child.result_ref else None
+        if (
+            not result
+            or child.cancelled
+            or run.status != "completed"
+            or result.attempt_id != run.id
+            or result.goal_revision != child.goal_revision
+            or not ((child.result or "").strip() or result.envelope["artifacts"])
+        ):
+            if step["required"]:
+                gaps[child.id] = step["reason"] or run.intent["content"]
+            continue
+        if replacement := step.get("replaces"):
+            replaced.add(replacement)
+        agents.add(run.agent_id)
+        if direct and result.id != direct:
+            continue
+        sources.append(result.id)
+        artifacts.extend(result.envelope["artifacts"])
+        if direct:
+            task.result = child.result
+    missing = [reason for key, reason in gaps.items() if key not in replaced]
+    if direct and not sources:
+        missing.append("Original unavailable")
+    failed = not sources and (bool(children) or not (task.result or "").strip())
+    status = "failed" if failed else "partial" if missing else "completed"
+    a.intent = {
+        **a.intent,
+        "delivery": {
+            "unmet_requirements": missing,
+            "business_status": status,
+            "sources": sources,
+            "artifacts": artifacts,
+            "agents": sorted(agents),
+        },
+    }
+    if status == "completed":
+        return True
+    a.status = "failed"
+    if failed:
+        task.result = None
+        await changed(db, task, a)
+    else:
+        await store_result(db, task, a)
+    return False
 
 
 def output(content: str) -> tuple[str, Any]:
@@ -150,6 +225,12 @@ async def store_result(db: AsyncSession, task: AgentTask, a: ExecutionAttempt) -
         "validation": {"source": "unknown", "status": "unknown"},
         "artifacts": [{"file_id": op.file_id, "version": op.version} for op in files],
     }
+    if delivery := a.intent.get("delivery"):
+        result.envelope["sources"] = delivery["sources"]
+        result.envelope["unmet_requirements"] = delivery["unmet_requirements"]
+        result.envelope["artifacts"].extend(delivery["artifacts"])
+        if a.intent.get("deliver_original"):
+            result.envelope["original"] = task.result
     db.add(result)
     task.result_ref = result.id
     event: dict[str, Any] = {"result_ref": result.id}

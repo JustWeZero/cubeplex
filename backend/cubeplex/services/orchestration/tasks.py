@@ -23,7 +23,16 @@ from cubeplex.streams.conversation_view import ConversationView, project_links
 
 def describe(task: AgentTask, attempt: ExecutionAttempt) -> dict[str, Any]:
     step = attempt.intent.get("supervisor_step", {})
+    delivery = attempt.intent.get("delivery", {})
+    business = attempt.status
+    if task.cancelled:
+        business = "cancelled"
+    elif attempt.autonomous and attempt.awaiting_result and attempt.status == "completed":
+        business = "executing"
     return {
+        "business_status": delivery.get("business_status", business),
+        "unmet_requirements": delivery.get("unmet_requirements", []),
+        "final_result_ref": task.result_ref if delivery else None,
         "reason": step.get("reason"),
         "required": step.get("required"),
         "task_id": task.id,
@@ -321,6 +330,8 @@ async def enqueue_attempt(
     db.add(admission)
     await db.flush()
     now = datetime.now(UTC)
+    intent.pop("delivery", None)
+    intent.pop("deliver_original", None)
     attempt = ExecutionAttempt(
         org_id=task.org_id,
         workspace_id=task.workspace_id,

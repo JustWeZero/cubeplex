@@ -30,6 +30,9 @@ async def resume_failure(db: AsyncSession, child_id: str) -> None:
     child = await db.get(AgentTask, child_id)
     if not child or not child.parent_task_id:
         return
+    from cubeplex.services.orchestration.dependencies import invalidate_waiters
+
+    await invalidate_waiters(db, child)
     owner = await db.get(AgentTask, child.parent_task_id)
     if not owner or owner.cancelled or owner.root_task_id != child.root_task_id:
         return
@@ -53,6 +56,7 @@ async def resume_failure(db: AsyncSession, child_id: str) -> None:
         **target.intent,
         "receipt": source.id,
         "child_failure": source.status,
+        "failed_task_id": child.id,
         "attachment_ids": [],
     }
     intent["awaited_task_ids"] = [i for i in target.intent["awaited_task_ids"] if i != child.id]
