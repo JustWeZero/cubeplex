@@ -65,6 +65,12 @@ class _StubProvider:
             raise self._raise_error
         events = self._events
         result_content = self._result_content
+        if messages[-1].role == "tool_result":
+            from cubeloop.providers.base import TextContent
+
+            if messages[-1].tool_call_id == "rejected":
+                raise ValueError("provider rejected tool results")
+            result_content = [TextContent(text="ping")]
 
         class _Stream:
             def __aiter__(_self):
@@ -221,6 +227,17 @@ async def test_probe_tools_pass_on_result_toolcall_without_stream_event():
     )
     step = await probe_tools(provider, model_id="m")
     assert step.status == "pass"
+
+
+@pytest.mark.asyncio
+async def test_probe_tools_blocks_model_when_tool_result_is_rejected() -> None:
+    from cubeloop.providers.base import ToolCall
+
+    provider = _StubProvider(
+        result_content=[ToolCall(id="rejected", name="echo", arguments={"text": "ping"})],
+    )
+    step = await probe_tools(provider, model_id="m")
+    assert step.status == "fail"
 
 
 @pytest.mark.asyncio

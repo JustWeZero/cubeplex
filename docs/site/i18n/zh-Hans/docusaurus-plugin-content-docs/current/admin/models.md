@@ -159,7 +159,9 @@ CLIProxyAPI 的模型列表会与 CubePlex 自带的 models.dev 供应商快照�
 
 ## SuperAgent 模型和环境变量
 
-使用 vLLM 或 SGLang 时，选择 OpenAI Chat Completions 适配器并填写以 `/v1` 结尾的基址。保存后测试模型，启用提供商与模型。测试会向 `/v1/chat/completions` 发送流式请求，并检查 echo 工具调用。更换密钥、服务器或模型配置后请重新测试。部署验收时，记录服务版本、模型标识、对话模板、工具解析器、流式结果及工具调用和结果回传情况。
+用 [DeepSeek Flash](#接入-deepseek-flash) 验证连接。测试已保存的模型时，系统会获取流式回复，请求以 `ping` 为参数调用 `echo` 工具，携带调用 ID 回传结果，再检查模型是否返回最终文本。这些请求会消耗提供商的 API 额度。更换密钥或修改模型配置后，请重新测试。
+
+也可接入兼容的 vLLM 或 SGLang 服务。选择 OpenAI Chat Completions，填写以 `/v1` 结尾的基址。
 
 成员通过 `GET /api/v1/ws/{workspace_id}/superagent-models` 查询已验证的模型。组织管理员使用 `GET /api/v1/admin/superagent-models`。即使名称相同，也要同时保存 `provider_id` 和 `model_id`。无需创建预设。温度和输出 Token 数须在接口返回的范围内。温度上下限为空时省略温度，只能选择列表中的推理模式。普通会话继续使用原有预设和回退配置。
 

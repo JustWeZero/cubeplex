@@ -65,8 +65,8 @@ deepseek-anthropic:
 deepseek-openai:
   reasoning:
     mode_payloads:
-      "off": { extra_body: { reasoning: { exclude: true } } }
-      "on": { extra_body: { reasoning: { exclude: false } } }
+      "off": { extra_body: { thinking: { type: disabled } } }
+      "on": { extra_body: { thinking: { type: enabled } } }
   temperature: { mode: free, min: 0.0, max: 2.0, default: 1.0 }
 
 moonshot-compat:

@@ -191,7 +191,7 @@ async def chat_endpoint() -> AsyncIterator[str]:
             "type": "function",
             "function": {"name": "echo", "arguments": json.dumps({"text": "ping"})},
         }
-        tools = bool(body.get("tools"))
+        tools = bool(body.get("tools")) and body["messages"][-1]["role"] != "tool"
         delta = {"tool_calls": [call]} if tools else {"content": "OK"}
         for part, finish in [
             ({"role": "assistant"}, None),

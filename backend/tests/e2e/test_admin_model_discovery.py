@@ -39,7 +39,7 @@ def llm_transport(monkeypatch, request):
         ):
             vision_responses += 1
             delta = {"content": "yellow blue red green" if vision_responses == 1 else "OK"}
-        if body.get("tools"):
+        if body.get("tools") and body["messages"][-1]["role"] != "tool":
             delta = {
                 "tool_calls": [
                     {
@@ -230,6 +230,9 @@ async def test_verified_import_and_continued_use_after_edit(
         assert tested.json()["current"]
         assert llm_transport and all(request["model"] == "alias/chat" for request in llm_transport)
         assert all(request["max_tokens"] <= 1024 for request in llm_transport)
+        (followup,) = (r["messages"] for r in llm_transport if r["messages"][-1]["role"] == "tool")
+        assert followup[-2]["tool_calls"][0]["id"] == "echo-call"
+        assert followup[-1] == {"role": "tool", "tool_call_id": "echo-call", "content": "ping"}
         enabled = await client.post(
             path + "/models/enable-tested", json={"model_db_ids": [model_id]}
         )

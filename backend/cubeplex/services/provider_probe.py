@@ -13,11 +13,13 @@ from typing import Any, Literal, cast
 
 from cubeloop.providers.base import (
     ImageContent,
+    Message,
     ReasoningControl,
     StreamOptions,
     TextContent,
     ToolCall,
     ToolDefinition,
+    ToolResultMessage,
     UserMessage,
 )
 from cubeloop.providers.capability import CapabilityDescriptor, apply_reasoning_control
@@ -112,6 +114,7 @@ async def _drain_stream(
     temperature: float | None = None,
     tools: list[ToolDefinition] | None = None,
     image: ImageContent | None = None,
+    history: list[Message] | None = None,
 ) -> tuple[list[Any], float, Any]:
     """Run a minimal stream. Return (events, elapsed_seconds, result_message).
 
@@ -153,7 +156,7 @@ async def _drain_stream(
         async with asyncio.timeout(max_seconds):
             stream = await provider.stream(
                 model=model,
-                messages=[UserMessage(content=content)],
+                messages=history or [UserMessage(content=content)],
                 options=StreamOptions(
                     reasoning=reasoning or ReasoningControl(), signal=signal, on_payload=on_payload
                 ),
@@ -385,11 +388,6 @@ async def probe_temperature(
 
 
 async def probe_tools(provider: Any, *, model_id: str) -> ProbeStep:
-    # Tool calling is a hard requirement for the agent runtime, so always test it
-    # (modern endpoints support tools). A buffering gateway may deliver the tool
-    # call only in the assembled result — no per-chunk toolcall_* events — so we
-    # accept EITHER a toolcall stream event OR a ToolCall block in the result.
-    # Failure here is BLOCKING (the model is unusable for the agent).
     tool = ToolDefinition(
         name="echo",
         description="Echo the provided text back to the caller.",
@@ -399,33 +397,49 @@ async def probe_tools(provider: Any, *, model_id: str) -> ProbeStep:
             "required": ["text"],
         },
     )
+    prompt = "Call echo once with text='ping'. Then reply with the tool result."
+    history: list[Message] = [UserMessage(content=[TextContent(text=prompt)])]
+    control = None
+    if hasattr(provider, "_resolve_capability"):
+        mapping = provider._resolve_capability(model_id).reasoning
+        if mapping and "off" in mapping.mode_payloads:
+            control = ReasoningControl(mode="off")
     try:
         events, _, result = await _drain_stream(
-            provider,
-            model_id,
-            prompt="Call the echo tool with text='ping'.",
-            tools=[tool],
+            provider, model_id, history=history, tools=[tool], reasoning=control
         )
+        if err := _first_error_event(events):
+            return _stream_error_step("tools", err)
+        calls = [c for c in result.content if isinstance(c, ToolCall)]
+        if (
+            len(calls) != 1
+            or not calls[0].id
+            or calls[0].name != "echo"
+            or calls[0].arguments != {"text": "ping"}
+        ):
+            return ProbeStep(name="tools", status="fail", detail="expected one echo('ping') call")
+
+        history = [
+            *history,
+            result,
+            ToolResultMessage(
+                tool_call_id=calls[0].id, tool_name="echo", content=[TextContent(text="ping")]
+            ),
+        ]
+        events, _, reply = await _drain_stream(
+            provider, model_id, history=history, tools=[tool], reasoning=control
+        )
+        if err := _first_error_event(events):
+            return _stream_error_step("tools", err)
+        if any(isinstance(c, ToolCall) for c in reply.content) or not any(
+            isinstance(c, TextContent) and c.text.strip() for c in reply.content
+        ):
+            return ProbeStep(name="tools", status="fail", detail="no final reply to tool result")
     except Exception as exc:
         return ProbeStep(
-            name="tools", status="fail", detail="tool-call request failed", error=_probe_error(exc)
+            name="tools", status="fail", detail="tool round trip failed", error=_probe_error(exc)
         )
-    err = _first_error_event(events)
-    if err is not None:
-        return _stream_error_step("tools", err)
-    event_content = [
-        block
-        for event in events
-        for block in (getattr(getattr(event, "partial", None), "content", None) or [])
-    ]
-    result_content = getattr(result, "content", None) or []
-    saw_result_toolcall = any(
-        isinstance(c, ToolCall) and c.name == "echo" and c.arguments.get("text") == "ping"
-        for c in [*result_content, *event_content]
-    )
-    if saw_result_toolcall:
-        return ProbeStep(name="tools", status="pass", detail="endpoint returned a tool call")
-    return ProbeStep(name="tools", status="fail", detail="endpoint did not return a tool call")
+    return ProbeStep(name="tools", status="pass", detail="endpoint accepted echo tool result")
 
 
 async def probe_streaming(provider: Any, *, model_id: str) -> ProbeStep:

@@ -159,7 +159,9 @@ Record the remote run count, call `POST /{id}/check` twice and confirm the count
 
 ## SuperAgent models and environment
 
-For a vLLM or SGLang server, choose the OpenAI Chat Completions adapter and enter the base URL ending in `/v1`. Run the saved model test and enable the provider and model. The test sends streaming requests to `/v1/chat/completions` and checks an echo tool call. Repeat it after changing the key, server or model configuration. For deployment acceptance, record the service version, model identifier, chat template, tool parser, streaming result and a completed tool round trip.
+Use [DeepSeek Flash](#register-deepseek-flash) to verify the connection. The saved model test streams a reply, requests an `echo` call with `ping`, sends the result back with the call ID and checks for a final text response. These requests use the provider’s API quota. Run the test again after changing credentials or model settings.
+
+You can also use a compatible vLLM or SGLang server. Choose OpenAI Chat Completions and enter the base URL ending in `/v1`.
 
 Members can list verified choices at `GET /api/v1/ws/{workspace_id}/superagent-models`. Organization administrators use `GET /api/v1/admin/superagent-models`. Keep both `provider_id` and `model_id` even when names match. No preset is required. Stay within the returned temperature range and output token limit. Omit temperature when its bounds are null and choose only listed reasoning modes. Ordinary conversations keep their preset and fallback settings.
 
