@@ -11,7 +11,10 @@
 </head>
 <body>
   <nav style="max-width: 1460px; margin: 16px auto; padding: 0 20px; font: 14px system-ui">
+    <a href="{{ root }}/docs/guide">开发者文档 · Developer guide</a> ·
     <a href="{{ root }}/docs/offline" download>下载离线接口手册 · Download offline API guide</a>
+    <p>“Try it out” 会调用真实接口，写操作会修改当前部署的数据。<br>
+      “Try it out” sends real requests. Writes change data on this deployment.</p>
   </nav>
   <div id="swagger-ui"></div>
   <script src="{{ root }}/docs/assets/swagger/swagger-ui-bundle.js"></script>
@@ -22,6 +25,7 @@
       oauth2RedirectUrl: location.origin + {{ redirect | tojson }},
       layout: "BaseLayout",
       deepLinking: true,
+      filter: true,
       showExtensions: true,
       showCommonExtensions: true,
       "validatorUrl": null,

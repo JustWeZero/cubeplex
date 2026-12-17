@@ -123,13 +123,17 @@ frontend_base_url: "https://cubeplex.example.com"
 
 ### 内网接口文档
 
-在后端打开 `/docs` 可使用 Swagger UI，打开 `/redoc` 可查阅接口说明，
+选择工作空间侧边栏中的**开发者文档**，或在 Web 站点打开 `/docs/guide`，即可在浏览器直接阅读。
+按 `/` 搜索路径或字段，选择接口可查看参数和响应。
+
+从指南打开 `/docs` 可使用 Swagger UI，打开 `/redoc` 可查阅接口说明，
 从 `/openapi.json` 可获取接口定义。脚本、样式和图片均由后端提供，无需访问公网。
 Swagger 的 **Try it out** 会向当前部署发起真实请求，建议先用 `GET /health/live` 检查连通性。
 调用受保护接口时，请使用已在同一主机登录的浏览器。写操作会读取当前 CSRF Cookie，
 并将其值放入 `X-CSRF-Token` 请求头。
 如果反向代理会去掉 URL 前缀，请将 ASGI 的 `root_path` 设为该前缀，并转发上述路径
-及其子路径，包括 `/docs/oauth2-redirect`。
+及其子路径，包括 `/docs/oauth2-redirect`、`/api` 和 `/health`。例如，前缀为 `/intranet` 时，
+打开 `/intranet/docs/guide`。请勿缓存页面和接口定义，升级后允许浏览器重新验证本地资源。
 
 如果同事无法访问后端，请在 Swagger UI 选择**下载离线接口手册**，或通过
 `GET /docs/offline` 下载。只需复制 `cubeplex-api.html` 这一个文件，用已启用

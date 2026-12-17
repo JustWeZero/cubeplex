@@ -141,6 +141,7 @@
     }
   },
   "sidebar": {
+    "developerDocs": "开发者文档",
     "newChat": "新建对话",
     "recentChats": "最近会话",
     "untitledChat": "新对话",

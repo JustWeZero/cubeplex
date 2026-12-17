@@ -141,6 +141,7 @@
     }
   },
   "sidebar": {
+    "developerDocs": "Developer docs",
     "newChat": "New Chat",
     "recentChats": "Recent chats",
     "untitledChat": "New conversation",

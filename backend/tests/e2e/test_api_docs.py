@@ -25,6 +25,7 @@ async def test_api_docs_serve_all_dependencies_under_the_proxy_prefix(prefix: st
         for page in ("/docs", "/redoc"):
             response = await client.get(prefix + page)
             assert response.status_code == 200
+            assert response.headers.get("cache-control") == "no-store"
             assert f"{prefix}/openapi.json" in response.text
             assets = re.findall(r'<(?:link|script)\b[^>]+(?:src|href)="([^"]+)"', response.text)
             assert any(url.endswith(".js") for url in assets)
@@ -32,6 +33,7 @@ async def test_api_docs_serve_all_dependencies_under_the_proxy_prefix(prefix: st
                 assert url.startswith(prefix + "/") and not url.startswith("//")
                 asset = await client.get(url)
                 assert asset.status_code == 200
+                assert asset.headers.get("cache-control") == "private, no-cache"
                 assert "text/html" not in asset.headers["content-type"]
             if page == "/docs":
                 assert f'href="{prefix}/docs/offline"' in response.text
@@ -43,9 +45,17 @@ async def test_api_docs_serve_all_dependencies_under_the_proxy_prefix(prefix: st
                 logo = await client.get(prefix + "/redoc/logo-mini.svg")
                 assert logo.headers["content-type"] == "image/svg+xml"
 
-        schema = (await client.get(prefix + "/openapi.json")).json()
+        schema_response = await client.get(prefix + "/openapi.json")
+        assert schema_response.headers.get("cache-control") == "no-store"
+        schema = schema_response.json()
         assert "/health/live" in schema["paths"]
         assert "/docs" not in schema["paths"]
+        guide = await client.get(prefix + "/docs/guide")
+        assert guide.status_code == 200
+        assert "content-disposition" not in guide.headers
+        assert _embedded_schema(guide.text) == schema
+        for target in ("/docs", "/redoc", "/openapi.json", "/docs/offline"):
+            assert f'href="{prefix}{target}"' in guide.text
         download = await client.get(prefix + "/docs/offline")
         assert _embedded_schema(download.text) == schema
 

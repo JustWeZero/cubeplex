@@ -34,6 +34,7 @@ import { CubePlexLogo } from '@/components/brand/CubePlexLogo'
 import { McpIcon } from '@/components/icons/McpIcon'
 import {
   CalendarClock,
+  BookOpen,
   Layers,
   Loader2,
   type LucideIcon,
@@ -349,7 +350,8 @@ function RailTooltip({
 
 interface WorkspaceNavEntry {
   key: string
-  labelKey: 'skills' | 'mcp' | 'artifacts' | 'scheduledTasks' | 'settings' | 'triggers'
+  labelKey:
+    'skills' | 'mcp' | 'artifacts' | 'scheduledTasks' | 'settings' | 'triggers' | 'developerDocs'
   icon: LucideIcon | React.ComponentType<{ className?: string }>
   href: string
   isActive: boolean
@@ -415,6 +417,13 @@ function WorkspaceNav({
       href: triggersPrefix,
       isActive: onTriggers,
     },
+    {
+      key: 'developerDocs',
+      labelKey: 'developerDocs',
+      icon: BookOpen,
+      href: '/docs/guide',
+      isActive: false,
+    },
   ]
   entries.push({
     key: 'settings',
@@ -432,6 +441,8 @@ function WorkspaceNav({
         const link = (
           <Link
             href={entry.href}
+            target={entry.key === 'developerDocs' ? '_blank' : undefined}
+            rel={entry.key === 'developerDocs' ? 'noopener noreferrer' : undefined}
             prefetch={false}
             className={cn(
               'relative flex items-center px-2 py-1.5 rounded text-xs transition-colors duration-fast',
