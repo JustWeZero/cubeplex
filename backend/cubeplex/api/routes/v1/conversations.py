@@ -56,6 +56,8 @@ from cubeplex.auth.context import RequestContext
 from cubeplex.auth.dependencies import require_member
 from cubeplex.cache import RedisHandle, redis_dep
 from cubeplex.config import config as _config
+from cubeplex.credentials.dependencies import get_encryption_backend
+from cubeplex.credentials.encryption import EncryptionBackend
 from cubeplex.db import get_session
 from cubeplex.db.engine import _build_database_url, async_session_maker
 from cubeplex.models import Conversation
@@ -419,6 +421,7 @@ async def _maybe_install_from_user_message(
 async def create_conversation(
     session: Annotated[AsyncSession, Depends(get_session)],
     ctx: Annotated[RequestContext, Depends(require_member)],
+    backend: Annotated[EncryptionBackend, Depends(get_encryption_backend)],
     title: str = "",
     draft: bool = False,
     multi_agent: bool = False,
@@ -441,20 +444,20 @@ async def create_conversation(
         raise HTTPException(409, "Assistant requires multi-agent mode")
     if multi_agent:
         from cubeplex.models import Workspace
-        from cubeplex.repositories.agent_role import RoleRepository
+        from cubeplex.services.agent_profiles import Profiles
 
         if superagent_id is None:
             workspace = await session.get(Workspace, ctx.workspace_id)
             superagent_id = workspace.default_superagent_id if workspace else None
-        roles = RoleRepository(session, org_id=ctx.org_id, workspace_id=ctx.workspace_id)
-        role = await roles.for_use(superagent_id, ctx.user.id) if superagent_id else None
-        if (
-            not role
-            or role.kind != "supervisor"
-            or not role.active_revision_id
-            or not (await roles.policy(role.id)).permits(ctx.user.id)
-        ):
+        profiles = Profiles(session, backend, ctx.org_id, ctx.user.id, ctx.workspace_id)
+        role = await profiles.roles.for_use(superagent_id, ctx.user.id) if superagent_id else None
+        if not role or role.kind != "supervisor" or not role.active_revision_id:
             raise HTTPException(409, "Choose an available published assistant")
+        revision = await profiles.roles.revision(role.id, role.active_revision_id)
+        try:
+            await profiles.new_conversation_workers(role, revision)
+        except ValueError as exc:
+            raise HTTPException(409, "Choose an available published assistant") from exc
     conversation = await repo.create(
         title=title, draft=draft, multi_agent=multi_agent, superagent_id=superagent_id
     )
@@ -1985,9 +1988,11 @@ async def get_admitted_run(
     ).get_by_id(conversation_id)
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
-    admission = await ConversationExecutionAdmissionRepository(
+    _, admission = await ConversationExecutionAdmissionRepository(
         session, org_id=ctx.org_id, workspace_id=ctx.workspace_id
-    ).get_source(source_kind="user_message", source_id=f"web:{client_message_id}")
+    ).message_source(
+        "web", client_message_id, conversation_id, ctx.user.id, bool(conversation.superagent_id)
+    )
     if (
         admission is None
         or admission.conversation_id != conversation_id

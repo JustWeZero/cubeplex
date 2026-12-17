@@ -215,7 +215,7 @@ export function ProfileEditor({
           <ProfileResources root={root} id={id} draft={draft} />
           {kind === 'supervisor' && (
             <fieldset className="grid gap-2">
-              <legend>Worker Agents</legend>
+              <legend>{t('workerAgents')}</legend>
               {workers.map((w) => (
                 <label key={w.id}>
                   <input

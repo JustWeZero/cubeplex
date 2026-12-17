@@ -19,62 +19,201 @@ import { Distribution } from './Distribution'
 import { AudienceFields, audience, ProfileEditor, selectClass, type Option } from './ProfileEditor'
 
 type Selection = { id?: string; edit?: boolean }
-type CatalogProps = Selection & { wsId?: string; manage: boolean; root: string; base: string }
+type CatalogData = {
+  rows: ProfileRecord[]
+  models: SuperagentModel[]
+  connections: Connection[]
+  spaces: Option[]
+  orgAdmin: boolean
+}
+type Actions = {
+  row: ProfileRecord
+  path: string
+  run: (action: () => Promise<void | false>, refresh?: boolean) => void
+  open: (id: string) => void
+}
+type CatalogProps = Selection & {
+  manage: boolean
+  root: string
+  base: string
+  settings?: string
+  endpoint: (kind?: ProfileKind) => string
+  catalog: import('swr').SWRResponse<CatalogData>
+  actions: (props: Actions) => React.ReactNode
+}
+
 export function WorkspaceAgents({ wsId, ...selection }: Selection & { wsId: string }) {
   const admin = useWorkspaceStore((s) => s.workspaces.find((w) => w.id === wsId)?.role === 'admin')
   const user = useAuthStore((s) => s.user?.id)
+  const root = '/api/v1/ws/' + encodeURIComponent(wsId)
+  const settings = '/w/' + wsId + '/settings?tab=agents'
+  const catalog = useSWR<CatalogData>(
+    ['agentCenter', root, user, admin],
+    async () => {
+      const get = (path: string) => profileRequest<ProfileRecord[]>(root + path)
+      const suffix = admin ? '/manage' : ''
+      const [supervisors, native, external, sources, models, connections, access] =
+        await Promise.all([
+          get('/superagents' + suffix),
+          get('/agents'),
+          get('/external-workers' + suffix),
+          admin ? get('/distributed-workers') : [],
+          profileRequest<SuperagentModel[]>(root + '/superagent-models'),
+          admin ? profileRequest<Connection[]>(root + '/external-agents') : [],
+          profileRequest<{ is_admin: boolean }>('/api/v1/admin/me'),
+        ])
+      const local = native
+        .filter((r) => !admin || r.draft)
+        .map((r) => ({ ...r, kind: 'native' as const }))
+      return {
+        rows: [...supervisors, ...local, ...external, ...sources],
+        models,
+        spaces: [],
+        connections,
+        orgAdmin: access.is_admin,
+      }
+    },
+    { dedupingInterval: 0 },
+  )
   return (
-    <Catalog
+    <CatalogView
       key={[wsId, user, admin].join('/')}
-      wsId={wsId}
       manage={admin}
       base={'/w/' + wsId + '/agents'}
-      root={'/api/v1/ws/' + encodeURIComponent(wsId)}
+      root={root}
+      settings={settings}
+      catalog={catalog}
+      endpoint={(kind) =>
+        kind === 'supervisor'
+          ? '/superagents'
+          : kind === 'external'
+            ? '/external-workers'
+            : '/agents'
+      }
+      actions={(props) => (
+        <WorkspaceActions
+          {...props}
+          wsId={wsId}
+          settings={settings}
+          connections={catalog.data?.connections ?? []}
+        />
+      )}
       {...selection}
     />
   )
 }
+
 export function OrganizationAgents(selection: Selection) {
   const user = useAuthStore((s) => s.user?.id)
-  return <Catalog key={user} manage base="/admin/agents" root="/api/v1/admin" {...selection} />
-}
-
-async function loadCatalog({ root, wsId, manage }: CatalogProps) {
-  const get = (path: string) => profileRequest<ProfileRecord[]>(root + path)
-  const suffix = wsId && manage ? '/manage' : ''
-  const [supervisors, native, external, sources, models, spaces, connections, access] =
-    await Promise.all([
-      get('/superagents' + suffix),
-      get('/agents'),
-      wsId ? get('/external-workers' + suffix) : [],
-      wsId && manage ? get('/distributed-workers') : [],
-      profileRequest<SuperagentModel[]>(root + '/superagent-models'),
-      wsId ? [] : profileRequest<Option[]>(root + '/agent-workspaces'),
-      manage ? profileRequest<Connection[]>(root + '/external-agents') : [],
-      wsId ? profileRequest<{ is_admin: boolean }>('/api/v1/admin/me') : { is_admin: true },
-    ])
-  const local = wsId
-    ? native.filter((r) => !manage || r.draft).map((r) => ({ ...r, kind: 'native' as const }))
-    : native
-  return {
-    rows: [...supervisors, ...local, ...external, ...sources],
-    models,
-    spaces,
-    connections,
-    orgAdmin: access.is_admin,
-  }
-}
-
-function Catalog(props: CatalogProps) {
-  const { id, edit, manage, base, root, wsId } = props
-  const t = useTranslations('agentCenter')
-  const router = useRouter()
-  const user = useAuthStore((s) => s.user?.id)
-  const { data, error, mutate } = useSWR(
-    ['agentCenter', root, user, manage],
-    () => loadCatalog(props),
+  const root = '/api/v1/admin'
+  const catalog = useSWR<CatalogData>(
+    ['agentCenter', root, user],
+    async () => {
+      const [supervisors, workers, models, spaces, connections] = await Promise.all([
+        profileRequest<ProfileRecord[]>(root + '/superagents'),
+        profileRequest<ProfileRecord[]>(root + '/agents'),
+        profileRequest<SuperagentModel[]>(root + '/superagent-models'),
+        profileRequest<Option[]>(root + '/agent-workspaces'),
+        profileRequest<Connection[]>(root + '/external-agents'),
+      ])
+      return { rows: [...supervisors, ...workers], models, spaces, connections, orgAdmin: true }
+    },
     { dedupingInterval: 0 },
   )
+  return (
+    <CatalogView
+      key={user}
+      manage
+      base="/admin/agents"
+      root={root}
+      catalog={catalog}
+      endpoint={(kind) => (kind === 'supervisor' ? '/superagents' : '/agents')}
+      actions={({ row, path, run }) =>
+        row.active_revision_id &&
+        row.draft && (
+          <Distribution
+            row={row}
+            url={path + '/distribution'}
+            spaces={catalog.data?.spaces ?? []}
+            run={run}
+          />
+        )
+      }
+      {...selection}
+    />
+  )
+}
+
+function WorkspaceActions({
+  row,
+  path,
+  run,
+  open,
+  wsId,
+  settings,
+  connections,
+}: Actions & {
+  wsId: string
+  settings: string
+  connections: Connection[]
+}) {
+  const t = useTranslations('agentCenter')
+  const router = useRouter()
+  const kind = row.kind
+  const native = kind === 'native'
+  return (
+    <>
+      {row.available && kind === 'supervisor' && !row.is_default && (
+        <Button
+          variant="outline"
+          onClick={() =>
+            void run(async () => {
+              await profileRequest(path + '/default', 'PUT')
+            })
+          }
+        >
+          {t('makeDefault')}
+        </Button>
+      )}
+      {row.source_agent_id && (
+        <>
+          <p>{t('readonly')}</p>
+          <form
+            className="grid gap-3"
+            onSubmit={(e) => {
+              e.preventDefault()
+              const body = audience(new FormData(e.currentTarget))
+              void run(async () => {
+                await profileRequest(path + (native ? '/restriction' : '/policy'), 'PUT', body)
+              })
+            }}
+          >
+            <AudienceFields policy={row.policy} />
+            <Button variant="outline">{t('restrict')}</Button>
+          </form>
+          <CopyWorker
+            wsId={wsId}
+            kind={row.kind}
+            connections={connections}
+            copy={(query) =>
+              void run(async () => {
+                const saved = await profileRequest<ProfileRecord>(path + '/copy' + query, 'POST')
+                if (native && settings) router.push(settings + '&agent=' + saved.id)
+                else open(saved.id + '/edit')
+              })
+            }
+          />
+        </>
+      )}
+    </>
+  )
+}
+
+function CatalogView(props: CatalogProps) {
+  const { id, edit, manage, base, root, settings } = props
+  const t = useTranslations('agentCenter')
+  const router = useRouter()
+  const { data, error, mutate } = props.catalog
   const [busy, setBusy] = useState(false)
   const [generation, setGeneration] = useState(0)
   const [failure, setFailure] = useState('')
@@ -92,17 +231,10 @@ function Catalog(props: CatalogProps) {
     edit &&
     manage &&
     (['supervisor', 'external', 'native'] as const).find(
-      (k) => id === 'new-' + k && (!wsId || k !== 'native'),
+      (k) => id === 'new-' + k && (!settings || k !== 'native'),
     )
   const kind = create || row?.kind
-  const endpoint =
-    kind === 'supervisor'
-      ? '/superagents'
-      : wsId && kind === 'external'
-        ? '/external-workers'
-        : '/agents'
-  const path = root + endpoint + (row ? '/' + row.id : '')
-  const settings = wsId && '/w/' + wsId + '/settings?tab=agents'
+  const path = root + props.endpoint(kind) + (row ? '/' + row.id : '')
   const native = settings && kind === 'native'
   const workers = rows.filter((r) => r.kind !== 'supervisor' && r.active_revision_id)
   const open = (id: string) => router.push(base + '/' + id)
@@ -124,10 +256,10 @@ function Catalog(props: CatalogProps) {
   }
   const status = (r: ProfileRecord) =>
     [
-      r.source_agent_id ? t('organization') : wsId && manage ? t('private') : null,
+      r.source_agent_id ? t('organization') : settings && manage ? t('private') : null,
       !r.active_revision_id
         ? t('draft')
-        : wsId && r.available !== undefined
+        : settings && r.available !== undefined
           ? t(r.available ? 'available' : 'unavailable')
           : t('published'),
       r.is_default ? t('default') : null,
@@ -254,18 +386,6 @@ function Catalog(props: CatalogProps) {
           <h2 className="text-lg font-semibold">{row.name}</h2>
           <p className="text-muted-foreground">{status(row)}</p>
           <p>{row.draft?.description ?? row.description}</p>
-          {manage && wsId && row.available && kind === 'supervisor' && !row.is_default && (
-            <Button
-              variant="outline"
-              onClick={() =>
-                void run(async () => {
-                  await profileRequest(path + '/default', 'PUT')
-                })
-              }
-            >
-              {t('makeDefault')}
-            </Button>
-          )}
           {manage && row.draft && !native && (
             <>
               <Link className="text-primary" href={base + '/' + row.id + '/edit'}>
@@ -317,44 +437,9 @@ function Catalog(props: CatalogProps) {
                   </Button>
                 </div>
               ))}
-              {!wsId && row.active_revision_id && (
-                <Distribution row={row} url={path + '/distribution'} spaces={spaces} run={run} />
-              )}
             </>
           )}
-          {manage && wsId && row.source_agent_id && (
-            <>
-              <p>{t('readonly')}</p>
-              <form
-                className="grid gap-3"
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  const body = audience(new FormData(e.currentTarget))
-                  void run(async () => {
-                    await profileRequest(path + (native ? '/restriction' : '/policy'), 'PUT', body)
-                  })
-                }}
-              >
-                <AudienceFields policy={row.policy} />
-                <Button variant="outline">{t('restrict')}</Button>
-              </form>
-              <CopyWorker
-                wsId={wsId}
-                kind={row.kind}
-                connections={connections}
-                copy={(query) =>
-                  void run(async () => {
-                    const saved = await profileRequest<ProfileRecord>(
-                      path + '/copy' + query,
-                      'POST',
-                    )
-                    if (native && settings) router.push(settings + '&agent=' + saved.id)
-                    else open(saved.id + '/edit')
-                  })
-                }
-              />
-            </>
-          )}
+          {manage && props.actions({ row, path, run, open })}
         </>
       ) : (
         <p>{t('unavailable')}</p>

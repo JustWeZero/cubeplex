@@ -153,7 +153,7 @@ CLIProxyAPI 的模型列表会与 CubePlex 自带的 models.dev 供应商快照�
 
 组织管理员使用 `/api/v1/admin/external-agents`，工作空间管理员使用 `/api/v1/ws/{workspace_id}/external-agents`。用 POST 新建、GET 列出或读取，用 PATCH 修改 `/{id}` 的设置或切换 `enabled`。提供名称、类型 `kind`（`workflow`、`chatflow`、`agent`、`hermes` 或 `a2a`）、服务地址和 Bearer 密钥 `api_key`。新连接默认停用且禁止所有人使用。密钥加密保存并以掩码显示。更改地址或私有 CA 时需重新输入密钥。轮换前用 `GET /{id}/references` 查看引用。有角色或待处理任务引用时，DELETE 返回 409。
 
-仅使用可信内网地址（RFC 1918 或 IPv6 ULA）。HTTP 会明文传输密钥和内容。建议使用主机名匹配的 HTTPS 证书。可选的 PEM 格式 CA 仅对该连接生效。系统拒绝重定向及包含禁止地址的 DNS 解析结果。
+默认使用内网地址（RFC 1918 或 IPv6 ULA）。如需例外，在 API 和执行进程上设置 `CUBEPLEX_MULTI_AGENT__TRUSTED_ENDPOINTS`，用 JSON 数组列出完整的基础 URL，协议、主机、端口和路径必须匹配。默认值为 `[]`。公网端点必须使用 HTTPS。回环地址只能填写 `127.0.0.1`，服务必须位于同一网络命名空间。HTTP 会明文传输密钥和内容。建议使用主机名匹配的 HTTPS 证书。可选的 PEM 格式 CA 仅对该连接生效。系统拒绝重定向及包含禁止地址的 DNS 解析结果。
 
 记录远端业务运行数，执行两次 `POST /{id}/check` 并确认计数不变。Dify 读取 `/info`，Workflow 还读取 `/parameters`。Hermes 读取 Runs 服务的 `/v1/capabilities`。A2A 核对 Agent Card 与登记的接口地址。查看时间、修订号、可达性、已确认能力和错误。保存修改后旧结果清空。检查通过不能证明业务任务可以执行。
 
@@ -196,10 +196,12 @@ CLIProxyAPI 的模型列表会与 CubePlex 自带的 models.dev 供应商快照�
 
 ### 接入和复用 Worker
 
-1. 本地角色选择**原生 Worker**。接入 Dify Workflow、Chatflow、Agent、Hermes 或 A2A 时，选择**外部连接 → 新建连接**，填写地址、API 密钥、超时和成员范围，准备好后启用连接。仅在可信内网使用 HTTP。HTTPS 可填写私有 CA。更改地址或 CA 时必须输入新密钥。
+1. 本地角色选择**原生 Worker**。接入 Dify Workflow、Chatflow、Agent、Hermes 或 A2A 时，选择**外部连接 → 新建连接**，填写地址、API 密钥、超时和成员范围，准备好后启用连接。仅在可信内网使用 HTTP。HTTPS 可填写私有 CA。Dify 与 Hermes 必须填写密钥。创建匿名出站 A2A 连接时留空密钥，检查和调用均不发送 Authorization 请求头。使用密钥认证的连接更改地址或 CA 时必须输入新密钥。
 2. 保存后选择**测试连接**。检查使用已保存的配置，不启动任务。对于 Dify Workflow，核对每个字段的类型、必填状态、长度上限和选项。将远端字段映射到本地输入名，留空沿用原名。保存映射后重新测试。Hermes 远端 Profile 由 Hermes 管理，CubePlex Profile 在 SuperAgents 中配置。
 3. 创建外部 Worker，选择连接并发布。在多个 SuperAgent 中选择同一个 Worker。按连接器选择 MCP 工具，按已安装版本选择 Skill。保存草稿后再次编辑，添加限制主机的密钥或引用工作空间变量，勾选要使用的变量并重新保存。
 4. 预览分发，逐项确认缺少的授权。依赖发生变化时，核对刷新后的预览并重新授权。已发布版本发生变化时，请刷新页面。私有副本需要独立凭据。
-5. 轮换密钥前，打开连接查看受影响的 Worker 和未完成任务。如需删除，先将引用的 Worker 改绑其他连接并发布，处理完未完成的任务。
+5. 轮换密钥前，打开连接查看受影响的 Worker 和未完成任务。如需删除，先将引用的 Worker 改绑其他连接并发布，处理完未完成的任务。确认删除会同时移除连接及其凭据。
+
+Workflow 检查成功后，工作空间的 `GET /superagents/{id}/workers` 和主智能体的 `list_agents` 工具按本地字段名提供 `input_constraints`，包括类型、必填状态、枚举值和长度上限。新建会话需要所有必需 Worker 的使用权限，恢复授权后即可重新创建会话。
 
 <!-- 截图待补。使用示例数据展示 Workflow 字段映射和连接引用。 -->

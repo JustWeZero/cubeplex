@@ -252,6 +252,16 @@ class Profiles:
         except ValueError as exc:
             raise HTTPException(404) from exc
 
+    async def new_conversation_workers(
+        self, role: AgentDefinition, revision: AgentRevision
+    ) -> list[AgentDefinition]:
+        workers = await self.authorized_workers(role, revision)
+        if not revision.snapshot.get("legacy_worker_pool") and len(workers) != len(
+            revision.snapshot.get("worker_ids", [])
+        ):
+            raise ValueError("Required worker unavailable")
+        return workers
+
     async def authorized_workers(
         self, role: AgentDefinition, revision: AgentRevision
     ) -> list[AgentDefinition]:

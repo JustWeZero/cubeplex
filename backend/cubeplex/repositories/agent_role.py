@@ -1,3 +1,4 @@
+from collections.abc import AsyncIterator
 from typing import Any
 
 from sqlalchemy import func, select
@@ -12,11 +13,93 @@ from cubeplex.models.agent_role import (
 )
 from cubeplex.repositories.agent_access import distributed, policy_permits
 from cubeplex.repositories.base import ScopedRepository
+from cubeplex.repositories.external_connection import Connections
 from cubeplex.services.agent_distribution import AgentDistribution
+
+
+def workflow_constraints(fields: list[Any], mapping: dict[str, str]) -> dict[str, dict[str, Any]]:
+    types = {
+        "text-input": "string",
+        "paragraph": "string",
+        "select": "string",
+        "checkbox": "boolean",
+        "boolean": "boolean",
+        "number": "number",
+    }
+    result: dict[str, dict[str, Any]] = {}
+    for field in fields:
+        if not isinstance(field, dict) or len(field) != 1:
+            continue
+        widget, spec = next(iter(field.items()))
+        if widget not in types or not isinstance(spec, dict):
+            continue
+        remote = spec.get("variable")
+        required = spec.get("required")
+        if not isinstance(remote, str) or not isinstance(required, bool):
+            continue
+        name = mapping.get(remote, remote)
+        if not name or len(name) > 128:
+            continue
+        item: dict[str, Any] = {"type": types[widget], "required": required}
+        limit = spec.get("max_length")
+        if type(limit) is int and limit >= 0:
+            item["max_length"] = limit
+        options = spec.get("options")
+        if (
+            widget == "select"
+            and isinstance(options, list)
+            and all(isinstance(v, str) and len(v) <= 256 for v in options)
+        ):
+            item["enum"] = options
+        result[name] = item
+    return result
 
 
 class RoleRepository(ScopedRepository[AgentDefinition]):
     model = AgentDefinition
+
+    async def catalog(
+        self, kind: str, *, distributed_only: bool = False
+    ) -> AsyncIterator[AgentDefinition]:
+        source = col(AgentDefinition.source_agent_id)
+        active = source.in_(
+            select(col(OrganizationAgent.id)).where(
+                col(OrganizationAgent.kind) == kind, distributed(self.org_id, self.workspace_id)
+            )
+        )
+        query = self._scoped_select().where(
+            AgentDefinition.kind == kind,
+            active if distributed_only else source.is_(None) | active,
+        )
+        cursor = ""
+        key = col(AgentDefinition.id)
+        while True:
+            page = (
+                await self.session.scalars(query.where(key > cursor).order_by(key).limit(100))
+            ).all()
+            for row in page:
+                yield row
+            if len(page) < 100:
+                return
+            cursor = page[-1].id
+
+    async def workflow_inputs(
+        self, actor: str, connection_id: str, distributed_role: bool
+    ) -> dict[str, Any]:
+        connections = Connections(
+            self.session, self.org_id, None if distributed_role else self.workspace_id
+        )
+        connection = await connections.authorized(connection_id, actor)
+        check = connection.last_check or {}
+        if (
+            connection.settings["kind"] != "workflow"
+            or check.get("revision") != connection.revision
+            or not check.get("reachable")
+        ):
+            return {}
+        fields = check["capabilities"].get("user_input_form", [])
+        constraints = workflow_constraints(fields, connection.settings.get("input_mapping", {}))
+        return {"input_fields": list(constraints), "input_constraints": constraints}
 
     async def published(
         self, actor: str, after: str, limit: int, allowed: list[str] | None = None
@@ -33,6 +116,8 @@ class RoleRepository(ScopedRepository[AgentDefinition]):
                 col(AgentDefinition.id).label("agent_id"),
                 col(AgentRevision.version),
                 col(AgentDefinition.kind),
+                col(AgentDefinition.source_agent_id),
+                snapshot["connection_id"].as_string().label("connection_id"),
                 snapshot["name"].as_string().label("name"),
                 func.left(snapshot["description"].as_string(), 300).label("description"),
                 snapshot["input_schema"]["properties"].label("input_fields"),
@@ -64,6 +149,10 @@ class RoleRepository(ScopedRepository[AgentDefinition]):
                 properties = item.pop(key)
                 if isinstance(properties, dict):
                     item[key] = [name for name in properties if len(name) <= 64][:10]
+            connection = item.pop("connection_id")
+            source = item.pop("source_agent_id")
+            if item["kind"] == "external" and connection:
+                item.update(await self.workflow_inputs(actor, connection, bool(source)))
             published.append(item)
         return published
 

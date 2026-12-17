@@ -28,6 +28,21 @@ class BackgroundTaskEventRepository(ScopedRepository[BackgroundTaskEvent]):
 class ConversationExecutionAdmissionRepository(ScopedRepository[ConversationExecutionAdmission]):
     model = ConversationExecutionAdmission
 
+    async def message_source(
+        self, namespace: str, source_id: str, conversation_id: str, actor: str, scoped: bool
+    ) -> tuple[str, ConversationExecutionAdmission | None]:
+        legacy = f"{namespace}:{source_id}"
+        if not scoped:
+            return legacy, await self.get_source(source_kind="user_message", source_id=legacy)
+        key = f"{namespace}:{conversation_id}:{actor}:{source_id}"
+        current = await self.get_source(source_kind="user_message", source_id=key)
+        if current is None:
+            # Upgraded conversations retain their original workspace-wide keys.
+            old = await self.get_source(source_kind="user_message", source_id=legacy)
+            if old and old.conversation_id == conversation_id and old.actor_user_id == actor:
+                current = old
+        return key, current
+
     async def get_source(
         self, *, source_kind: str, source_id: str
     ) -> ConversationExecutionAdmission | None:

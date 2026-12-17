@@ -1097,14 +1097,17 @@ class ConversationExecutionService:
             route = route or MessageRoute()
         elif route is not None:
             raise ExecutionConflictError("routing requires a multi-agent conversation")
-        source_key = f"{namespace}:{source_id}"
-        if route and conversation.superagent_id:
-            source_key = f"{namespace}:{conversation_id}:{actor_user_id}:{source_id}"
         fingerprint = self._fingerprint(intent, route)
         repository = ConversationExecutionAdmissionRepository(
             self.session, org_id=self.org_id, workspace_id=self.workspace_id
         )
-        previous = await repository.get_source(source_kind="user_message", source_id=source_key)
+        source_key, previous = await repository.message_source(
+            namespace,
+            source_id,
+            conversation_id,
+            actor_user_id,
+            bool(route and conversation.superagent_id),
+        )
         if previous is not None:
             if (
                 previous.conversation_id != conversation_id

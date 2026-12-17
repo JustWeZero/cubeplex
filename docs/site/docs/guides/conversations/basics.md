@@ -218,6 +218,8 @@ This access is read-only: the agent cannot delete artifacts through it.
 
 With multi-agent execution enabled, the conversation shows the number of active runs and pending approvals above the input. Use `?task_id=…` or `?instance_id=…` on a conversation link to narrow the counts. Removing the filter reloads all runs and approvals you can see. Reopening the page loads the current state. After a connection drops, the page resumes from the last update it applied. If that position has expired or your access changes, it reloads the state you can still see. Live text may skip fragments during a disconnect. The saved reply appears when it is available.
 
+When retrying a message after an upgrade, use the same account, conversation, `client_message_id` and request body. The server reuses the original admission. Changed requests with that ID return 409. Under the workspace prefix, `GET /conversations/{id}/admitted-run?client_message_id=…` returns your run ID or null if there is no matching admission.
+
 ## Using an organization agent
 
 An organization can distribute the same published agent to selected workspaces or to all current and future workspaces, including personal ones. Sharing with the public workspace alone does not grant access in a personal workspace. A workspace can restrict access further. After access is withdrawn, an old link or a saved agent ID cannot restore it.

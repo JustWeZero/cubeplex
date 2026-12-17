@@ -364,6 +364,31 @@ async def test_distribution_rechecks_connection(four_layer_admin_and_member: Pai
     assert stale.status_code == 409, stale.text
 
 
+async def test_management_returns_every_draft_of_selected_kind(
+    four_layer_admin_and_member: Pair, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    from cubeplex.models import Workspace
+    from cubeplex.models.agent_role import AgentDefinition
+
+    (admin, ws, _), _ = four_layer_admin_and_member
+    async with session_factory.begin() as db:
+        space = await db.get(Workspace, ws)
+        assert space
+        drafts = [
+            AgentDefinition(
+                org_id=space.org_id,
+                workspace_id=ws,
+                kind="supervisor" if i % 2 else "external",
+                draft={"name": str(i)},
+            )
+            for i in range(202)
+        ]
+        db.add_all(drafts)
+    catalog = await admin.get(f"/api/v1/ws/{ws}/superagents/manage")
+    assert catalog.status_code == 200, catalog.text
+    assert {item["name"] for item in catalog.json()} == {str(i) for i in range(1, 202, 2)}
+
+
 async def test_pinned_conversation(
     model: dict[str, str],
     four_layer_admin_and_member: Pair,
@@ -401,6 +426,9 @@ async def test_pinned_conversation(
     first = await member.post(url, json=body)
     assert first.status_code == 200, first.text
     assert first.json()["conversation_id"] == created.json()["id"]
+    lookup = url.removesuffix("/messages") + "/admitted-run?client_message_id=one"
+    assert (await member.get(lookup)).json()["run_id"]
+    assert (await admin.get(lookup)).json()["run_id"] is None
     second = await admin.post(url, json={**body, "model": {**model, "max_tokens": 256}})
     assert second.status_code == 200, second.text
     assert second.json()["instance_id"] != first.json()["instance_id"]
@@ -416,6 +444,26 @@ async def test_pinned_conversation(
     assert (await admin.post(f"{path}/{key}/publish")).status_code == 200
     assert (await member.post(url, json=body)).json() == first.json()
     assert (await member.post(url, json={**body, "model": model})).status_code == 409
+    from sqlmodel import col, select
+
+    from cubeplex.models.conversation_execution import ConversationExecutionAdmission
+
+    legacy_body = {"client_message_id": "legacy", "content": "hello"}
+    original = await member.post(url, json=legacy_body)
+    assert original.status_code == 200
+    async with session_factory.begin() as db:
+        admission = await db.scalar(
+            select(ConversationExecutionAdmission).where(
+                ConversationExecutionAdmission.conversation_id == created.json()["id"],
+                col(ConversationExecutionAdmission.source_id).endswith(":legacy"),
+            )
+        )
+        assert admission
+        admission.source_id = "web:legacy"
+    assert (await member.post(url, json=legacy_body)).json() == original.json()
+    assert (await member.post(url, json={**legacy_body, "content": "other"})).status_code == 409
+    peer = await admin.post(url, json=legacy_body)
+    assert peer.status_code == 200 and peer.json()["attempt_id"] != original.json()["attempt_id"]
     next_turn = await member.post(url, json={"client_message_id": "two", "content": "more"})
     assert next_turn.status_code == 200, next_turn.text
     assert next_turn.json()["instance_id"] != first.json()["instance_id"]
@@ -475,6 +523,7 @@ async def test_external_dispatch_routes(
         json={
             "name": "Gateway",
             "endpoint": "https://10.0.0.7/v1",
+            "input_mapping": {"private_key": "local"},
             "kind": "workflow",
             "api_key": "hidden",
             "enabled": True,
@@ -504,7 +553,36 @@ async def test_external_dispatch_routes(
     parent = path + f"/tasks/{main.json()['task_id']}"
     lease = await claim(session_factory, main.json()["attempt_id"])
     tools = await tools_for(session_factory, member, lease)
+    import respx
+
+    form = [
+        {
+            "select": {
+                "variable": "private_key",
+                "required": True,
+                "options": ["a", "b"],
+                "label": "untrusted label",
+                "default": "hidden",
+            }
+        },
+        {"text-input": {"variable": "notes", "required": False, "max_length": 50}},
+    ]
+    expected = {
+        "local": {"type": "string", "required": True, "enum": ["a", "b"]},
+        "notes": {"type": "string", "required": False, "max_length": 50},
+    }
+    with respx.mock as network:
+        network.post(url__startswith="http://test/").pass_through()
+        network.get("https://10.0.0.7/v1/info").respond(json={"mode": "workflow"})
+        network.get("https://10.0.0.7/v1/parameters").respond(json={"user_input_form": form})
+        check = await admin.post(path + "/external-agents/" + key + "/check")
+        assert check.json()["error"] is None, check.text
+    workers = await member.get(path + f"/superagents/{agent['id']}/workers")
+    assert workers.json()[0]["input_constraints"] == expected
+    assert "private_key" not in workers.text and "hidden" not in workers.text
     page = await call(tools["list_agents"])
+    assert page["agents"][0]["input_constraints"] == expected
+    assert "private_key" not in str(page) and "untrusted label" not in str(page)
     assert [r["agent_id"] for r in page["agents"]] == [role["id"]]
     assert "hidden" not in str(page) and key not in str(page)
     assignment = {"agent_id": role["id"], "content": "lookup", "wake_on_result": True}
@@ -540,6 +618,10 @@ async def test_external_dispatch_routes(
     changed = await admin.patch(path + "/external-agents/" + key, json={"member_access": "none"})
     assert changed.status_code == 200
     assert (await member.post(url, json=body)).status_code == 404
+    unavailable = await member.post(
+        path + f"/conversations?multi_agent=true&superagent_id={agent['id']}"
+    )
+    assert unavailable.status_code == 409
     blocked = {**body, "client_message_id": "new"}
     for endpoint in [url, parent + "/delegate", parent + "/external"]:
         assert (await member.post(endpoint, json=blocked)).status_code == 404

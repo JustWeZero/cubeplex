@@ -18,7 +18,6 @@ from cubeplex.credentials.encryption import EncryptionBackend
 from cubeplex.db import get_session
 from cubeplex.models import User, Workspace
 from cubeplex.models.agent_role import AgentDefinition, OrganizationAgent
-from cubeplex.repositories.agent_access import distributed
 from cubeplex.services.agent_profiles import (
     Data,
     Draft,
@@ -176,21 +175,11 @@ restriction("/ws/{workspace_id}/agents/{agent_id}/restriction", "native")
 async def distributed_workers(ctx: Admin, s: Local) -> list[Data]:
     await s.dist.refresh_catalog(s.actor, "native")
     await s.db.commit()
-    sources = set(
-        await s.db.scalars(
-            select(OrganizationAgent.id).where(
-                OrganizationAgent.org_id == s.org,
-                OrganizationAgent.kind == "native",
-                distributed(s.org, ctx.workspace_id),
-            )
-        )
-    )
     result = []
-    for row in await s.roles.list(limit=10000):
-        if row.source_agent_id in sources:
-            info = await s.public(row, admin=True)
-            if info:
-                result.append(info)
+    async for row in s.roles.catalog("native", distributed_only=True):
+        info = await s.public(row, admin=True)
+        if info:
+            result.append(info)
     return result
 
 
@@ -217,11 +206,8 @@ def workspace_routes(path: str, kind: str) -> None:
     async def catalog(ctx: Member, s: Local) -> list[Data]:
         await s.dist.refresh_catalog(s.actor, kind)
         await s.db.commit()
-        rows = await s.roles.list(limit=10000)
         result = []
-        for row in rows:
-            if row.kind != kind:
-                continue
+        async for row in s.roles.catalog(kind):
             info = await s.public(row)
             if info:
                 result.append(info)
@@ -232,21 +218,14 @@ def workspace_routes(path: str, kind: str) -> None:
         await s.dist.refresh_catalog(s.actor, kind)
         await s.db.commit()
         result = []
-        for row in await s.roles.list(limit=10000):
-            if row.kind != kind:
-                continue
+        async for row in s.roles.catalog(kind):
             if not row.source_agent_id:
                 item = await s.managed(row)
                 live = await s.public(row, admin=True)
                 if live:
                     item.update(available=live["available"], is_default=live["is_default"])
                 result.append(item)
-            elif await s.db.scalar(
-                select(OrganizationAgent.id).where(
-                    OrganizationAgent.id == row.source_agent_id,
-                    distributed(s.org, ctx.workspace_id),
-                )
-            ):
+            else:
                 info = await s.public(row, admin=True)
                 if info:
                     result.append(info)
@@ -336,15 +315,10 @@ async def workers(ctx: Member, s: Local, agent_id: str) -> list[Data]:
         raise HTTPException(404)
     revision = await s.roles.revision(role.id, role.active_revision_id)
     try:
-        allowed = await s.authorized_workers(role, revision)
+        allowed = await s.new_conversation_workers(role, revision)
     except ValueError as exc:
         raise HTTPException(404, "Assistant unavailable") from exc
     result = []
-    # The published assistant requires every selected Worker, unlike an in-flight task.
-    if not revision.snapshot.get("legacy_worker_pool") and len(allowed) != len(
-        revision.snapshot.get("worker_ids", [])
-    ):
-        raise HTTPException(404, "Assistant unavailable")
     for agent in allowed:
         assert agent.active_revision_id
         data = (await s.roles.revision(agent.id, agent.active_revision_id)).snapshot
@@ -357,5 +331,11 @@ async def workers(ctx: Member, s: Local, agent_id: str) -> list[Data]:
                 "input_fields": list((data.get("input_schema") or {}).get("properties") or {})[:10],
             }
         )
+        if agent.kind == "external":
+            result[-1].update(
+                await s.roles.workflow_inputs(
+                    s.actor, data["connection_id"], bool(agent.source_agent_id)
+                )
+            )
     await s.db.commit()
     return result
