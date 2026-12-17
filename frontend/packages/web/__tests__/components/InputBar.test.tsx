@@ -504,3 +504,15 @@ describe('InputBar', () => {
     expect(onSubmit).not.toHaveBeenCalled()
   })
 })
+
+it('reports an unavailable assistant only after lookup settles', () => {
+  const view = (loading: boolean) => (
+    <NextIntlClientProvider locale="en" messages={en}>
+      <InputBar multiAgent assistantLoading={loading} />
+    </NextIntlClientProvider>
+  )
+  const bar = render(view(true))
+  expect(screen.queryByText(en.home.multiAgentUnavailable)).toBeNull()
+  bar.rerender(view(false))
+  expect(screen.getByText(en.home.multiAgentUnavailable)).toBeTruthy()
+})
