@@ -709,6 +709,7 @@ async def test_stopped_goal_cannot_resume_from_late_worker(
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     base = f"/api/v1/ws/{ws}"
     worker = await publish_test_worker(ws)
+    sibling = await publish_test_worker(ws)
     created = await create_worker_conversation(client, base + "/conversations", autonomous=True)
     path = base + "/conversations/" + created.json()["id"]
 
@@ -723,7 +724,13 @@ async def test_stopped_goal_cannot_resume_from_late_worker(
     other = await start("independent")
     lease = await claim(session_factory, root["attempt_id"])
     tools = await tools_for(session_factory, client, lease)
-    child = await call(tools["delegate_task"], content="stock", agent_id=worker)
+    batch = await call(
+        tools["delegate_task"],
+        content="stock",
+        agent_id=worker,
+        additional_steps=[{"agent_id": sibling, "content": "price"}],
+    )
+    child, parallel = batch["steps"]
     async with session_factory.begin() as db:
         assert await ExecutionAttemptRepository(db).finish(lease, "completed")
     current = (await client.get(f"{base}/tasks/{child['task_id']}")).json()
@@ -751,6 +758,7 @@ async def test_stopped_goal_cannot_resume_from_late_worker(
     assert {item["task_id"]: item["status"] for item in state["tasks"]} == {
         root["task_id"]: "cancelled",
         child["task_id"]: "cancelled",
+        parallel["task_id"]: "cancelled",
         other["task_id"]: "cancelled" if stop_all else "queued",
     }
     assert all(not item["result_ref"] for item in state["tasks"])
