@@ -45,6 +45,7 @@ class Draft(BaseModel):
     model_id: Name
     tools: list[Name] = []
     skills: list[Name] = []
+    env_ids: list[Name] = []
     input_schema: dict[str, Any] = {}
     output_schema: dict[str, Any] = {}
 
@@ -245,6 +246,11 @@ async def publish(
     from cubeplex.services.agent_capabilities import pin_capabilities
 
     try:
+        from cubeplex.services.agent_env import validate_agent_env
+
+        await validate_agent_env(
+            roles.session, ctx.org_id, ctx.workspace_id, role.id, role.draft.get("env_ids", [])
+        )
         pinned = await pin_capabilities(
             roles.session, ctx.org_id, ctx.workspace_id, ctx.user.id, role.draft
         )

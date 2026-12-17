@@ -151,3 +151,136 @@ async def test_instance_shell_isolation(
             for key in (first, second):
                 record = await db.get(UserSandbox, key)
                 assert record and record.deleted_at
+
+
+async def test_instance_environment(
+    four_layer_admin_and_member: Clients,
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    cid = (await member.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    secret = {
+        "env_name": "API_KEY",
+        "secret_value": "workspace-secret",
+        "hosts": ["api.example.com"],
+    }
+    shared = await admin.post(base + "/sandbox-env/workspace", json=secret)
+    assert shared.status_code == 201, shared.text
+    paths = []
+    instances = []
+    for name in ("alpha", "beta"):
+        draft = {"name": name, "system_prompt": "help", "model_id": "pro", "tools": ["execute"]}
+        role = (await admin.post(base + "/agents", json=draft)).json()
+        aid = role["id"]
+        path = base + "/agents/" + aid
+        env = path + "/environment"
+        assert (await member.post(env, json=secret)).status_code == 403
+        local = await admin.post(env, json={**secret, "secret_value": name + "-secret"})
+        assert local.status_code == 201, local.text
+        assert "-secret" not in local.text
+        grant = await admin.post(env, json={"workspace_env_id": shared.json()["id"]})
+        assert grant.status_code == 201, grant.text
+        ids = [grant.json()["id"], local.json()["id"]]
+        paths.append(env + "/" + ids[1])
+        await admin.put(
+            path + "/policy",
+            json={"enabled": True, "allowed_user_ids": [], "allowed_tools": ["execute"]},
+        )
+        if name == "beta":
+            foreign = paths[0].rsplit("/", 1)[-1]
+            await admin.put(path + "/draft", json={**draft, "env_ids": [foreign]})
+            denied = await admin.post(path + "/publish", json={"name": "forged"})
+            assert denied.status_code == 422
+        saved = await admin.put(path + "/draft", json={**draft, "env_ids": ids})
+        assert saved.status_code == 200, saved.text
+        published = await admin.post(path + "/publish", json={"name": "first"})
+        assert published.status_code == 200, published.text
+        sent = await member.post(
+            base + f"/conversations/{cid}/messages",
+            json={
+                "agent_id": aid,
+                "instance_policy": "new",
+                "content": "hello",
+                "client_message_id": name,
+            },
+        )
+        async with session_factory() as db:
+            attempt = await db.get(ExecutionAttempt, sent.json()["attempt_id"])
+            assert attempt
+            instances.append(attempt)
+        await admin.put(path + "/draft", json={**draft, "env_ids": []})
+        changed = await admin.post(path + "/publish", json={"name": "second"})
+        assert changed.status_code == 200
+    from cubeplex.services.agent_env import resolve_instance_env
+
+    async def read(index: int) -> list[Any]:
+        attempt = instances[index]
+        async with session_factory() as db:
+            return await resolve_instance_env(db, attempt.org_id, ws, attempt.instance_id)
+
+    first, second = await read(0), await read(1)
+    assert len(first) == len(second) == 1
+    assert first[0].credential_id != second[0].credential_id
+    assert first[0].value is None
+    from cubeplex.credentials.dependencies import build_credential_service
+    from cubeplex.models import EgressRef
+    from cubeplex.repositories.egress_ref import EgressRefRepository
+    from cubeplex.sandbox_env.exchange_auth import SidecarIdentity
+    from cubeplex.sandbox_env.injector import SandboxEnvInjector
+    from cubeplex.services.egress_exchange import EgressExchangeError, EgressExchangeService
+
+    backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
+
+    async def mint() -> str:
+        injection = SandboxEnvInjector(exchange_host="proxy").build(await read(0))
+        binding = injection.bindings[0]
+        async with session_factory() as db:
+            await EgressRefRepository(db).add(
+                EgressRef(
+                    org_id=instances[0].org_id,
+                    workspace_id=ws,
+                    sandbox_id="box",
+                    ref_hash=binding["ref_hash"],
+                    bindings=[binding],
+                )
+            )
+        return injection.env["API_KEY"]
+
+    async def exchange(token: str) -> str:
+        async with session_factory() as db:
+            service = EgressExchangeService(
+                ref_repo=EgressRefRepository(db),
+                credentials_factory=lambda org: build_credential_service(
+                    db, backend, org_id=org, actor_user_id=None
+                ),
+            )
+            value, _ = await service.exchange(
+                identity=SidecarIdentity("box"), placeholder=token, host="api.example.com"
+            )
+            return value
+
+    old = await mint()
+    assert "alpha-secret" not in old and await exchange(old) == "alpha-secret"
+    rotated = await admin.patch(paths[0], json={"secret_value": "replacement"})
+    assert rotated.status_code == 200, rotated.text
+    assert (await read(0))[0].value_revision > first[0].value_revision
+    assert (await read(1)) == second
+    with pytest.raises(EgressExchangeError):
+        await exchange(old)
+    new = await mint()
+    assert await exchange(new) == "replacement"
+    assert (await admin.delete(paths[0])).status_code == 204
+    assert (await read(0))[0].id != first[0].id
+    with pytest.raises(EgressExchangeError):
+        await exchange(new)
+    fallback = await mint()
+    assert await exchange(fallback) == "workspace-secret"
+    await admin.put(
+        paths[0].split("/environment")[0] + "/policy",
+        json={"enabled": False, "allowed_user_ids": [], "allowed_tools": []},
+    )
+    with pytest.raises(EgressExchangeError):
+        await exchange(fallback)

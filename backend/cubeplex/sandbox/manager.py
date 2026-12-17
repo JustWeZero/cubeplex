@@ -187,13 +187,19 @@ class _EgressGeneration:
 def _egress_signature(resolved: list[ResolvedEnv]) -> EgressSignature:
     """What a generation is valid for.
 
-    Secrets contribute no value: the placeholder stands in for whatever the
-    credential currently holds, and the exchange reads that live, so rotating a
-    secret must NOT force a new generation. Plain entries carry their value into
-    the sandbox directly, so a change there does.
+    Instance placeholders bind the credential revision, so rotation must mint
+    a new generation. Other scopes continue to exchange their placeholders live.
     """
     return tuple(
-        sorted((r.id, r.env_name, r.is_secret, None if r.is_secret else r.value) for r in resolved)
+        sorted(
+            (
+                r.id,
+                r.env_name,
+                r.is_secret,
+                str(r.value_revision) if r.is_secret and r.instance_id else r.value,
+            )
+            for r in resolved
+        )
     )
 
 
@@ -489,13 +495,19 @@ class SandboxManager:
         workspace_id: str,
         user_id: str | None,
         scope_type: str | None = None,
+        scope_id: str | None = None,
     ) -> tuple[list[ResolvedEnv], EgressSignature, bool]:
         """Resolve env entries, decrypt plains, and drop secrets if unproxied."""
         effective_user_id = None if scope_type == "workspace" or user_id is None else user_id
         if scope_type == "instance":
-            return [], (), False
-        resolver = SandboxEnvResolver(SandboxEnvRepository(session, org_id=org_id))
-        resolved = await resolver.resolve(workspace_id=workspace_id, user_id=effective_user_id)
+            if not scope_id:
+                return [], (), False
+            from cubeplex.services.agent_env import resolve_instance_env
+
+            resolved = await resolve_instance_env(session, org_id, workspace_id, scope_id)
+        else:
+            resolver = SandboxEnvResolver(SandboxEnvRepository(session, org_id=org_id))
+            resolved = await resolver.resolve(workspace_id=workspace_id, user_id=effective_user_id)
         await self._decrypt_env_values(session, org_id=org_id, resolved=resolved)
 
         can_proxy_secrets = bool(self._exchange_host) and provider.capabilities.egress_proxy
@@ -517,6 +529,28 @@ class SandboxManager:
                 )
         return active_resolved, _egress_signature(active_resolved), can_proxy_secrets
 
+    async def refresh_instance_env(
+        self,
+        backend: Sandbox,
+        provider: SandboxProvider,
+        org_id: str,
+        workspace_id: str,
+        instance_id: str,
+        user_id: str | None,
+    ) -> None:
+        async with self._session_factory() as session:
+            await self._apply_egress(
+                session,
+                backend,
+                provider=provider,
+                org_id=org_id,
+                workspace_id=workspace_id,
+                user_id=user_id,
+                sandbox_id=backend.id,
+                scope_type="instance",
+                scope_id=instance_id,
+            )
+
     async def _apply_egress(
         self,
         session: AsyncSession,
@@ -528,6 +562,7 @@ class SandboxManager:
         user_id: str | None,
         sandbox_id: str,
         scope_type: str | None = None,
+        scope_id: str | None = None,
         injection: InjectionResult | None = None,
         signature: EgressSignature | None = None,
     ) -> None:
@@ -544,6 +579,7 @@ class SandboxManager:
                 workspace_id=workspace_id,
                 user_id=effective_user_id,
                 scope_type=scope_type,
+                scope_id=scope_id,
             )
 
             cached = self._egress_generations.get(sandbox_id)
@@ -889,6 +925,7 @@ class SandboxManager:
                 workspace_id=record.workspace_id,
                 user_id=user_id,
                 scope_type=record.scope_type,
+                scope_id=record.scope_id,
             )
             injection = SandboxEnvInjector(
                 exchange_host=self._exchange_host if can_proxy_secrets else ""
@@ -1002,6 +1039,7 @@ class SandboxManager:
                 user_id=user_id,
                 sandbox_id=sandbox_id,
                 scope_type=record.scope_type,
+                scope_id=record.scope_id,
                 injection=injection,
                 signature=signature,
             )
@@ -1076,6 +1114,7 @@ class SandboxManager:
                     user_id=user_id,
                     sandbox_id=sandbox_id,
                     scope_type=record.scope_type,
+                    scope_id=record.scope_id,
                 )
             except Exception:
                 with suppress(Exception):
@@ -1606,6 +1645,7 @@ class SandboxManager:
                             user_id=user_id,
                             sandbox_id=sandbox_id,
                             scope_type=scope_type,
+                            scope_id=scope_id,
                         )
                         await guest_session.commit()
                     await backend.write_terminal_env()
@@ -1947,6 +1987,7 @@ class SandboxManager:
                 user_id=user_id,
                 sandbox_id=record.sandbox_id,
                 scope_type=record.scope_type,
+                scope_id=record.scope_id,
             )
         except Exception:
             logger.error(
@@ -2055,6 +2096,7 @@ class SandboxManager:
                     user_id=user_id,
                     sandbox_id=sandbox_id,
                     scope_type=row.scope_type,
+                    scope_id=row.scope_id,
                 )
             except Exception:
                 logger.error(

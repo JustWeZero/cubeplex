@@ -412,6 +412,15 @@ class LazySandbox(Sandbox):
             self._codemode_synced = True
 
     async def _sync_on_ready(self, sandbox: Sandbox) -> None:
+        if self._scope_type == "instance" and self._initial_provider is not None:
+            await self._manager.refresh_instance_env(
+                sandbox,
+                self._initial_provider,
+                self._org_id,
+                self._workspace_id,
+                self._scope_id,
+                self._user_id,
+            )
         await self._ensure_skills_synced(sandbox)
         await self._ensure_attachments_hydrated(sandbox)
         await self._ensure_codemode_synced(sandbox)

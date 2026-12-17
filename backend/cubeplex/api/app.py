@@ -777,6 +777,7 @@ def create_app(
         admin_skill_registries,
         admin_skills,
         admin_traces,
+        agent_env,
         artifacts_router,
         attachments_router,
         auth_desktop_router,
@@ -794,6 +795,7 @@ def create_app(
         public_artifacts,
         public_attachments,
         shares,
+        superagent_models,
         system,
         trigger_ingest,
         user_events_router,
@@ -883,6 +885,8 @@ def create_app(
     app.include_router(ws_settings.router, prefix="/api/v1")
     app.include_router(admin_providers.router, prefix="/api/v1")
     app.include_router(admin_llm.router, prefix="/api/v1")
+    app.include_router(agent_env.router, prefix="/api/v1")
+    app.include_router(superagent_models.router, prefix="/api/v1")
     app.include_router(admin_model_presets.router, prefix="/api/v1")
     app.include_router(admin_traces.router, prefix="/api/v1")
     app.include_router(ws_skills.router, prefix="/api/v1")

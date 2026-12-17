@@ -75,6 +75,8 @@ class ResolvedEnv:
     hosts: list[str] | None
     header_names: list[str] | None
     credential_id: str | None
+    instance_id: str | None = None
+    value_revision: int | None = None
     value: str | None = None  # decrypted at inject time by manager; None until then
 
 

@@ -28,6 +28,7 @@ export {
 } from './lib/autoOpenPreview'
 export type * from './types/provider'
 export * from './api/providers'
+export * from './api/superagentModels'
 export { useProvidersStore } from './stores/providersStore'
 export { useModelsStore } from './stores/modelsStore'
 export * from './oauth'

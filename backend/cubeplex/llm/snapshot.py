@@ -24,6 +24,7 @@ from cubeplex.llm.config import ProviderConfig
 from cubeplex.llm.errors import CorruptPresetsRowError
 from cubeplex.llm.readiness import (
     configuration_fingerprint,
+    model_activation_blocker,
     provider_configuration_fingerprint,
     verification_pending,
 )
@@ -68,6 +69,8 @@ async def _load_providers(
     session: AsyncSession,
     org_id: str,
     backend: EncryptionBackend,
+    *,
+    direct: bool = False,
 ) -> dict[str, ProviderConfig]:
     from cubeplex.models import Credential
     from cubeplex.models.org_provider_override import OrgProviderOverride as DBO
@@ -83,6 +86,8 @@ async def _load_providers(
         .where(func.coalesce(col(DBO.enabled), col(DBP.enabled), True))
         .order_by(col(DBP.org_id).nullsfirst(), col(DBP.id), col(DBM.model_id))
     )
+    if direct:
+        stmt = stmt.execution_options(populate_existing=True)
     # One read snapshot keeps endpoint, credential version and model fields consistent.
     providers_by_id: dict[str, DBP] = {}
     models_by_provider: dict[str, list[DBM]] = {}
@@ -108,9 +113,18 @@ async def _load_providers(
                     api_key = (await backend.decrypt(cred.value_encrypted)).decode("utf-8")
                 except Exception:
                     logger.warning("decrypt failed for provider %s", p.name)
-        out[p.slug] = ProviderConfig.model_validate(
+        if direct:
+            if p.auth_type == "api_key" and not api_key:
+                continue
+            models = [
+                m
+                for m in models
+                if m.org_id == p.org_id and not model_activation_blocker(p, m, credential_revision)
+            ]
+        out[p.id if direct else p.slug] = ProviderConfig.model_validate(
             {
                 "base_url": p.base_url,
+                "display_name": p.name,
                 "provider_db_id": p.id,
                 "org_id": p.org_id,
                 "auth_type": p.auth_type,
@@ -151,6 +165,13 @@ async def _load_providers(
                         ),
                         "verification_pending": verification_pending(p, m, credential_revision),
                         "name": m.display_name,
+                        "verified_steps": [
+                            step.get("name")
+                            for step in (m.last_test_summary or {}).get("steps", [])
+                            if step.get("status") == "pass" and isinstance(step.get("name"), str)
+                        ]
+                        if direct
+                        else [],
                         "reasoning": m.reasoning,
                         "input": m.input_modalities,
                         "cost": {

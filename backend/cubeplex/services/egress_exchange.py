@@ -54,7 +54,25 @@ class EgressExchangeService:
 
         for b in ref.bindings:
             env_var_id: str | None = b.get("env_var_id")
-            if env_var_id and self._env_var_repo_factory is not None:
+            if b.get("instance_id"):
+                from cubeplex.services.agent_env import resolve_instance_env
+
+                entries = await resolve_instance_env(
+                    self._refs.session, ref.org_id, ref.workspace_id, b["instance_id"]
+                )
+                live = next((entry for entry in entries if entry.id == env_var_id), None)
+                if (
+                    not live
+                    or not live.is_secret
+                    or live.value_revision != b.get("value_revision")
+                    or live.credential_id != b.get("credential_id")
+                    or not host_matches(host_norm, live.hosts or [])
+                ):
+                    continue
+                matched_binding = b
+                matched_credential_id = live.credential_id
+                matched_header_names = live.header_names
+            elif env_var_id and self._env_var_repo_factory is not None:
                 # Live lookup: use current hosts/header_names/credential_id from DB.
                 repo = self._env_var_repo_factory(ref.org_id)
                 env_var = await repo.get(env_var_id)
@@ -82,6 +100,10 @@ class EgressExchangeService:
 
         creds = self._credentials_factory(ref.org_id)
         try:
+            if matched_binding.get("instance_id"):
+                return await creds.get_decrypted_revision(
+                    matched_credential_id, SANDBOX_ENV_KIND, matched_binding["value_revision"]
+                ), matched_header_names
             secret = await creds.get_decrypted(
                 credential_id=matched_credential_id, requesting_kind=SANDBOX_ENV_KIND
             )

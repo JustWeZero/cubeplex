@@ -52,6 +52,7 @@ class ModelConfig(BaseModel):
     """Configuration for a specific model"""
 
     id: str = Field(description="Model identifier")
+    verified_steps: list[str] = Field(default_factory=list)
     model_db_id: str | None = None
     configuration_fingerprint: str | None = None
     evidence_revision: int = 0
@@ -89,6 +90,7 @@ class ProviderConfig(BaseModel):
 
     base_url: str = Field(description="Base URL for API", alias="base_url")
     api_key: str | None = Field(default=None, description="API key", alias="api_key", repr=False)
+    display_name: str = ""
     provider_db_id: str | None = None
     org_id: str | None = None
     auth_type: str = "api_key"
