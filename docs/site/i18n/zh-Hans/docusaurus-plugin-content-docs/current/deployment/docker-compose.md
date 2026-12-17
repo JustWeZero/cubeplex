@@ -5,6 +5,35 @@ title: Docker Compose
 
 # 用 Docker Compose 部署 CubePlex
 
+## 单台 ARM64 Linux 主机离线安装
+
+此流程用于新主机。安装包包含带 PGroonga 和 pgvector 的 PostgreSQL、独立的事件 Redis 和任务 Broker、RustFS、OpenSandbox 及配套镜像、API、Web、派发器和两个 Worker 池。默认不含 Tempo 和可选解析器。完成后跳过下方在线安装步骤。
+
+在能联网的制作机上准备 Git、Python 3.12+、uv 和能运行 `linux/arm64` 的 Docker Buildx。切换到目标提交，在仓库根目录执行以下命令。仅已提交的文件参与构建。中断后可在同一提交重复命令续建。
+
+```bash
+python3 deploy/docker-compose/scripts/offline.py pack ../cubeplex-arm64
+cd ../cubeplex-arm64
+sha256sum SHA256SUMS
+```
+
+安装前转移整个目录，通过可信渠道单独传递 `SHA256SUMS` 的摘要。目标机需要 Python 3.12+、Docker Engine 24+、Compose v2 和较新的 ARM64 内核。OpenSandbox 需要本机 Docker 套接字，可控制宿主机，请使用专用主机。在转入目录执行以下命令，先核对第一条命令的输出与可信摘要一致，再执行安装器。
+
+```bash
+sha256sum SHA256SUMS
+sha256sum -c SHA256SUMS
+python3 offline.py install --web-port 3000 --api-port 8000
+docker compose ps -a
+```
+
+安装器校验归档和 ARM64 镜像 ID，加载缺失镜像，禁止在线拉取和构建。确认迁移和存储桶初始化均以退出码 0 完成，Worker 健康。若 Redis 报告 `ARM64-COW-BUG`，先修复宿主机内核。妥善保管并备份整个目录，尤其是 `.env` 和 `config/`。在原目录重复安装命令会沿用原项目、端口、数据卷和密钥。
+
+端口仅绑定本机回环地址。通过安全隧道转发两个端口，打开 `http://127.0.0.1:3000`，私下读取 `.setup-key` 完成首位 Owner 初始化，随后删除该密钥文件。团队访问时配置 TLS 反向代理，在 `config/config.production.local.yaml` 中更新 API 和 Web 的公开地址、启用安全 Cookie 并重启服务。
+
+离线安装无需访问镜像仓库。推理时在网络边界为 API 和 Worker 开放受控 DNS 解析及到 `api.deepseek.com:443` 的 HTTPS 出站访问。在[管理后台 → 模型](../admin/models.md)注册兼容 OpenAI 的提供商，使用 `https://api.deepseek.com` 和模型 ID `deepseek-flash`，只在产品页面输入密钥。先用实际账号验证权限再启用模型。执行 `docker compose exec -T worker python -m cubeplex.scripts.execution_smoke`，再换成 `interactive` 重复执行，检查服务依赖和网络。最后发起测试对话，确认收到委派结果。仅网络连通无法证明模型可用。
+
+## 在线安装
+
 `docker compose -f compose.yaml -f compose.tempo.yaml up -d` 在单台主机上
 部署 CubePlex（backend + frontend + Postgres + Redis + rustfs S3 存储 +
 Tempo + 可选 OpenSandbox）。它使用和 Kubernetes 部署模式完全相同的容器镜像，只是

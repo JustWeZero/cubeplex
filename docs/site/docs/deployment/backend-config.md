@@ -318,11 +318,11 @@ The command must be able to decrypt the current token before replacing it. If yo
 
 ### Isolated deployments
 
-1. Mirror or preload the exact application, infrastructure, sandbox and optional parser images, model weights and any files fetched at startup. Provide internal DNS, storage and a dedicated Redis broker separate from the live event cache.
-2. Use internal model endpoints for CubePlex and for Dify, Hermes and A2A services themselves. Check auxiliary models, embeddings, knowledge sources, tools, plugins and workflow nodes. Remove public fallbacks and disable unused integrations on every service.
+1. Preload application, infrastructure and sandbox images and all startup assets. See [single-host ARM64 installation](./docker-compose.md). Keep the job broker separate from event Redis.
+2. Register DeepSeek in Admin → Models using `https://api.deepseek.com` and `deepseek-flash`. Keep the API key out of deployment files. Review auxiliary models, embeddings, tools, plugins and workflow nodes for outbound dependencies.
 3. Set `mcp.icons.fetch_remote` and `mcp.icons.allow_remote` to `false`. Disable MCP outbound requests with `mcp.outbound_policy: disabled` or use `allowlist_only` for approved internal hosts. Build the frontend with `NEXT_PUBLIC_MCP_ALLOW_REMOTE_ICONS=false`. A runtime variable cannot change the compiled browser bundle. The frontend Dockerfile already sets `NEXT_TELEMETRY_DISABLED=1`.
 4. Set `tracing.enabled: false`, omit the Compose Tempo overlay or set Helm `tempo.enabled: false`, and remove external telemetry exporters. Check each connected service's own telemetry settings.
-5. Block public egress for the application, workers, sandboxes and remote services at the network boundary. Verify a draft, one delegated task and its result with internet access blocked. Check denied traffic and browser requests for unexpected dependencies. Model URL restrictions alone cannot isolate tools or other services.
+5. Deny unapproved outbound traffic at the network boundary. Allow the API and workers to resolve and reach `api.deepseek.com:443` for inference. Verify a draft, delegation and result, then review denied traffic and browser requests.
 
 ### Private CA certificates
 

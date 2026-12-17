@@ -296,11 +296,11 @@ docker compose exec -T backend python -m cubeplex.cli admin adapter-credential \
 
 ### 离线部署
 
-1. 将应用、基础设施、沙箱和可选解析器所需的确切版本镜像、模型权重及启动时下载的文件预装或放入内网镜像仓库。准备内网 DNS、存储，以及与实时事件缓存分开的专用 Redis broker。
-2. CubePlex 和 Dify、Hermes、A2A 服务本身都要使用内网模型。核对辅助模型、嵌入服务、知识源、工具、插件和工作流节点。移除所有服务的公网备用地址，停用不需要的集成。
+1. 预装应用、基础设施、沙箱镜像和启动资源，参见[单机 ARM64 安装](./docker-compose.md)。任务 Broker 与事件 Redis 分开运行。
+2. 在管理后台的模型页面使用 `https://api.deepseek.com` 和 `deepseek-flash` 注册 DeepSeek。部署文件中不得包含 API 密钥。核对辅助模型、嵌入服务、工具、插件和工作流节点的出站依赖。
 3. 将 `mcp.icons.fetch_remote` 和 `mcp.icons.allow_remote` 设为 `false`。使用 `mcp.outbound_policy: disabled` 关闭 MCP 出站请求，或用 `allowlist_only` 仅允许指定的内网主机。构建前端时设置 `NEXT_PUBLIC_MCP_ALLOW_REMOTE_ICONS=false`。运行时变量无法修改已编译的浏览器代码。前端 Dockerfile 已设置 `NEXT_TELEMETRY_DISABLED=1`。
 4. 设置 `tracing.enabled: false`，Compose 不加载 Tempo 叠加配置，Helm 设置 `tempo.enabled: false`。移除对外遥测导出配置，并检查各接入服务自身的遥测设置。
-5. 在网络边界禁止应用、Worker、沙箱和外部服务访问公网。断开公网后，验证草稿测试、一次任务委派及结果读取。检查被拒绝的流量和浏览器请求，排查遗漏的依赖。仅限制模型地址无法隔离工具或其他服务。
+5. 在网络边界阻止未批准的出站流量。推理时允许 API 和 Worker 解析并访问 `api.deepseek.com:443`。验证草稿、任务委派及结果读取，再检查被拒绝的流量和浏览器请求。
 
 ### 内网 CA 证书
 

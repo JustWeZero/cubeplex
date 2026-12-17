@@ -5,6 +5,35 @@ title: Docker Compose
 
 # CubePlex on Docker Compose
 
+## Offline installation on one ARM64 Linux host
+
+Use this procedure on a fresh host. It includes PostgreSQL with PGroonga and pgvector, separate Redis services for events and jobs, RustFS, OpenSandbox and its helper images, the API, Web, dispatcher and both worker pools. The default installation omits Tempo and optional parsers. Skip the online installation steps below.
+
+On a connected build machine with Git, Python 3.12+, uv and Docker Buildx that can run `linux/arm64`, check out the desired commit and run from the repository root. The installer builds from committed files only. To resume an interrupted build, repeat the command at the same commit.
+
+```bash
+python3 deploy/docker-compose/scripts/offline.py pack ../cubeplex-arm64
+cd ../cubeplex-arm64
+sha256sum SHA256SUMS
+```
+
+Transfer the whole directory before installation. Keep the checksum of `SHA256SUMS` separately through a trusted channel. On the target, use Python 3.12+, Docker Engine 24+ with Compose v2 and a current ARM64 kernel. OpenSandbox needs the local Docker socket and can control the host. Use a dedicated host. In the transferred directory, compare the first output to the trusted checksum before executing the installer.
+
+```bash
+sha256sum SHA256SUMS
+sha256sum -c SHA256SUMS
+python3 offline.py install --web-port 3000 --api-port 8000
+docker compose ps -a
+```
+
+Installation checks the archives and ARM64 image IDs, loads missing images and starts with pulls and builds disabled. Check for successful migration and bucket creation (exit 0) and healthy workers. If Redis reports `ARM64-COW-BUG`, fix the host kernel before proceeding. Keep the directory, including `.env` and `config/`, private and backed up. Run the same install command there to restart with the original project, ports, volumes and secrets.
+
+The ports bind to loopback. Use a secure tunnel to the host for both ports, open `http://127.0.0.1:3000` and retrieve `.setup-key` privately for first-owner setup. Remove the key file afterwards. For shared access, configure a TLS reverse proxy, update the public API and Web URLs in `config/config.production.local.yaml`, enable secure cookies and restart the services.
+
+Installation works without registry access. For inference, allow controlled DNS and HTTPS to `api.deepseek.com:443` from the API and workers at the network boundary. In [Admin → Models](../admin/models.md), register an OpenAI-compatible provider using `https://api.deepseek.com` and model ID `deepseek-flash`. Enter the key only in the product. Verify access with your account before enabling the model. Run `docker compose exec -T worker python -m cubeplex.scripts.execution_smoke` and repeat for `interactive` to check dependencies and transport. Then send a test conversation and confirm a delegated result. A network probe alone does not verify model availability.
+
+## Online installation
+
 `docker compose -f compose.yaml -f compose.tempo.yaml up -d` deploys CubePlex
 (backend + frontend + Postgres + Redis + rustfs S3 store + Tempo + optional
 OpenSandbox) on a single host. It uses the same container images as the
