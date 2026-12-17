@@ -67,6 +67,7 @@ type ComposerPanel = 'slash' | 'plus' | 'skills' | 'mcp' | null
 interface InputBarProps {
   conversationId?: string
   multiAgent?: boolean
+  assistantLoading?: boolean
   assistant?: Assistant
   memberModel?: DirectModel | null
   onSubmit?: (
@@ -92,6 +93,7 @@ function isInteractiveTarget(target: EventTarget): boolean {
 export function InputBar({
   conversationId,
   multiAgent = false,
+  assistantLoading = false,
   assistant,
   memberModel,
   onSubmit,
@@ -695,7 +697,10 @@ export function InputBar({
         <div className="flex flex-wrap items-center gap-2 pb-2 text-sm">
           {!onSubmit && (
             <>
-              <span>{assistant?.name ?? homeT('multiAgentUnavailable')}</span>
+              <span>
+                {assistant?.name ??
+                  (assistantLoading ? agentsT('loading') : homeT('multiAgentUnavailable'))}
+              </span>
               <Link className="text-primary underline" href={'/w/' + workspaceId}>
                 {homeT('changeAssistant')}
               </Link>

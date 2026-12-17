@@ -280,3 +280,22 @@ it('keeps completed cards out of later pages until the original turn is loaded',
   expect(page.cards.get('earlier')).toEqual([old])
   expect(page.detached).toEqual([[current]])
 })
+
+it('shows external root results when collapsed and leaves native replies to chat', () => {
+  const view = (external: boolean) => (
+    <NextIntlClientProvider locale="en" messages={en}>
+      <ExecutionCard
+        conversationId="direct"
+        tasks={[{ ...task('calc'), external, status: 'completed', result: '5549' }]}
+        receipts={new Set()}
+        onDetails={vi.fn()}
+      />
+    </NextIntlClientProvider>
+  )
+  const card = render(view(true))
+  expect(screen.getByText('5549')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { expanded: false }))
+  expect(screen.getByText('5549')).toBeTruthy()
+  card.rerender(view(false))
+  expect(screen.queryByText('5549')).toBeNull()
+})

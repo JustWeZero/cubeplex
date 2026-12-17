@@ -130,6 +130,9 @@ export function ExecutionCard({ conversationId, tasks, receipts, onDetails, chil
           {t('expand')}
         </Button>
       </div>
+      {root.external && !root.parent_task_id && root.status === 'completed' && root.result && (
+        <p className="mt-2 break-words whitespace-pre-wrap">{root.result}</p>
+      )}
       {expanded &&
         tasks
           .filter((task) => task !== root || tasks.length > 1)

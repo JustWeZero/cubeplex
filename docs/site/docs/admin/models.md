@@ -173,6 +173,10 @@ PATCH `/{entry_id}` with a new `secret_value` to rotate a local value, or DELETE
 
 ## Publish and distribute SuperAgents
 
+In **Edit draft**, search for published Workers and drag them onto the canvas, or use **List** and the Add and Remove buttons with the keyboard. Select a Worker to inspect its available fields and capabilities. Select the lead agent to edit its settings. A line means the Worker can be chosen. Moving nodes, zooming or resetting the layout only changes the current view. Removing a line keeps the Worker.
+
+Save a new draft once to enable autosave. Wait for the draft number before leaving. If saving fails, your changes remain in the editor. On conflict, compare the server draft before choosing to replace it. The details view is read-only. Members see only permitted published Workers. For distributed assistants, make a private copy to edit the candidates.
+
 New SuperAgents default to **Autonomous** (`dispatch_mode: autonomous`). When the supervisor delegates to a native worker, the original task stays active while it waits. The supervisor resumes on receipt and publishes one final answer. The execution graph shows each attempt separately. Choose **Delegate then summarize** (`summary_only`) for read-only summaries. Existing drafts, copies and restored revisions without a mode keep this behavior. Publishing affects new tasks. In-flight work keeps its revision.
 
 Each new goal uses the current publication and your selected main model. It pins all eligible local Workers, including their tool lists, skill versions and model settings, before the first delegation. Changing your main model affects later goals only. A native Worker uses its own model or workspace preset. Permissions remain live. A changed connection target, protocol, identity or credential requires confirmation before sending. The task stores connection fingerprints and revision numbers without secrets. Remote services control their own configuration.
