@@ -140,7 +140,7 @@ async def test_continuation_rejects_foreign_frames(kind: str, position: int, fie
 async def test_explicit_error_is_a_terminal_rejection_even_without_a_task_id(kind: str) -> None:
     async with stream({"event": "error", "task_id": None}) as client:
         with pytest.raises(Rejected):
-            await dify.execute(client, kind, Run("query", "op"))
+            await dify.execute(client, kind, Run("query", "op", validated={"query": "query"}))
 
 
 @pytest.mark.parametrize(
@@ -217,3 +217,55 @@ async def test_workflow_requires_a_supported_input_form(form: list[dict[str, Any
         base_url="https://service/v1", transport=httpx.MockTransport(respond)
     ) as client:
         assert not await probe(client, "workflow", Run("query", "op", variable="url"))
+
+
+async def test_workflow_only_sends_mapped_and_validated_inputs() -> None:
+    run = Run("request", "op")
+    run.mapping = {"flag": "approved", "count": "n", "city": "where", "name": "who"}
+    run.inputs = {"approved": False, "n": 0, "where": "HK", "who": "Jo"}
+    form = {
+        "user_input_form": [
+            {"checkbox": {"variable": "flag", "required": True}},
+            {"number": {"variable": "count", "required": True}},
+            {"select": {"variable": "city", "required": True, "options": ["HK"]}},
+            {"text-input": {"variable": "name", "required": True, "max_length": 2}},
+        ]
+    }
+    assert dify.accepts_input(form, "workflow", run)
+    async with stream(
+        {"event": "workflow_finished", "data": {"status": "succeeded", "outputs": {}}}
+    ) as client:
+        requests = []
+
+        async def observe(request: httpx.Request) -> None:
+            requests.append(json.loads(request.content)["inputs"])
+
+        client.event_hooks["request"].append(observe)
+        await dify.execute(client, "workflow", run)
+        assert requests == [{"flag": False, "count": 0, "city": "HK", "name": "Jo"}]
+        assert requests[0]["flag"] is False
+    for key, value in (
+        ("where", "LA"),
+        ("who", "Joe"),
+        ("n", False),
+        ("approved", 0),
+        ("unknown", 2),
+    ):
+        run.inputs = {"approved": False, "n": 0, "where": "HK", "who": "Jo", key: value}
+        assert not dify.accepts_input(form, "workflow", run)
+
+
+def test_missing_required_field_on_database_workflow_asks_before_sending() -> None:
+    run = Run("request", "op")
+    run.mapping = {"question": "query"}
+    form = {
+        "user_input_form": [
+            {"text-input": {"variable": "question", "required": True}},
+            {"number": {"variable": "limit", "required": True}},
+        ]
+    }
+    assert not dify.accepts_input(form, "workflow", run)
+    assert set(run.missing) == {"limit"}
+    run.inputs = {"limit": 0}
+    assert dify.accepts_input(form, "workflow", run)
+    assert run.validated == {"question": "request", "limit": 0}

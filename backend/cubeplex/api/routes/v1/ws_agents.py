@@ -203,6 +203,19 @@ async def edit_draft(body: Draft, ctx: Admin, role: Locked, roles: Roles) -> dic
     return await save(ctx, roles, role)
 
 
+class InboundAccess(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    user_ids: list[Name]
+
+
+@router.put("/{agent_id}/a2a-inbound", responses=READ_ERRORS)
+async def set_inbound(body: InboundAccess, role: Locked, roles: Roles) -> InboundAccess:
+    policy = await roles.local_policy(role.id)
+    policy.a2a_inbound_users = body.user_ids
+    await roles.session.commit()
+    return body
+
+
 @router.put("/{agent_id}/policy", response_model=ManagedAgent, responses=READ_ERRORS)
 async def update_policy(body: Policy, ctx: Admin, role: Locked, roles: Roles) -> dict[str, Any]:
     policy = await roles.policy(role.id)

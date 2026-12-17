@@ -76,6 +76,44 @@ async def prepare_external(
     return role, cid, parent
 
 
+async def connected_worker(
+    clients: Clients, monkeypatch: pytest.MonkeyPatch, kind: str, endpoint: str, **settings: Any
+) -> tuple[str, str, dict[str, Any], str]:
+    __tracebackhide__ = True
+    (admin, ws, _), (member, _, uid) = clients
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    payload = {
+        "name": "remote",
+        "kind": kind,
+        "endpoint": endpoint,
+        "api_key": "test-key",
+        "enabled": True,
+        "member_access": "selected",
+        "allowed_user_ids": [uid, clients[0][2]],
+        **settings,
+    }
+    conn = await admin.post(base + "/external-agents", json=payload)
+    assert conn.is_success
+    key = conn.json()["id"]
+    path = base + "/external-workers"
+    role = await admin.post(
+        path, json={"name": "writer", "connection_id": key, "description": "search"}
+    )
+    assert role.is_success, role.text
+    agent = role.json()["id"]
+    assert (await admin.post(path + "/" + agent + "/publish")).is_success
+    conv = await create_worker_conversation(member, base + "/conversations", external_id=agent)
+    assert conv.is_success, conv.text
+    cid = conv.json()["id"]
+    parent = await member.post(
+        f"{base}/conversations/{cid}/messages",
+        json={"content": "private", "client_message_id": "new"},
+    )
+    assert parent.is_success, parent.text
+    return agent, cid, parent.json(), base + "/external-agents/" + key
+
+
 async def claim_external(
     session_factory: async_sessionmaker[AsyncSession], record: dict[str, Any], *, root: bool = False
 ) -> ExecutionLease:

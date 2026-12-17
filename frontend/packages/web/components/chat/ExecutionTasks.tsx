@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { FileHistory, TaskResult } from './ExecutionResults'
 import { useTranslations } from 'next-intl'
@@ -396,7 +396,7 @@ function TaskRow({
             {t('cancel')}
           </Button>
         )}
-        {task.status === 'failed' && (
+        {task.status === 'failed' && !task.external && (
           <Button size="xs" disabled={busy} onClick={() => void send({ kind: 'retry' })}>
             {t('retry')}
           </Button>
@@ -413,6 +413,14 @@ function TaskRow({
           ))}
       </details>
       {text && <p className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">{text}</p>}
+      {task.external && ['waiting', 'failed', 'cancelled'].includes(task.status) && (
+        <ExternalDelivery
+          key={task.status}
+          client={client}
+          task={task}
+          conversationId={conversationId}
+        />
+      )}
       {execution.pending_approvals.filter(same).map(renderApproval)}
       {open && (
         <form
@@ -499,5 +507,133 @@ function TaskRow({
         </form>
       )}
     </article>
+  )
+}
+
+interface Delivery {
+  state: string
+  target_revision?: string
+  changes?: Array<'destination' | 'credential' | 'identity' | 'protocol' | 'inputs'>
+  missing?: Record<string, { type: string; options?: string[]; max_length?: number }>
+}
+
+function ExternalDelivery({
+  client,
+  task,
+  conversationId,
+}: {
+  client: ApiClient
+  task: ExecutionTask
+  conversationId: string
+}) {
+  const t = useTranslations('executionTasks.delivery')
+  const [data, setData] = useState<Delivery>()
+  const [busy, setBusy] = useState(false)
+  const [version, refresh] = useState(0)
+  const path = `/api/v1/tasks/${encodeURIComponent(task.task_id)}`
+  useEffect(() => {
+    let active = true
+    client
+      .get(path + '/external', { cache: 'no-store' })
+      .then(async (response) => {
+        if (!response.ok) throw new Error()
+        const result = await response.json()
+        if (active) setData(result)
+      })
+      .catch(() => {
+        if (active) setData({ state: 'error' })
+      })
+    return () => {
+      active = false
+    }
+  }, [client, path, version])
+  if (!data) return null
+  if (data.state === 'unknown') return <p role="status">{t('unknown')}</p>
+  if (data.state === 'error')
+    return (
+      <Button size="xs" onClick={() => refresh((v) => v + 1)}>
+        {t('refresh')}
+      </Button>
+    )
+  if (task.status !== 'waiting' || !data.target_revision)
+    return <p>{t(data.state === 'cancelled' ? 'cancelled' : 'stopped')}</p>
+  const entries = Object.entries(data.missing ?? {})
+  return (
+    <form
+      key={data.target_revision}
+      className="grid gap-2 py-2"
+      onSubmit={async (event) => {
+        event.preventDefault()
+        if (busy) return
+        const form = new FormData(event.currentTarget)
+        const inputs = Object.fromEntries(
+          entries.map(([name, field], i) => {
+            const value = String(form.get('field' + i))
+            return [
+              name,
+              field.type === 'number'
+                ? Number(value)
+                : ['checkbox', 'boolean'].includes(field.type)
+                  ? value === 'true'
+                  : value,
+            ]
+          }),
+        )
+        setBusy(true)
+        try {
+          const response = await client.post(path + '/confirm-target', {
+            target_revision: data.target_revision,
+            client_message_id: data.target_revision,
+            inputs,
+          })
+          if (!response.ok) throw new Error()
+          await useMessageStore.getState().loadMessages(client, conversationId, {
+            force: true,
+            preserveOtherConversationStream: true,
+          })
+        } catch {
+          toast.error(t('failed'))
+          refresh((v) => v + 1)
+        } finally {
+          setBusy(false)
+        }
+      }}
+    >
+      <p>
+        {entries.length
+          ? t('missing')
+          : t('changed', { fields: data.changes?.map((k) => t(k)).join(', ') ?? '' })}
+      </p>
+      {entries.map(([name, field], i) => {
+        const choices = ['checkbox', 'boolean'].includes(field.type)
+          ? ['true', 'false']
+          : field.options
+        return (
+          <label key={name} className="grid gap-1">
+            {name}
+            {choices?.length ? (
+              <select required name={'field' + i} className="rounded border bg-background p-1">
+                <option value="">{t('choose')}</option>
+                {choices.map((choice) => (
+                  <option key={choice}>{choice}</option>
+                ))}
+              </select>
+            ) : (
+              <input
+                required
+                type={field.type === 'number' ? 'number' : 'text'}
+                step="any"
+                name={'field' + i}
+                maxLength={field.max_length ?? undefined}
+                className="rounded border bg-background p-1"
+              />
+            )}
+          </label>
+        )
+      })}
+      <Button type="submit" size="xs" disabled={busy}>
+        {t('confirm')}
+      </Button>
+    </form>
   )
 }

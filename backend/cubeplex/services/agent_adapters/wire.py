@@ -1,6 +1,6 @@
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -72,6 +72,12 @@ class Run:
     remote_id: str | None = None
     attachment: bytes | None = None
     variable: str = "query"
+    profile: str | None = None
+    mapping: dict[str, str] | None = None
+    inputs: dict[str, Any] = field(default_factory=dict)
+    form: object = None
+    validated: dict[str, Any] | None = None
+    missing: dict[str, Any] = field(default_factory=dict)
     actor: str | None = None
     idempotent: bool = False
     stream_events: bool = False

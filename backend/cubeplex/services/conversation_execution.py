@@ -1306,12 +1306,18 @@ class ConversationExecutionService:
         self.session.add(task)
         self.session.add(attempt)
         if binding.kind == "external":
-            from cubeplex.services.agent_adapters.registry import register, resolve_operation
+            from cubeplex.services.agent_adapters.registry import (
+                Operations,
+                register,
+                resolve_operation,
+            )
 
             assert binding.revision
             target = binding.revision.snapshot["connection_id"]
             item = await resolve_operation(self.session, attempt, actor_user_id, target)
-            register(self.session, task, attempt, target, item)
+            ops = Operations(self.session, org_id=self.org_id, workspace_id=self.workspace_id)
+            prior = await ops.conversation(attempt, item, actor_user_id)
+            register(self.session, task, attempt, target, item, prior)
         await self.session.flush()
         self.session.add(
             ExecutionDispatch(

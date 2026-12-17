@@ -22,6 +22,7 @@ from cubeplex.auth.context import RequestContext
 from cubeplex.auth.dependencies import require_member
 from cubeplex.llm.snapshot import load_llm_snapshot
 from cubeplex.services.agent_adapters import dify
+from cubeplex.services.agent_adapters.confirmation import Confirmation, confirm, summary
 from cubeplex.services.agent_adapters.registry import ExternalRequest, Operations, admit
 from cubeplex.services.orchestration.delegation import Delegate, handoff
 from cubeplex.services.orchestration.inbox import inbox, publish, subscribe
@@ -83,7 +84,8 @@ async def external(
 )
 async def external_status(task_id: str, ctx: Member) -> dict[str, Any]:
     async with db.async_session_maker() as session:
-        await TaskScope(session, ctx).load(task_id)
+        scope = TaskScope(session, ctx)
+        _, attempt = await scope.load(task_id)
         op = await Operations(session, org_id=ctx.org_id, workspace_id=ctx.workspace_id).lookup(
             task_id
         )
@@ -95,13 +97,21 @@ async def external_status(task_id: str, ctx: Member) -> dict[str, Any]:
             "state": op.state,
             "remote_id_received": op.remote_id is not None,
         }
-        if op.state == "unsupported_file":
+        if op.state in ("target_changed", "needs_input"):
+            evidence.update(await summary(scope, attempt, op))
+        elif op.state == "unsupported_file":
             evidence.update(state="denied", reason="attachment_unsupported")
         elif op.state in ("dify_binding", "dify_credentials"):
             evidence.update(state="denied", reason=op.state)
         elif op.state in dify.REASONS.values():
             evidence.update(state="rejected", reason=op.state)
         return evidence
+
+
+@router.post("/{task_id}/confirm-target", response_model=TaskOut, responses=WRITE_ERRORS)
+async def confirm_target(task_id: str, body: Confirmation, ctx: Member) -> dict[str, Any]:
+    async with db.async_session_maker.begin() as session:
+        return await confirm(TaskScope(session, ctx), task_id, body)
 
 
 @router.post("/{task_id}/retry", response_model=TaskOut, responses=QUEUE_ERRORS)

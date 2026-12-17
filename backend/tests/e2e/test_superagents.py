@@ -470,3 +470,235 @@ async def test_external_dispatch_routes(
     blocked = {**body, "client_message_id": "new"}
     for endpoint in [url, parent + "/delegate", parent + "/external"]:
         assert (await member.post(endpoint, json=blocked)).status_code == 404
+
+
+async def external_task(
+    four_layer_admin_and_member: Pair,
+    model: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+) -> tuple[str, str, str, dict[str, str], dict[str, str]]:
+    from cubeplex.config import config
+
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    path = f"/api/v1/ws/{ws}"
+    connection = await admin.post(
+        path + "/external-agents",
+        json={
+            "name": "Gateway",
+            "endpoint": "https://10.0.0.7/v1",
+            "kind": kind,
+            "api_key": "hidden",
+            "enabled": True,
+            "member_access": "all",
+        },
+    )
+    key = connection.json()["id"]
+    role = await publish(
+        admin, path + "/external-workers", {"name": "Search", "connection_id": key}
+    )
+    agent = await publish(
+        admin,
+        path + "/superagents",
+        {"name": "Writer", "system_prompt": "v1", "model": model, "worker_ids": [role["id"]]},
+    )
+    conv = await member.post(path + f"/conversations?multi_agent=true&superagent_id={agent['id']}")
+    url = path + f"/conversations/{conv.json()['id']}/messages"
+    body = {"agent_id": role["id"], "content": "search", "client_message_id": "request"}
+    direct = await member.post(url, json=body)
+    assert direct.status_code == 200, direct.text
+    assert (await member.post(url, json=body)).json() == direct.json()
+    task = path + f"/tasks/{direct.json()['task_id']}"
+    root = (await member.get(task)).json()
+    assert root["parent_task_id"] is None and root["root_task_id"] == root["task_id"]
+    assert (await member.get(task + "/external")).json()["state"] == "pending"
+
+    connection_path = path + "/external-agents/" + key
+    return connection_path, url, task, root, body
+
+
+async def test_external_target_confirmation(
+    four_layer_admin_and_member: Pair,
+    model: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    import respx
+
+    from cubeplex.workers.step import execute_step
+    from tests.e2e.test_supervisor_delivery import claim
+
+    (admin, _, _), (member, _, _) = four_layer_admin_and_member
+    connection_path, url, task, root, body = await external_task(
+        four_layer_admin_and_member, model, monkeypatch, "workflow"
+    )
+    assert (await admin.patch(connection_path, json={"api_key": "second"})).is_success
+    with respx.mock as network:
+        await execute_step(await claim(session_factory, root["attempt_id"]))
+        assert not network.calls
+    assert (await member.get(task)).json()["status"] == "waiting"
+    evidence = (await member.get(task + "/external")).json()
+    assert evidence["state"] == "target_changed"
+    assert evidence["changes"] == ["credential"]
+    confirm = task + "/confirm-target"
+    msg = {"client_message_id": "confirm", "target_revision": evidence["target_revision"]}
+    assert (await admin.post(confirm, json=msg)).status_code == 404
+    assert (await admin.patch(connection_path, json={"api_key": "third"})).is_success
+    assert (await member.post(confirm, json=msg)).status_code == 409
+    msg["target_revision"] = (await member.get(task + "/external")).json()["target_revision"]
+    for _ in range(2):
+        assert (await member.post(confirm, json=msg)).status_code == 200
+    assert (
+        await admin.patch(connection_path, json={"name": "Renamed", "allowed_user_ids": ["other"]})
+    ).is_success
+    with respx.mock as network:
+        network.get("https://10.0.0.7/v1/info").respond(json={"mode": "workflow"})
+        network.get("https://10.0.0.7/v1/parameters").respond(
+            json={"user_input_form": [{"text-input": {"variable": "query", "required": True}}]}
+        )
+        calls = network.post("https://10.0.0.7/v1/workflows/run").respond(
+            headers={"content-type": "text/event-stream"},
+            text='data: {"event":"workflow_finished","data":{"status":"succeeded","outputs":{"ok":true}}}\n\n',
+        )
+        await execute_step(await claim(session_factory, root["attempt_id"]))
+        assert calls.call_count == 1
+        assert calls.calls.last.request.headers["authorization"] == "Bearer third"
+    assert (await member.get(task)).json()["status"] == "completed"
+
+
+async def test_external_chat_session(
+    four_layer_admin_and_member: Pair,
+    model: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    import respx
+
+    from cubeplex.workers.step import execute_step
+    from tests.e2e.test_supervisor_delivery import claim
+
+    (admin, _, _), (member, _, _) = four_layer_admin_and_member
+    import json
+
+    connection_path, url, task, root, body = await external_task(
+        four_layer_admin_and_member, model, monkeypatch, "agent"
+    )
+
+    async def chat(attempt: str) -> dict[str, str]:
+        with respx.mock as network:
+            network.get("https://10.0.0.7/v1/info").respond(json={"mode": "agent"})
+            network.get("https://10.0.0.7/v1/parameters").respond(json={"user_input_form": []})
+            calls = network.post("https://10.0.0.7/v1/chat-messages").respond(
+                headers={"content-type": "text/event-stream"},
+                text='data: {"event":"message","answer":"ok"}\n\ndata: {"event":"message_end","conversation_id":"remote"}\n\n',
+            )
+            await execute_step(await claim(session_factory, attempt))
+            payload: dict[str, str] = json.loads(calls.calls.last.request.content)
+            return payload
+
+    first = await chat(root["attempt_id"])
+    from cubeplex.models import Role, Workspace
+    from cubeplex.repositories import MembershipRepository, WorkspaceRepository
+    from tests.e2e.external_fixtures import connected_worker
+
+    (_, ws, admin_id), (_, _, member_id) = four_layer_admin_and_member
+    async with session_factory() as db:
+        workspace = await db.get(Workspace, ws)
+        assert workspace
+        other = await WorkspaceRepository(db).create(org_id=workspace.org_id, name="second")
+        for user, access in ((admin_id, Role.ADMIN), (member_id, Role.MEMBER)):
+            await MembershipRepository(db).grant(user_id=user, workspace_id=other.id, role=access)
+    worker, _, parent, _ = await connected_worker(
+        ((admin, other.id, admin_id), (member, other.id, member_id)),
+        monkeypatch,
+        "agent",
+        "https://10.0.0.7/v1",
+    )
+    cross = await member.post(
+        f"/api/v1/ws/{other.id}/tasks/{parent['task_id']}/external",
+        json={
+            "agent_id": worker,
+            "content": "cross",
+            "client_message_id": "cross",
+            "continue_task_id": root["task_id"],
+        },
+    )
+    assert cross.status_code == 404
+    from cubeplex.config import config
+
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+
+    follow = {
+        "content": "follow",
+        "client_message_id": "second",
+        "task_id": root["task_id"],
+        "goal_revision": root["goal_revision"],
+        "recipient_instance_id": root["instance_id"],
+        "instance_policy": "reuse",
+    }
+    reply = await member.post(url, json=follow)
+    assert reply.is_success, reply.text
+    second = await chat(reply.json()["attempt_id"])
+    assert second.get("conversation_id") == "remote" and first["user"] == second["user"]
+    queued = await member.post(url, json={**body, "client_message_id": "disabled"})
+    assert (await admin.patch(connection_path, json={"enabled": False})).is_success
+    with respx.mock as network:
+        await execute_step(await claim(session_factory, queued.json()["attempt_id"]))
+        assert not network.calls
+    blocked = task.rsplit("/", 1)[0] + "/" + queued.json()["task_id"]
+    assert (await member.get(blocked + "/external")).json()["state"] == "denied"
+
+
+async def test_external_required_fields_and_disconnect(
+    four_layer_admin_and_member: Pair,
+    model: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    import respx
+
+    from cubeplex.workers.step import execute_step
+    from tests.e2e.test_supervisor_delivery import claim
+
+    (admin, _, _), (member, _, _) = four_layer_admin_and_member
+    connection_path, url, task, root, body = await external_task(
+        four_layer_admin_and_member, model, monkeypatch, "workflow"
+    )
+    import json
+
+    parameters = {
+        "user_input_form": [
+            {"number": {"variable": "n", "required": True}},
+            {"checkbox": {"variable": "check", "required": True}},
+        ]
+    }
+    with respx.mock as network:
+        network.get("https://10.0.0.7/v1/info").respond(json={"mode": "workflow"})
+        network.get("https://10.0.0.7/v1/parameters").respond(json=parameters)
+        await execute_step(await claim(session_factory, root["attempt_id"]))
+        assert len(network.calls) == 2
+    evidence = (await member.get(task + "/external")).json()
+    assert evidence["state"] == "needs_input"
+    assert set(evidence["missing"]) == {"check", "n"}
+    msg = {
+        "client_message_id": "input",
+        "target_revision": evidence["target_revision"],
+        "inputs": {"check": False, "n": 0},
+    }
+    invalid = {**msg, "inputs": {"check": 0, "n": False}}
+    assert (await member.post(task + "/confirm-target", json=invalid)).status_code == 422
+    assert (await member.post(task + "/confirm-target", json=msg)).is_success
+    with respx.mock as network:
+        network.get("https://10.0.0.7/v1/info").respond(json={"mode": "workflow"})
+        network.get("https://10.0.0.7/v1/parameters").respond(json=parameters)
+        post = network.post("https://10.0.0.7/v1/workflows/run").mock(
+            side_effect=httpx.ReadError("disconnect")
+        )
+        await execute_step(await claim(session_factory, root["attempt_id"]))
+        assert json.loads(post.calls.last.request.content)["inputs"] == {"check": False, "n": 0}
+    assert (await member.get(task + "/external")).json()["state"] == "unknown"
+    assert (
+        await member.post(task + "/confirm-target", json={**msg, "client_message_id": "retry"})
+    ).status_code == 409
+    assert (await member.get(task)).json()["result_ref"] is None

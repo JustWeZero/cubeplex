@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from cubeplex.config import config
 from cubeplex.workers.monitor import queue_metrics
 from tests.e2e.conftest import create_worker_conversation
-from tests.e2e.external_fixtures import Clients, claim_external, prepare_external
+from tests.e2e.external_fixtures import Clients, claim_external, connected_worker
 
 
 async def test_explicit_external_admission(
@@ -18,7 +18,9 @@ async def test_explicit_external_admission(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     (admin, ws, _), (member, _, uid) = four_layer_admin_and_member
-    role, cid, parent = await prepare_external(four_layer_admin_and_member, monkeypatch)
+    role, cid, parent, connection = await connected_worker(
+        four_layer_admin_and_member, monkeypatch, "a2a", "https://10.2.3.5"
+    )
     base = f"/api/v1/ws/{ws}"
     root = parent["task_id"]
     url = f"{base}/tasks/{root}/external"
@@ -26,20 +28,8 @@ async def test_explicit_external_admission(
         "client_message_id": "1",
         "agent_id": role,
         "content": "public",
-        "target": "writer",
     }
-    assert (await member.post(url, json=body)).status_code == 403
-
-    target = {
-        "agent_id": role,
-        "workspace_id": ws,
-        "user_ids": [uid],
-        "enabled": True,
-        "endpoint": "https://service.invalid",
-        "kind": "a2a",
-        "credential_id": "cred-test",
-    }
-    monkeypatch.setitem(config.multi_agent, "external", {"writer": target})
+    assert (await member.post(url, json={**body, "target": "writer"})).status_code == 422
     assert (
         await member.post(url, json={**body, "attachment": {"file_id": "foo", "version": 1}})
     ).status_code == 403
@@ -52,7 +42,7 @@ async def test_explicit_external_admission(
     assert initial["state"] == "pending" and not initial["remote_id_received"]
     assert initial.keys() == {"operation_id", "target", "state", "remote_id_received"}
     assert (await admin.get(status)).status_code == 404
-    assert (await member.post(url, json={**body, "target": "disabled"})).status_code == 403
+    assert (await member.post(url, json={**body, "target": "disabled"})).status_code == 422
     assert (await member.post(url, json={**body, "content": "changed"})).status_code == 409
     assert (
         await member.post(
@@ -70,32 +60,20 @@ async def test_explicit_external_admission(
     from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
     from cubeplex.workers.step import execute_step
 
-    monkeypatch.setitem(config.multi_agent, "external", {})
+    assert (await admin.patch(connection, json={"enabled": False})).is_success
     with respx.mock(assert_all_called=False) as network:
         await execute_step(await claim_external(session_factory, task))
         assert not network.calls
     assert (await member.get(status)).json()["state"] == "denied"
 
-    from cubeplex.credentials.encryption import FernetBackend
-    from cubeplex.credentials.keys import parse_vault_keys
-    from cubeplex.repositories.credential import CredentialRepository
-    from cubeplex.services.credential import CredentialService
     from cubeplex.workers.files import Publish, mutate
 
     root_lease = await claim_external(session_factory, parent, root=True)
     async with session_factory.begin() as db:
         assert await ExecutionAttemptRepository(db).start(root_lease)
-        credentials = CredentialService(
-            CredentialRepository(db, org_id=root_lease.org_id),
-            FernetBackend(parse_vault_keys(config.get("auth.vault_key"))),
-            org_id=root_lease.org_id,
-            actor_user_id=uid,
-        )
-        target["credential_id"] = await credentials.stage_create(
-            kind="agent_adapter", name="remote", plaintext="test-key"
-        )
-    target["allow_attachment"] = True
-    monkeypatch.setitem(config.multi_agent, "external", {"writer": target})
+    assert (
+        await admin.patch(connection, json={"enabled": True, "allow_attachment": True})
+    ).is_success
     file = await mutate(
         root_lease, "file", Publish(name="report", content="abc", expected_version=0)
     )
@@ -104,7 +82,7 @@ async def test_explicit_external_admission(
     card = {
         "supportedInterfaces": [
             {
-                "url": "https://service.invalid",
+                "url": "https://10.2.3.5",
                 "protocolBinding": "HTTP+JSON",
                 "protocolVersion": "1.0",
             }
@@ -116,8 +94,8 @@ async def test_explicit_external_admission(
         child = (await member.post(url, json={**body, "client_message_id": key})).json()
         child_url = f"{base}/tasks/{child['task_id']}"
         with respx.mock as network:
-            network.get("https://service.invalid/.well-known/agent-card.json").respond(json=card)
-            submitted = network.post("https://service.invalid/message:send")
+            network.get("https://10.2.3.5/.well-known/agent-card.json").respond(json=card)
+            submitted = network.post("https://10.2.3.5/message:send")
             if key == "timeout":
                 submitted.mock(side_effect=httpx.ReadTimeout)
             elif key == "cancel":
@@ -154,8 +132,8 @@ async def test_explicit_external_admission(
                     await asyncio.wait_for(asyncio.Event().wait(), 5)
                     raise AssertionError
 
-                network.get("https://service.invalid/tasks/r1").mock(side_effect=interrupt)
-                network.post("https://service.invalid/tasks/r1:cancel").respond(
+                network.get("https://10.2.3.5/tasks/r1").mock(side_effect=interrupt)
+                network.post("https://10.2.3.5/tasks/r1:cancel").respond(
                     json={
                         "id": "r1",
                         "contextId": "cancel-session",
@@ -241,7 +219,7 @@ async def test_explicit_external_admission(
 
 
 @pytest.mark.parametrize("missing_task", [False, True])
-async def test_explicit_loopback_grant_uses_no_vault_or_bearer(
+async def test_jsonrpc_poll_uses_same_vault_credential(
     four_layer_admin_and_member: Clients,
     monkeypatch: pytest.MonkeyPatch,
     session_factory: async_sessionmaker[AsyncSession],
@@ -252,20 +230,10 @@ async def test_explicit_loopback_grant_uses_no_vault_or_bearer(
     from cubeplex.workers.step import execute_step
 
     _, (member, ws, uid) = four_layer_admin_and_member
-    role, _, parent = await prepare_external(four_layer_admin_and_member, monkeypatch)
-    endpoint = "http://127.0.0.1:9999"
-    target = {
-        "agent_id": role,
-        "workspace_id": ws,
-        "user_ids": [uid],
-        "enabled": True,
-        "endpoint": endpoint,
-        "kind": "a2a",
-        "allow_loopback_http": True,
-        "allow_anonymous": True,
-        "timeout_seconds": 120,
-    }
-    monkeypatch.setitem(config.multi_agent, "external", {"local": target})
+    endpoint = "http://10.2.3.5:9999"
+    role, _, parent, _ = await connected_worker(
+        four_layer_admin_and_member, monkeypatch, "a2a", endpoint
+    )
     tasks = f"/api/v1/ws/{ws}/tasks/"
     sent = await member.post(
         tasks + parent["task_id"] + "/external",
@@ -273,7 +241,6 @@ async def test_explicit_loopback_grant_uses_no_vault_or_bearer(
             "client_message_id": "local",
             "agent_id": role,
             "content": "/echo local",
-            "target": "local",
         },
     )
     assert sent.is_success, sent.text
@@ -307,7 +274,9 @@ async def test_explicit_loopback_grant_uses_no_vault_or_bearer(
         )
         network.post(endpoint + "/").mock(side_effect=rpc)
         await execute_step(await claim_external(session_factory, child))
-        assert all("authorization" not in call.request.headers for call in network.calls)
+        assert all(
+            call.request.headers["authorization"] == "Bearer test-key" for call in network.calls
+        )
     assert methods == ["SendMessage", "GetTask"]
     result = (await member.get(tasks + child["task_id"])).json()
     evidence = (await member.get(tasks + child["task_id"] + "/external")).json()
@@ -342,18 +311,15 @@ async def test_inbound_only_admits_explicit_members_and_roles(
     url = f"{base}/tasks/{root}/a2a/{role}"
     card = url + "/.well-known/agent-card.json"
     assert (await member.get(card)).status_code == 404
-    monkeypatch.setitem(
-        config.multi_agent,
-        "a2a_inbound",
-        [{"workspace_id": ws, "agent_id": role, "user_ids": [uid], "enabled": True}],
-    )
+    enabled = await admin.put(path + "/a2a-inbound", json={"user_ids": [uid]})
+    assert enabled.is_success, enabled.text
     visible = await member.get(card)
     assert visible.status_code == 200 and "hidden" not in visible.text
     assert (await admin.get(card)).status_code == 404
     query = {"message": {"messageId": "unique", "role": "ROLE_USER", "parts": [{"text": "hello"}]}}
     send = url + "/message:send"
     assert (
-        await member.post(send, json={**query, "callback": "https://service.invalid"})
+        await member.post(send, json={**query, "callback": "https://10.2.3.5"})
     ).status_code == 422
     response = (await member.post(send, json=query)).json()["task"]
     assert response["status"]["state"] == "TASK_STATE_SUBMITTED"

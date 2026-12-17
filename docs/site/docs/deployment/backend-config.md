@@ -305,7 +305,7 @@ docker compose exec backend python -m cubeplex.cli admin adapter-credential \
   --database cubeplex --org-slug acme --name writer
 ```
 
-The command prints only the new `cred-…` reference. Copy it to `multi_agent.external.writer.credential_id`. Creating the same name again fails. To rotate the token in place, replace `cred-example` below with the existing reference. For non-interactive use, redirect one token from a protected file or a secret manager with `--token-stdin` and disable the container TTY.
+The command prints only the new `cred-…` reference. Agent Center manages keys on the connection page and ignores legacy YAML references. Creating the same name again fails. To rotate the token in place, replace `cred-example` below with the existing reference. For non-interactive use, redirect one token from a protected file or a secret manager with `--token-stdin` and disable the container TTY.
 
 ```bash
 docker compose exec -T backend python -m cubeplex.cli admin adapter-credential \

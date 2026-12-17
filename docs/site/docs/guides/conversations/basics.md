@@ -249,34 +249,16 @@ Use `GET /managed-files/{file_id}/versions/{version}` to download an authorized 
 
 ## Delegate to an external service
 
-Outbound calls and inbound A2A requests are independently disabled by default. Administrators can add the following settings to the active backend environment on the API and workers. Replace the example IDs and endpoint and enable only the required direction. Use the [adapter credential command](../../deployment/backend-config.md#adapter-credentials) to store the token as an `agent_adapter` entry in the vault of the organization that owns the workspace. Put the returned reference in `credential_id`. The published role and its current access policy still apply.
+In Agent Center, create a connection, enter its API key and grant access. Use a private network address and prefer HTTPS. A private CA applies only to this connection. Publish a Worker that uses the connection and include it in the assistant. Test Connection checks capabilities without starting work. Disabling the connection blocks new requests. Deleting a referenced connection returns 409 with references.
 
-```yaml
-multi_agent:
-  workspace_ids: [ws-example]
-  external:
-    writer:
-      enabled: false
-      workspace_id: ws-example
-      agent_id: adef-example
-      user_ids: [user-example]
-      kind: chatflow
-      endpoint: https://dify.example/v1
-      credential_id: cred-example
-  a2a_inbound:
-    - enabled: false
-      workspace_id: ws-example
-      agent_id: adef-example
-      user_ids: [user-example]
-```
 
-Use `workflow`, `chatflow` or `agent` for a Dify API base ending in `/v1`. Workflow accepts a single text input named `query` unless you configure `variable`. Set `hermes` for a separate Runs server or `a2a` for an A2A 1.0 `HTTP+JSON` or `JSONRPC` endpoint. The worker checks the service with a read-only GET before sending a task. The provider controls its active configuration.
+Under `/api/v1/ws/{workspace_id}`, send `POST /tasks/{parent_id}/external` with `agent_id`, `client_message_id`, `content` and optional `inputs`. The Worker determines the destination. To continue a successful session on the same connection under the same root, pass `continue_task_id`. Following up in the conversation reuses the authorized instance.
 
-Each binding requires HTTPS and a credential by default. For a trusted service on the worker's own host, `allow_loopback_http: true` permits HTTP only at `127.0.0.1` or `[::1]`. A loopback A2A service can also use `allow_anonymous: true` with `credential_id` omitted. Keep the workspace, role and member allowlists in place. The worker ignores environment proxies and rejects redirects. Set `timeout_seconds` on the binding to allow longer gaps between response bytes (1–900 seconds, default 20). The worker's execution deadline still applies.
+Before each request the worker checks current permissions, destination, protocol, identity and credential revision. A change before submission pauses the task. Review the changes or fill in missing fields in the task card. A rename or an unrelated membership edit needs no confirmation.
 
-If the service uses a [private CA](../../deployment/backend-config.md#private-ca-certificates), configure `multi_agent.ca_file` on the deployment. Use the DNS name or IP address covered by the server certificate.
+The initiator can read `GET /tasks/{id}/external` and send its `target_revision`, a unique `client_message_id` and any requested `inputs` to `POST /tasks/{id}/confirm-target`. A stale revision returns 409. Reuse the same message ID for the same confirmation. Already submitted operations keep their original association. Never replay an uncertain request with a new key.
 
-Under `/api/v1/ws/{workspace_id}`, send `POST /tasks/{parent_id}/external` with `target` (e.g. `writer`), `agent_id`, `client_message_id` and `content`. Only the explicit text and necessary protocol identifiers are sent by default. Use `continue_task_id` for a completed task under the same root with a remote session on the same binding. Live additions and callbacks are disabled.
+Inbound A2A is disabled by default. A workspace administrator can use `PUT /agents/{agent_id}/a2a-inbound` with `{"user_ids":["user-example"]}` for a private native Worker. An empty list disables access. Outbound grants never enable inbound access.
 
 For A2A, the worker reads `.well-known/agent-card.json` under the configured endpoint and requires a matching interface URL. When the JSON-RPC interface advertises streaming, the worker uses `SendStreamingMessage` and publishes the assembled text after completion. Otherwise it uses `SendMessage` and polls a pending task with `GetTask`. The worker can request `CancelTask` once it has a remote ID.
 
@@ -292,11 +274,11 @@ For authenticated inbound access, set `public_base_url` and use `/tasks/{parent_
 
 Use the HTTPS API address of a self-hosted Dify deployment, for example `https://dify.internal.example/v1`. Store each app's API key as a separate `agent_adapter` credential. Configure Dify's models, embedding services, tools, knowledge sources and workflow nodes to use internal services only. Block public network access from both systems and verify the workflow with an internal test input. A local Dify endpoint alone does not guarantee offline execution.
 
-Before sending content, the worker reads `GET /info` and [`GET /parameters`](https://docs.dify.ai/en/api-reference/applications/get-app-parameters). The adapter rejects attachments and cannot supply additional required form fields.
+Before submission, the worker checks `GET /info` and `GET /parameters`. Dify file inputs are unsupported.
 
 | Binding | Published app | Input and result |
 | --- | --- | --- |
-| `workflow` | Workflow | Set `variable` to the exact `text-input` or `paragraph` field name, for example `variable: url`. Respect the published length limit. The worker calls `/workflows/run` and returns the completed workflow's JSON outputs. |
+| `workflow` | Workflow | Map remote names to local names, e.g. `{"question":"query","limit":"n"}`. Unmapped names stay unchanged. `query` defaults to the message. Send `{"n":0}` in `inputs`. Text, numbers, booleans and options must match the current form. Unknown fields, invalid types, lengths or options block `/workflows/run`. |
 | `chatflow` | Chatflow (`advanced-chat`) | Sends the question to `/chat-messages`. When a workflow starts, the worker waits for both the reply and a successful workflow end. |
 | `agent` | Agent (`agent`) | Uses `/chat-messages`. A final full answer replaces the streamed fragments. |
 
@@ -306,16 +288,15 @@ Check the optional `reason` in the external task status. For `dify_credentials`,
 
 To test with an independent worker, use three dedicated read-only apps, a Workflow accepting a text field named `url` and two chat apps without required fields. Use a Chatflow that runs long enough to cancel. Store the app keys in a private UTF-8 file outside the repository. Start each line with `dify workflow`, `dify chatflow` or `dify agent`, followed by a colon and the key. Configure a separate Redis broker in `multi_agent.broker_url` and choose one test environment.
 
-- **Offline** — Set `CUBEPLEX_TEST_DIFY_LOOPBACK_ENDPOINT=http://127.0.0.1:8080/v1` (adjust the port) and `CUBEPLEX_TEST_DIFY_LOOPBACK_KEY_FILE` to the local test key file. The Workflow receives the literal text `offline-test`. Keep the Cloud variable unset.
-- **Dify Cloud** — Requires internet access and may incur charges. Set only `CUBEPLEX_TEST_DIFY_CLOUD_KEY_FILE` to a separate Cloud test key file. The worker sends synthetic questions and the sample URL `https://example.com/` to `https://api.dify.ai/v1`.
+Set `CUBEPLEX_TEST_DIFY_ENDPOINT` to the private API URL ending in `/v1` and `CUBEPLEX_TEST_DIFY_KEY_FILE` to the test key file. The Workflow receives `offline-test`.
 
 From `backend/`, run `uv run pytest -m real_llm tests/e2e/test_dify_worker.py --no-cov`. Without an explicit key file, the tests are skipped.
 
 ### Check a local A2A test server
 
-For a dedicated A2A 1.0 JSON-RPC test server at `http://127.0.0.1:9999/`, set `kind: a2a`, `allow_loopback_http: true`, `allow_anonymous: true` and `timeout_seconds: 60` on the binding. Omit `credential_id`. The worker and the service must share the same network namespace.
+Point `CUBEPLEX_TEST_A2A_ENDPOINT` at a dedicated private A2A 1.0 JSON-RPC echo server. Its Agent Card must advertise the same URL.
 
-Start the local `test-a2a-server` in echo mode and the backend test services. Configure a separate Redis broker in `multi_agent.broker_url`. From `backend/`, set `CUBEPLEX_TEST_A2A_LOOPBACK=1` and run `uv run pytest tests/e2e/test_a2a_loopback.py --no-cov`.
+Configure an isolated `multi_agent.broker_url` and run `uv run pytest tests/e2e/test_a2a_loopback.py --no-cov` from `backend/`.
 
 The test starts its own worker. It checks that CubePlex refuses and audits an unsupported attachment locally, then sends four commands. It assembles the three parts of `/stream`, continues with `/long` in the same A2A context under a new task ID and reads the long result by reference. It also checks rejection with `/error` and cancels `/delay 30` as soon as the remote task ID arrives. This verifies protocol continuity without relying on model memory.
 
@@ -323,7 +304,7 @@ The test starts its own worker. It checks that CubePlex refuses and audits an un
 
 Run the [Hermes API Server](https://hermesagent.com/docs/user-guide/features/api-server) as a separate process. The Desktop app alone does not guarantee that the Runs API is listening. For offline use, point Hermes and its auxiliary models at local providers, disable network tools and cloud fallbacks, and block outbound internet access. A loopback gateway can still use a cloud model if its profile allows it.
 
-In the binding above, set `kind: hermes`, `endpoint: http://127.0.0.1:18642`, `allow_loopback_http: true` and `timeout_seconds: 120` for a slow model on the worker host. Use the vault ID for the gateway's `API_SERVER_KEY`. The worker appends `/v1` to the gateway or profile URL. In a container, loopback reaches only the same network namespace. Use a trusted HTTPS endpoint for a separate host.
+Use a dedicated private gateway URL for each remote Profile and supply its `API_SERVER_KEY`. The worker appends `/v1`. The gateway route selects the Profile. If capabilities report a different profile, the worker refuses to send. If no profile is reported, verify the route with the gateway administrator. A local Profile name cannot verify a remote selection.
 
 The worker requires authenticated submission and status lookup in `GET /v1/capabilities`. It sends a stable operation key when supported, follows advertised run events and checks the original run and session before publishing final text. A stream timeout falls back to status lookup. A missing submission response leaves the outcome unknown. A stop acknowledgment alone cannot confirm cancellation. Use `continue_task_id` for a later turn. This integration does not forward live steering, approvals, attachments, intermediate text or tool output. Unconsumed `pending_steer` requires reconciliation.
 
@@ -346,7 +327,7 @@ Use a fresh `HERMES_HOME` and working directory in an offline test environment. 
      api_server: []
    ```
 
-3. In the test process, set `CUBEPLEX_TEST_HERMES_ENDPOINT=http://127.0.0.1:18642` and set `CUBEPLEX_TEST_HERMES_KEY` to the gateway key. Run `uv run pytest tests/e2e/test_hermes_gateway.py --no-cov`. The test starts a separate Celery worker and checks continuation, refusal, cancellation and recovery after a one-second stream timeout against the real gateway. Stop the gateway and test model and discard the temporary profile and keys afterward.
+3. Expose the gateway through an isolated private HTTPS reverse proxy. In the test process, set `CUBEPLEX_TEST_HERMES_ENDPOINT=https://hermes-test.internal.example` and set `CUBEPLEX_TEST_HERMES_KEY` to the gateway key. Run `uv run pytest tests/e2e/test_hermes_gateway.py --no-cov`. The test starts a separate Celery worker and checks continuation, refusal, cancellation and recovery after a one-second stream timeout against the real gateway. Stop the gateway and test model and discard the temporary profile and keys afterward.
 
 ## Tips
 

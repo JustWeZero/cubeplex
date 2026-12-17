@@ -35,7 +35,7 @@ interface Check {
     | 'connection_failed'
     | 'incompatible'
     | null
-  capabilities: { user_input_form?: Record<string, Field>[] }
+  capabilities: { profile_verified?: boolean; user_input_form?: Record<string, Field>[] }
 }
 export interface Connection extends Audience {
   id: string
@@ -210,6 +210,9 @@ export function ConnectionEditor({
               <Input required name="remote" defaultValue={c?.remote_profile ?? ''} />
             </label>
             <p className="text-muted-foreground">{t('remoteHint')}</p>
+            {c?.last_check?.capabilities.profile_verified === false && (
+              <p role="status">{t('unverifiedProfile')}</p>
+            )}
           </>
         )}
         <label>

@@ -1,7 +1,8 @@
 """A single authorized dispatch, including evidence for manual reconciliation."""
 
-from typing import ClassVar
+from typing import Any, ClassVar
 
+from sqlalchemy import JSON, Column
 from sqlmodel import Field
 
 from cubeplex.models.mixins import CubeplexBase, OrgScopedMixin, org_scope_index
@@ -16,6 +17,7 @@ class ExternalOperation(CubeplexBase, OrgScopedMixin, table=True):
     task_id: str = Field(foreign_key="agent_tasks.id", ondelete="CASCADE", unique=True)
     attempt_id: str = Field(max_length=20, unique=True)
     target: str = Field(max_length=64)
+    delivery: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     binding_hash: str = Field(max_length=64)
     state: str = Field(default="pending", max_length=20)
     previous_id: str | None = Field(default=None, max_length=20)

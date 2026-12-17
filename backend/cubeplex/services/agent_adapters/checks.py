@@ -11,13 +11,21 @@ from cubeplex.utils.time import utc_isoformat
 
 from . import a2a, dify, hermes
 from .network import connection_client
-from .wire import document
+from .wire import Run, document
 
 
-async def inspect_capabilities(client: httpx.AsyncClient, kind: str) -> dict[str, Any]:
+async def inspect_capabilities(
+    client: httpx.AsyncClient, kind: str, profile: str | None = None
+) -> dict[str, Any]:
     if kind == "hermes":
-        if hermes.supports(await document(client, "v1/capabilities")):
-            return {"run_submission": True, "run_status": True}
+        info = await document(client, "v1/capabilities")
+        if hermes.supports(info, Run("", "", profile=profile)):
+            result = {"run_submission": True, "run_status": True}
+            if profile:
+                result["profile_verified"] = (
+                    info.get("profile", info.get("profile_name")) == profile
+                )
+            return result
     elif kind == "a2a":
         info = await document(client, ".well-known/agent-card.json")
         if a2a.supports(info, str(client.base_url)):
@@ -72,7 +80,9 @@ async def check_connection(
             async with await connection_client(
                 settings["endpoint"], settings["ca_pem"], timeout, authorize
             ) as client:
-                capabilities = await inspect_capabilities(client, settings["kind"])
+                capabilities = await inspect_capabilities(
+                    client, settings["kind"], settings.get("remote_profile")
+                )
                 if token in json.dumps(capabilities, ensure_ascii=False):
                     raise ValueError
                 result.update(reachable=True, capabilities=capabilities)

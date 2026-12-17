@@ -1,4 +1,4 @@
-"""Opt in with CUBEPLEX_TEST_A2A_LOOPBACK=1 and the local A2A protocol test server."""
+"""Opt in with CUBEPLEX_TEST_A2A_ENDPOINT and the local A2A protocol test server."""
 
 import asyncio
 import json
@@ -14,12 +14,12 @@ from cubeplex.models import ExecutionAttempt, ExternalOperation
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
 from cubeplex.workers.files import Publish, mutate
 from tests.e2e.celery_process import start_worker, stop_worker
-from tests.e2e.external_fixtures import Clients, claim_external, prepare_external
+from tests.e2e.external_fixtures import Clients, claim_external, connected_worker
 
 
 @pytest.mark.skipif(
-    os.getenv("CUBEPLEX_TEST_A2A_LOOPBACK") != "1",
-    reason="requires the local A2A protocol test server on 127.0.0.1:9999",
+    not os.getenv("CUBEPLEX_TEST_A2A_ENDPOINT"),
+    reason="requires the private A2A protocol test server",
 )
 async def test_loopback_a2a_with_independent_worker(
     four_layer_admin_and_member: Clients,
@@ -31,31 +31,22 @@ async def test_loopback_a2a_with_independent_worker(
     from cubeplex.services.execution_dispatch import dispatch_one
 
     _, (member, ws, uid) = four_layer_admin_and_member
-    role, _, parent = await prepare_external(four_layer_admin_and_member, monkeypatch)
+    role, _, parent, _ = await connected_worker(
+        four_layer_admin_and_member,
+        monkeypatch,
+        "a2a",
+        os.environ["CUBEPLEX_TEST_A2A_ENDPOINT"],
+        allow_attachment=True,
+        timeout_seconds=60,
+    )
     base = f"/api/v1/ws/{ws}"
     url = f"{base}/tasks/{parent['task_id']}/external"
-    bindings = {
-        "local": {
-            "enabled": True,
-            "agent_id": role,
-            "workspace_id": ws,
-            "user_ids": [uid],
-            "endpoint": "http://127.0.0.1:9999",
-            "kind": "a2a",
-            "allow_loopback_http": True,
-            "allow_anonymous": True,
-            "allow_attachment": True,
-            "timeout_seconds": 60,
-        }
-    }
-    monkeypatch.setitem(config.multi_agent, "external", bindings)
     queue = uuid4().hex
     worker = start_worker(
         queue,
         env={
             **os.environ,
             "CUBEPLEX_MULTI_AGENT__WORKSPACE_IDS": "@json " + json.dumps([ws]),
-            "CUBEPLEX_MULTI_AGENT__EXTERNAL": "@json " + json.dumps(bindings),
             "HTTP_PROXY": "http://127.0.0.1:9",
             "NO_PROXY": "",
         },
@@ -63,7 +54,6 @@ async def test_loopback_a2a_with_independent_worker(
 
     async def deliver(name: str, text: str, **extra: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         body = {
-            "target": "local",
             "agent_id": role,
             "client_message_id": name,
             "content": text,

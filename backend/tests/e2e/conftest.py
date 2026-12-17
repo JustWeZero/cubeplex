@@ -2227,7 +2227,9 @@ async def admitted_provider(db_session: AsyncSession) -> AsyncIterator[None]:
         yield
 
 
-async def create_worker_conversation(client: httpx.AsyncClient, path: str) -> httpx.Response:
+async def create_worker_conversation(
+    client: httpx.AsyncClient, path: str, *, external_id: str | None = None
+) -> httpx.Response:
     """Install a published supervisor over the test workspace's preset-based roles."""
     from sqlalchemy import String
     from sqlmodel import col, select
@@ -2254,6 +2256,8 @@ async def create_worker_conversation(client: httpx.AsyncClient, path: str) -> ht
             )
         )
         scope = {"org_id": ws.org_id, "workspace_id": ws.id}
+        if external_id:
+            workers.append(external_id)
         data = {"name": "Supervisor", "system_prompt": "", "worker_ids": workers}
         agent = AgentDefinition(**scope, kind="supervisor", draft=data)
         db.add(agent)

@@ -49,6 +49,13 @@ async def test_read_only_discovery(kind: str, path: str, card: dict[str, object]
         base_url="https://service", transport=httpx.MockTransport(respond)
     ) as client:
         assert await probe(client, kind)
+        if kind == "hermes":
+            card["profile"] = "remote"
+            run = Run("test", "op")
+            run.profile = "different"
+            assert not await probe(client, kind, run)
+            run.profile = "remote"
+            assert await probe(client, kind, run)
         card.clear()
         assert not await probe(client, kind)
 
@@ -158,7 +165,9 @@ async def test_workflow_uses_only_bound_input_and_preserves_unknown_outputs() ->
     async with httpx.AsyncClient(
         base_url="https://service/v1", transport=httpx.MockTransport(respond)
     ) as client:
-        answer = await dify.execute(client, "workflow", Run("hello", "public", variable="question"))
+        answer = await dify.execute(
+            client, "workflow", Run("hello", "public", validated={"question": "hello"})
+        )
         assert json.loads(answer) == {"custom": [1, 2]}
 
 

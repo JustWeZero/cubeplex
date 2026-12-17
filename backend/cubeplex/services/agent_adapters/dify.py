@@ -1,4 +1,5 @@
 import json
+import math
 from typing import Any
 
 import httpx
@@ -40,36 +41,105 @@ def supports(info: dict[str, Any], kind: str) -> bool:
     return kind in MODES and info.get("mode") == MODES[kind]
 
 
+def valid_input(widget: str, spec: dict[str, Any], value: Any) -> bool:
+    if widget in ("text-input", "paragraph", "select"):
+        limit = spec.get("max_length")
+        if not isinstance(value, str) or (spec.get("required") and not value.strip()):
+            return False
+        if limit is not None and (type(limit) is not int or len(value) > limit):
+            return False
+        options = spec.get("options")
+        return widget != "select" or (isinstance(options, list) and value in options)
+    if widget == "number":
+        return type(value) is int or (type(value) is float and math.isfinite(value))
+    return widget in ("checkbox", "boolean") and type(value) is bool
+
+
 def accepts_input(parameters: dict[str, Any], kind: str, run: Run) -> bool:
-    """Chat sends only query. Workflow binds one declared text field."""
-    fields = parameters.get("user_input_form")
+    run.validated = None
+    run.form = parameters.get("user_input_form")
+    run.missing.clear()
+    fields = run.form
     if not isinstance(fields, list):
         return False
-    matched = False
+    mapping = (
+        dict(run.mapping if run.mapping is not None else {run.variable: "query"})
+        if kind == "workflow"
+        else {}
+    )
+    values = {"query": run.text, **run.inputs}
+    seen: set[str] = set()
+    result: dict[str, Any] = {}
+    missing = {}
     for field in fields:
         if not isinstance(field, dict) or len(field) != 1:
             return False
         widget, spec = next(iter(field.items()))
         if not isinstance(spec, dict):
             return False
-        if kind != "workflow" or spec.get("variable") != run.variable:
+        name = spec.get("variable")
+        if (
+            not isinstance(name, str)
+            or not name
+            or name in seen
+            or type(spec.get("required")) is not bool
+        ):
+            return False
+        seen.add(name)
+        if kind == "workflow" and run.mapping is not None:
+            if spec.get("required") is False and name not in mapping and name not in run.inputs:
+                continue
+            mapping.setdefault(name, name)
+        if name not in mapping:
             if spec.get("required") is not False:
                 return False
             continue
-        if matched or widget not in ("text-input", "paragraph"):
+        key = mapping[name]
+        if not key or widget not in (
+            "text-input",
+            "paragraph",
+            "number",
+            "select",
+            "checkbox",
+            "boolean",
+        ):
+            return False
+        if widget == "select" and (
+            not isinstance(spec.get("options"), list)
+            or not spec["options"]
+            or not all(isinstance(v, str) for v in spec["options"])
+        ):
             return False
         limit = spec.get("max_length")
-        if limit is not None and (type(limit) is not int or len(run.text) > limit):
+        if limit is not None and (type(limit) is not int or limit < 0):
             return False
-        matched = True
-    return kind != "workflow" or matched
+        if key not in values:
+            if spec.get("required") is not False:
+                missing[key] = {
+                    "type": widget,
+                    "options": spec.get("options") if widget == "select" else None,
+                    "max_length": spec.get("max_length"),
+                }
+            continue
+        if not valid_input(widget, spec, values[key]):
+            return False
+        result[name] = values[key]
+    if mapping.keys() - seen or run.inputs.keys() - set(mapping.values()):
+        return False
+    if missing:
+        run.missing = missing
+        return False
+    run.validated = result
+    return True
 
 
 async def execute(client: httpx.AsyncClient, kind: str, run: Run) -> str:
     body: dict[str, Any] = {"response_mode": "streaming", "user": run.actor or run.operation}
     if kind == "workflow":
         path = "workflows/run"
-        body["inputs"] = {run.variable: run.text}
+        if run.validated is None:
+            raise ValueError("Workflow form has not been validated")
+        body["inputs"] = run.validated
     else:
         path = "chat-messages"
         body.update(inputs={}, query=run.text)

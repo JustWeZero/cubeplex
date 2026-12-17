@@ -3,26 +3,20 @@
 import asyncio
 import json
 import os
-from typing import Any
 from uuid import uuid4
 
-import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from cubeplex.config import config
-from cubeplex.credentials.encryption import FernetBackend
-from cubeplex.credentials.keys import parse_vault_keys
 from cubeplex.models import ExecutionAttempt
-from cubeplex.repositories.credential import CredentialRepository
-from cubeplex.services.credential import CredentialService
 from tests.e2e.celery_process import start_worker, stop_worker
-from tests.e2e.external_fixtures import Clients, claim_external, prepare_external
+from tests.e2e.external_fixtures import Clients, claim_external, connected_worker
 
 
 @pytest.mark.skipif(
     not (os.getenv("CUBEPLEX_TEST_HERMES_ENDPOINT") and os.getenv("CUBEPLEX_TEST_HERMES_KEY")),
-    reason="Requires an isolated loopback Hermes Runs server using the offline test model",
+    reason="Requires an isolated private-network Hermes Runs server using the offline test model",
 )
 async def test_hermes_worker(
     request: pytest.FixtureRequest,
@@ -35,44 +29,25 @@ async def test_hermes_worker(
     from cubeplex.services.execution_dispatch import dispatch_one
 
     endpoint = os.environ["CUBEPLEX_TEST_HERMES_ENDPOINT"]
-    assert httpx.URL(endpoint).host in ("127.0.0.1", "::1")
-    (admin, ws, _), (member, _, uid) = four_layer_admin_and_member
-    role, _, parent = await prepare_external(four_layer_admin_and_member, monkeypatch)
-    root = await claim_external(session_factory, parent, root=True)
-    async with session_factory.begin() as db:
-        credentials = CredentialService(
-            CredentialRepository(db, org_id=root.org_id),
-            FernetBackend(parse_vault_keys(config.get("auth.vault_key"))),
-            org_id=root.org_id,
-            actor_user_id=uid,
-        )
-        credential = await credentials.stage_create(
-            kind="agent_adapter", name="hermes", plaintext=os.environ["CUBEPLEX_TEST_HERMES_KEY"]
-        )
-    target: dict[str, Any] = {
-        "agent_id": role,
-        "workspace_id": ws,
-        "user_ids": [uid],
-        "enabled": True,
-        "kind": "hermes",
-        "endpoint": endpoint,
-        "allow_loopback_http": True,
-        "timeout_seconds": 120,
-        "credential_id": credential,
-    }
-    # A short read timeout forces status reconciliation before the first token.
-    bindings = {"hermes": target, "slow": {**target, "timeout_seconds": 1}}
-    monkeypatch.setitem(config.multi_agent, "external", bindings)
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    role, _, parent, connection = await connected_worker(
+        four_layer_admin_and_member,
+        monkeypatch,
+        "hermes",
+        endpoint,
+        api_key=os.environ["CUBEPLEX_TEST_HERMES_KEY"],
+        timeout_seconds=120,
+    )
+    await claim_external(session_factory, parent, root=True)
     queue = uuid4().hex
     env = os.environ.copy()
     del env["CUBEPLEX_TEST_HERMES_KEY"]
     env["CUBEPLEX_MULTI_AGENT__WORKSPACE_IDS"] = "@json " + json.dumps([ws])
-    env["CUBEPLEX_MULTI_AGENT__EXTERNAL"] = "@json " + json.dumps(bindings)
     worker = start_worker(queue, env=env)
     request.addfinalizer(lambda: stop_worker(worker))
     tasks = f"/api/v1/ws/{ws}/tasks"
     url = f"{tasks}/{parent['task_id']}/external"
-    body = {"agent_id": role, "target": "hermes", "content": "demo-p6-first"}
+    body = {"agent_id": role, "content": "demo-p6-first"}
     attachment = {"file_id": "private", "version": 1}
     denied = await member.post(
         url, json={**body, "client_message_id": "file", "attachment": attachment}
@@ -86,7 +61,7 @@ async def test_hermes_worker(
             assert first
             payload["continue_task_id"] = first
         if action == "slow":
-            payload["target"] = "slow"
+            assert (await admin.patch(connection, json={"timeout_seconds": 1})).is_success
         response = await member.post(url, json=payload)
         assert response.status_code == 200, response.text
         child = response.json()

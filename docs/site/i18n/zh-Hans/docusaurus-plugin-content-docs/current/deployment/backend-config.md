@@ -283,7 +283,7 @@ docker compose exec backend python -m cubeplex.cli admin adapter-credential \
   --database cubeplex --org-slug acme --name writer
 ```
 
-命令只输出新建的 `cred-…` 引用。将它填入 `multi_agent.external.writer.credential_id`。重复创建同名条目会失败。若要保留引用并轮换令牌，将下面的 `cred-example` 换成现有引用。非交互运行时关闭容器 TTY，使用 `--token-stdin` 从受保护的文件或密钥管理器读取单个令牌。
+命令只输出新建的 `cred-…` 引用。智能体中心在连接页面独立管理密钥，不读取 YAML 中的旧引用。重复创建同名条目会失败。若要保留引用并轮换令牌，将下面的 `cred-example` 换成现有引用。非交互运行时关闭容器 TTY，使用 `--token-stdin` 从受保护的文件或密钥管理器读取单个令牌。
 
 ```bash
 docker compose exec -T backend python -m cubeplex.cli admin adapter-credential \

@@ -97,6 +97,7 @@ class AgentPolicy(CubeplexBase, OrgScopedMixin, table=True):
     )
     # Null preserves the legacy private-role convention (empty list means all).
     member_access: str | None = Field(default=None, max_length=10)
+    a2a_inbound_users: list[str] | None = Field(default=None, sa_column=Column(JSON))
     allowed_tools: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
 
     def permits(self, user_id: str) -> bool:

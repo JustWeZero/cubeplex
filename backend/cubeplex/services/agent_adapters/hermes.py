@@ -20,6 +20,10 @@ def supports(info: dict[str, Any], run: Run | None = None) -> bool:
         and endpoints.get("run_status") == {"method": "GET", "path": "/v1/runs/{run_id}"}
     ):
         return False
+    # A dedicated gateway routes the profile. Never submit a client-chosen profile.
+    reported = info.get("profile", info.get("profile_name"))
+    if run and run.profile and reported is not None and run.profile != reported:
+        return False
     if run:
         run.stream_events = features.get("run_events_sse") is True and endpoints.get(
             "run_events"
@@ -90,6 +94,8 @@ async def execute(client: httpx.AsyncClient, run: Run) -> str:
         client, "v1/runs", {"input": run.text, "session_id": session}, headers=headers
     )
     remote = await run.accept(response["run_id"])
+    if response.get("session_id", session) != session:
+        raise ValueError("Unexpected submission session")
     if run.stream_events:
         await _watch(client, remote)
     while True:

@@ -21,11 +21,10 @@ from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, 
 from cubeplex.services.credential import CredentialService
 from cubeplex.services.orchestration.files import authorized_version, record_transfer
 from cubeplex.services.orchestration.tasks import TaskScope
-from cubeplex.services.orchestration.tls import multi_agent_ssl_context
 
 from . import a2a, cancel, dify, hermes, probe
 from .network import connection_client
-from .registry import Binding, Operations, resolve_operation
+from .registry import Binding, Operations, fingerprint, resolve_operation
 from .wire import Rejected, Run
 
 
@@ -34,6 +33,10 @@ async def operation(db: AsyncSession, lease: ExecutionLease, key: str) -> Extern
     if not op or op.attempt_id != lease.attempt_id:
         raise PermissionError
     return op
+
+
+class TargetChanged(PermissionError):
+    pass
 
 
 async def authorize(
@@ -63,11 +66,11 @@ async def authorize(
         or op.state != "unknown"
     ):
         raise PermissionError
-    if (
-        task.cancelled != stopping
-        or current.id != attempt.id
-        or binding.digest() != op.binding_hash
-    ):
+    if task.cancelled != stopping or current.id != attempt.id:
+        raise PermissionError
+    if binding.digest() != op.binding_hash:
+        if op.state == "pending" and op.delivery:
+            raise TargetChanged
         raise PermissionError
     return scope, task, binding
 
@@ -87,7 +90,7 @@ async def audit(
         )
 
 
-async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str) -> None:
+async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str) -> bool:
     key = attempt.intent["external_operation"]
 
     async def record_remote_id(remote_id: str) -> None:
@@ -128,6 +131,8 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                 if op.state != "pending":
                     raise PermissionError
                 await audit(scope, op, "unknown")
+                if item.kind == "workflow":
+                    op.delivery = {**(op.delivery or {}), "form_revision": fingerprint(run.form)}
                 op.state = state = "unknown"
             if run.remote_id:
                 op.remote_id = run.remote_id
@@ -141,7 +146,12 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
             adapter = item.kind
             run.session = op.remote_session
             run.actor = op.remote_user
-            run.variable = item.variable
+            run.mapping = item.settings.get("input_mapping")
+            run.profile = item.settings.get("remote_profile")
+            run.inputs = {
+                **(attempt.intent.get("route", {}).get("inputs") or {}),
+                **(op.delivery or {}).get("answers", {}),
+            }
             object_key = None
             if op.file_id and op.version:
                 if item.kind != "a2a" or not item.allow_attachment:
@@ -150,25 +160,13 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                 object_key = file.object_key
                 if not object_key:
                     raise PermissionError
-        client = (
-            await connection_client(
-                item.endpoint, item.settings.get("ca_pem"), item.timeout_seconds, before_send
-            )
-            if item.settings
-            else httpx.AsyncClient(
-                base_url=item.endpoint,
-                timeout=httpx.Timeout(20, read=item.timeout_seconds),
-                verify=multi_agent_ssl_context(),
-                trust_env=False,
-                follow_redirects=False,
-                event_hooks={"request": [before_send]},
-                headers={"Accept-Encoding": "identity"},
-            )
+        client = await connection_client(
+            item.endpoint, item.settings.get("ca_pem"), item.timeout_seconds, before_send
         )
         async with client:
             if not await probe(client, item.kind, run, attachment=bool(object_key)):
                 if item.kind in dify.MODES:
-                    state = "dify_binding"
+                    state = "needs_input" if run.missing and item.settings else "dify_binding"
                 raise PermissionError
             if object_key:
                 run.attachment, _ = await get_objectstore_client().download_file(object_key)
@@ -193,6 +191,8 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                         # Only an explicit terminal reply confirms remote cancellation.
                         pass
                 raise
+    except TargetChanged:
+        state = "target_changed"
     except a2a.UnsupportedAttachment:
         state = "unsupported_file"
     except dify.Refusal as exc:
@@ -227,13 +227,21 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                 op.remote_id = run.remote_id
                 op.remote_session = run.session
                 op.output = output
+                if state in ("target_changed", "needs_input"):
+                    op.delivery = {
+                        **(op.delivery or {}),
+                        "missing": run.missing,
+                        "form_revision": fingerprint(run.form),
+                    }
+    if state in ("target_changed", "needs_input"):
+        return True
     async with async_session_maker.begin() as db:
         op = await operation(db, lease, key)
         scope, task, _ = await authorize(db, lease, op, actor)
         if op.state == "success":
             await audit(scope, op, "success")
             task.result = op.output
-            return
+            return False
         if op.state in ("rejected", "denied", "unsupported_file"):
             await audit(scope, op, "failed")
     raise RuntimeError("External result unavailable")

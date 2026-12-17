@@ -23,15 +23,12 @@ from cubeplex.config import config
 from cubeplex.llm.builder import build_chain_model
 from cubeplex.llm.config import ModelConfig, ProviderConfig
 from cubeplex.llm.snapshot import LLMSnapshot, ModelPreset
-from cubeplex.models import Organization
-from cubeplex.repositories.credential import CredentialRepository
 from cubeplex.workers.model import build_worker_model
 from cubeplex.workers.step import execute_step
 from tests.e2e.external_fixtures import (
     Clients,
     claim_external,
-    invoke_adapter_cli,
-    prepare_external,
+    connected_worker,
 )
 from tests.fixtures.responses import response_events
 
@@ -251,16 +248,16 @@ async def test_external_worker_uses_vault_and_private_ca_for_probe_and_submissio
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     _, (member, ws, uid) = four_layer_admin_and_member
-    role, _, parent = await prepare_external(four_layer_admin_and_member, monkeypatch)
-    root = await claim_external(session_factory, parent, root=True)
-    async with session_factory() as db:
-        org = await db.get(Organization, root.org_id)
-        assert org
-        issued = await asyncio.to_thread(
-            invoke_adapter_cli, org.slug, "--name", "server", token="synthetic"
-        )
-        assert issued.returncode == 0, issued.stderr
-    reference = issued.stdout.strip()
+    from ipaddress import ip_network
+
+    from cubeplex.services.agent_adapters import network
+
+    monkeypatch.setattr(network, "_NETWORKS", (ip_network("127.0.0.1/32"),))
+    admin = four_layer_admin_and_member[0][0]
+    role, _, parent, connection = await connected_worker(
+        four_layer_admin_and_member, monkeypatch, "chatflow", endpoint.url, api_key="synthetic"
+    )
+    await claim_external(session_factory, parent, root=True)
     tasks = f"/api/v1/ws/{ws}/tasks"
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
     monkeypatch.setenv("NO_PROXY", "")
@@ -269,57 +266,52 @@ async def test_external_worker_uses_vault_and_private_ca_for_probe_and_submissio
         "a2a": ["/v1/.well-known/agent-card.json", "/v1/message:send"],
         "hermes": ["/v1/capabilities", "/v1/runs", "/v1/runs/local"],
     }
-    try:
-        for case in [*expected, "wrong-host", "untrusted", "missing", "redirect"]:
-            url = endpoint.url
-            ca: str | None = str(endpoint.ca)
-            if case == "hermes":
-                url = url.removesuffix("/v1")
-            elif case == "wrong-host":
-                url = url.replace("127.0.0.1", "localhost")
-            elif case == "untrusted":
-                ca = None
-                monkeypatch.setenv("SSL_CERT_FILE", str(endpoint.ca))
-            elif case == "missing":
-                ca = str(endpoint.ca.with_name("missing.pem"))
-            elif case == "redirect":
-                url = url.replace("/v1", "/redirect")
-            target = {
-                "enabled": True,
-                "kind": case if case in expected else "chatflow",
+    for case in [*expected, "wrong-host", "untrusted", "missing", "redirect"]:
+        url = endpoint.url
+        ca: str | None = str(endpoint.ca)
+        if case == "hermes":
+            url = url.removesuffix("/v1")
+        elif case == "wrong-host":
+            url = url.replace("127.0.0.1", "localhost")
+        elif case == "untrusted":
+            ca = None
+            monkeypatch.setenv("SSL_CERT_FILE", str(endpoint.ca))
+        elif case == "missing":
+            ca = str(endpoint.ca.with_name("missing.pem"))
+        elif case == "redirect":
+            url = url.replace("/v1", "/redirect")
+        settings = {
+            "kind": case if case in expected else "chatflow",
+            "endpoint": url,
+            "api_key": "synthetic",
+            "ca_pem": Path(ca).read_text() if ca and case != "missing" else ca,
+        }
+        updated = await admin.patch(connection, json=settings)
+        if case == "missing":
+            assert updated.status_code == 422
+            continue
+        assert updated.is_success, updated.text
+        endpoint.paths.clear()
+        sent = await member.post(
+            f"{tasks}/{parent['task_id']}/external",
+            json={
                 "agent_id": role,
-                "user_ids": [uid],
-                "workspace_id": ws,
-                "endpoint": url,
-                "credential_id": reference,
-            }
-            monkeypatch.setitem(config.multi_agent, "external", {"test": target})
-            monkeypatch.setitem(config.multi_agent, "ca_file", ca)
-            endpoint.paths.clear()
-            sent = await member.post(
-                f"{tasks}/{parent['task_id']}/external",
-                json={
-                    "target": "test",
-                    "agent_id": role,
-                    "client_message_id": case,
-                    "content": "test",
-                },
-            )
-            assert sent.is_success, sent.text
-            child = sent.json()
-            await execute_step(await claim_external(session_factory, child))
-            path = f"{tasks}/{child['task_id']}"
-            state = (await member.get(path + "/external")).json()["state"]
-            if case in expected:
-                assert state == "success", (case, endpoint.paths)
-                assert endpoint.paths == expected[case]
-                assert (await member.get(path)).json()["result"] == "ok"
-            else:
-                assert state == "denied"
-                assert endpoint.paths == (["/redirect/info"] if case == "redirect" else [])
-    finally:
-        async with session_factory() as db:
-            await CredentialRepository(db, org_id=root.org_id).delete(reference)
+                "client_message_id": case,
+                "content": "test",
+            },
+        )
+        assert sent.is_success, sent.text
+        child = sent.json()
+        await execute_step(await claim_external(session_factory, child))
+        path = f"{tasks}/{child['task_id']}"
+        state = (await member.get(path + "/external")).json()["state"]
+        if case in expected:
+            assert state == "success", (case, endpoint.paths)
+            assert endpoint.paths == expected[case]
+            assert (await member.get(path)).json()["result"] == "ok"
+        else:
+            assert state == "denied"
+            assert endpoint.paths == (["/redirect/info"] if case == "redirect" else [])
 
 
 async def test_connection_checks(endpoint: Endpoint, monkeypatch: pytest.MonkeyPatch) -> None:

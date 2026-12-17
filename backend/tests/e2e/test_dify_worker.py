@@ -1,4 +1,4 @@
-"""Opt-in checks for dedicated read-only Dify apps on loopback or Dify Cloud."""
+"""Opt-in checks for dedicated read-only Dify apps on a private network."""
 
 import asyncio
 import json
@@ -9,23 +9,18 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from cryptography.fernet import Fernet
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from cubeplex.config import config
-from cubeplex.credentials.encryption import FernetBackend
 from cubeplex.models import ExecutionAttempt
-from cubeplex.repositories.credential import CredentialRepository
-from cubeplex.services.credential import CredentialService
 from tests.e2e.celery_process import start_worker, stop_worker
-from tests.e2e.external_fixtures import Clients, claim_external, prepare_external
+from tests.e2e.external_fixtures import Clients, claim_external, connected_worker
 
-CLOUD_KEYS = "CUBEPLEX_TEST_DIFY_CLOUD_KEY_FILE"
-LOCAL_KEYS = "CUBEPLEX_TEST_DIFY_LOOPBACK_KEY_FILE"
-LOCAL_API = "CUBEPLEX_TEST_DIFY_LOOPBACK_ENDPOINT"
+LOCAL_KEYS = "CUBEPLEX_TEST_DIFY_KEY_FILE"
+LOCAL_API = "CUBEPLEX_TEST_DIFY_ENDPOINT"
 
 
-async def create_credential(vault: CredentialService, kind: str, source: str) -> str:
+def read_key(kind: str, source: str) -> str:
     __tracebackhide__ = True
     try:
         lines = Path(os.environ[source]).read_text(encoding="utf-8-sig").splitlines()
@@ -35,7 +30,7 @@ async def create_credential(vault: CredentialService, kind: str, source: str) ->
             if (fields := re.split("[:：]", line))[0].strip().lower() == "dify " + kind
         ]
         if len(keys) == 1 and re.fullmatch(r"app-[A-Za-z0-9_-]+", keys[0]):
-            return await vault.create(kind="agent_adapter", name="dify", plaintext=keys[0])
+            return keys[0]
     except Exception:
         pass
     pytest.fail("Could not provision the Dify test credential", pytrace=False)
@@ -44,7 +39,7 @@ async def create_credential(vault: CredentialService, kind: str, source: str) ->
 @pytest.mark.real_llm
 @pytest.mark.requires_api_key
 @pytest.mark.skipif(
-    not (os.getenv(CLOUD_KEYS) or os.getenv(LOCAL_KEYS)), reason="Requires dedicated Dify test apps"
+    not (os.getenv(LOCAL_API) and os.getenv(LOCAL_KEYS)), reason="Requires dedicated Dify test apps"
 )
 @pytest.mark.parametrize("scenario", ["invalid", "chatflow", "agent", "workflow", "cancel"])
 async def test_dify_worker(
@@ -55,52 +50,34 @@ async def test_dify_worker(
 ) -> None:
     if not config.get("multi_agent.broker_url"):
         pytest.skip("Requires an isolated Redis broker")
-    local = bool(os.getenv(LOCAL_KEYS))
-    if os.getenv(CLOUD_KEYS) and (local or os.getenv(LOCAL_API)):
-        pytest.fail("Choose either loopback or Cloud test credentials", pytrace=False)
-    endpoint = os.getenv(LOCAL_API, "") if local else "https://api.dify.ai/v1"
-    if local and not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}/v1", endpoint):
-        pytest.fail("Expected the local Dify API at http://127.0.0.1:PORT/v1", pytrace=False)
     from cubeplex.services.execution_dispatch import dispatch_one
 
-    (admin, ws, _), (member, _, uid) = four_layer_admin_and_member
-    role, cid, parent = await prepare_external(four_layer_admin_and_member, monkeypatch)
-    root = await claim_external(session_factory, parent, root=True)
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
     kind = {"invalid": "workflow", "cancel": "chatflow"}.get(scenario, scenario)
+    mapping = (
+        {"url": "query"}
+        if scenario == "workflow"
+        else {"invalid": "query"}
+        if scenario == "invalid"
+        else {}
+    )
+    role, cid, parent, _ = await connected_worker(
+        four_layer_admin_and_member,
+        monkeypatch,
+        kind,
+        os.environ[LOCAL_API],
+        api_key=read_key(kind, LOCAL_KEYS),
+        timeout_seconds=120,
+        input_mapping=mapping,
+    )
+    await claim_external(session_factory, parent, root=True)
     queue = uuid4().hex
     node = f"dify-{queue}@localhost"
     base = f"/api/v1/ws/{ws}"
     url = f"{base}/tasks/{parent['task_id']}/external"
-    vault_key = Fernet.generate_key()
-
-    def service(db: AsyncSession) -> CredentialService:
-        return CredentialService(
-            CredentialRepository(db, org_id=root.org_id),
-            FernetBackend([vault_key]),
-            org_id=root.org_id,
-            actor_user_id=uid,
-        )
-
-    async with session_factory() as db:
-        credential = await create_credential(service(db), kind, LOCAL_KEYS if local else CLOUD_KEYS)
-    bindings = {
-        "dify": {
-            "enabled": True,
-            "agent_id": role,
-            "workspace_id": ws,
-            "user_ids": [uid],
-            "endpoint": endpoint,
-            "allow_loopback_http": local,
-            "kind": kind,
-            "credential_id": credential,
-            "variable": "url" if scenario == "workflow" else "query",
-            "timeout_seconds": 120,
-        }
-    }
 
     async def deliver(content: str, previous: str | None = None) -> str:
         body: dict[str, Any] = {
-            "target": "dify",
             "agent_id": role,
             "content": content,
             "client_message_id": "second" if previous else "first",
@@ -167,25 +144,17 @@ async def test_dify_worker(
 
     worker = None
     try:
-        monkeypatch.setitem(config.multi_agent, "external", bindings)
         env = os.environ.copy()
         env.pop(LOCAL_KEYS, None)
-        env.pop(CLOUD_KEYS, None)
-        env["CUBEPLEX_AUTH__VAULT_KEY"] = vault_key.decode()
         env["CUBEPLEX_MULTI_AGENT__WORKSPACE_IDS"] = "@json " + json.dumps([ws])
-        env["CUBEPLEX_MULTI_AGENT__EXTERNAL"] = "@json " + json.dumps(bindings)
         worker = start_worker(queue, env=env, node=node, solo=True, quiet=True)
         if kind == "workflow":
-            await deliver("offline-test" if local else "https://example.com/")
+            await deliver("offline-test")
         elif scenario == "cancel":
             await deliver("请不调用工具，直接列出从一到一百的正整数。")
         else:
             first = await deliver("仅做问答，不使用工具或操作业务。请用一句话回答，二加三是多少？")
             await deliver("仅做问答，不使用工具或操作业务。刚才的问题是什么？用一句话回答。", first)
     finally:
-        try:
-            if worker is not None:
-                await asyncio.to_thread(stop_worker, worker)
-        finally:
-            async with session_factory() as db:
-                await service(db).delete(credential_id=credential)
+        if worker is not None:
+            await asyncio.to_thread(stop_worker, worker)

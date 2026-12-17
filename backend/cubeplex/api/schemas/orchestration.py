@@ -124,6 +124,7 @@ class TaskOut(BaseModel):
     """Current authorized attempt. Links to tasks outside the projection can be null."""
 
     task_id: str
+    external: bool = False
     root_task_id: str | None = Field(description="Root of this delegation tree.")
     parent_task_id: str | None = Field(description="Task that delegated this child.")
     follows: str | None = Field(description="Earlier task continued by this follow-up.")
@@ -147,7 +148,19 @@ class ExternalOperationOut(BaseModel):
 
     operation_id: str
     target: str
-    state: Literal["pending", "unknown", "success", "cancelled", "denied", "rejected"]
+    state: Literal[
+        "pending",
+        "unknown",
+        "success",
+        "cancelled",
+        "denied",
+        "rejected",
+        "needs_input",
+        "target_changed",
+    ]
+    target_revision: str | None = None
+    changes: list[str] | None = None
+    missing: dict[str, Any] | None = None
     remote_id_received: bool
     reason: str | None = Field(default=None, description="When supplied, a local reason code.")
 

@@ -9,15 +9,10 @@ import pytest
 import respx
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from cubeplex.config import config
-from cubeplex.credentials.encryption import FernetBackend
-from cubeplex.credentials.keys import parse_vault_keys
-from cubeplex.repositories.credential import CredentialRepository
-from cubeplex.services.credential import CredentialService
 from cubeplex.workers.step import execute_step
-from tests.e2e.external_fixtures import Clients, claim_external, prepare_external
+from tests.e2e.external_fixtures import Clients, claim_external, connected_worker
 
-ENDPOINT = "https://service.invalid/v1"
+ENDPOINT = "https://10.2.3.5/v1"
 
 
 @pytest.fixture
@@ -27,33 +22,11 @@ async def chatflow(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> AsyncIterator[tuple[str, str, str]]:
     _, (member, ws, uid) = four_layer_admin_and_member
-    role, cid, parent = await prepare_external(four_layer_admin_and_member, monkeypatch)
-    root = await claim_external(session_factory, parent, root=True)
-    async with session_factory() as db:
-        vault = CredentialService(
-            CredentialRepository(db, org_id=root.org_id),
-            FernetBackend(parse_vault_keys(config.get("auth.vault_key"))),
-            org_id=root.org_id,
-            actor_user_id=uid,
-        )
-        credential = await vault.create(kind="agent_adapter", name="dify", plaintext="example")
-    base = f"/api/v1/ws/{ws}"
-    path = f"{base}/tasks/{parent['task_id']}/external"
-    target = {
-        "agent_id": role,
-        "workspace_id": ws,
-        "user_ids": [uid],
-        "enabled": True,
-        "kind": "chatflow",
-        "endpoint": ENDPOINT,
-        "credential_id": credential,
-    }
-    monkeypatch.setitem(config.multi_agent, "external", {"test": target})
-    try:
-        yield role, cid, path
-    finally:
-        async with session_factory() as db:
-            await CredentialRepository(db, org_id=root.org_id).delete(credential)
+    role, cid, parent, _ = await connected_worker(
+        four_layer_admin_and_member, monkeypatch, "chatflow", ENDPOINT, api_key="example"
+    )
+    await claim_external(session_factory, parent, root=True)
+    yield role, cid, f"/api/v1/ws/{ws}/tasks/{parent['task_id']}/external"
 
 
 async def test_dify_failures_do_not_publish_or_expose_the_provider_payload(
@@ -76,7 +49,7 @@ async def test_dify_failures_do_not_publish_or_expose_the_provider_payload(
         ("disconnect", "unknown", None),
         ("server", "unknown", None),
     ]:
-        body = {"agent_id": role, "content": "hello", "target": "test", "client_message_id": name}
+        body = {"agent_id": role, "content": "hello", "client_message_id": name}
         sent = await member.post(path, json=body)
         assert sent.is_success
         child = sent.json()
@@ -133,7 +106,7 @@ async def test_continued_chatflow_can_be_stopped_before_its_first_answer(
 ) -> None:
     _, (member, ws, _) = four_layer_admin_and_member
     role, cid, path = chatflow
-    body = {"target": "test", "agent_id": role, "content": "question", "client_message_id": "one"}
+    body = {"agent_id": role, "content": "question", "client_message_id": "one"}
     first = (await member.post(path, json=body)).json()
     base = f"/api/v1/ws/{ws}"
     headers = {"content-type": "text/event-stream"}

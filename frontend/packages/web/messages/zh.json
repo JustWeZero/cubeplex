@@ -168,6 +168,7 @@
     "keepSecret": "留空保留现有密钥。更改地址或 CA 时必须输入新密钥。",
     "plaintext": "HTTP 明文传输凭据，仅限可信内网。",
     "remote": "Hermes 远端 Profile",
+    "unverifiedProfile": "网关未报告远端 Profile 名称。请向网关管理员核实专用路由。",
     "remoteHint": "远端 Profile 由 Hermes 管理，CubePlex Profile 在 SuperAgents 中配置。",
     "saveConnection": "保存连接",
     "ca": "私有 CA 证书（PEM）",
@@ -2156,6 +2157,22 @@
     "title": "工作区"
   },
   "executionTasks": {
+    "delivery": {
+      "destination": "连接地址或证书",
+      "credential": "凭据",
+      "identity": "远端身份",
+      "protocol": "协议",
+      "inputs": "输入设置",
+      "unknown": "远端执行结果未知。再次发送前，请先向服务方核对。",
+      "refresh": "刷新发送状态",
+      "cancelled": "远端已确认取消。",
+      "stopped": "发送已停止，请检查连接和权限。",
+      "failed": "未能恢复发送，请核对最新信息。",
+      "missing": "请补充必填信息后再发送。",
+      "changed": "发送前请核对以下变更：{fields}。",
+      "choose": "请选择",
+      "confirm": "确认并发送"
+    },
     "dispatcher": "等待派发器派发",
     "broker": "等待消息队列确认",
     "worker": "等待执行进程接单",

@@ -82,6 +82,7 @@ class WorkerInputs:
         self.summary_queue: str | None = None
         self.owner = f"{attempt.id}:{lease.epoch}"
         self.run_id = attempt.run_id
+        self.external_wait = False
         self.session: ExecutionSession | None = None
 
     async def committed(self, input_id: str) -> None:
@@ -100,7 +101,9 @@ class WorkerInputs:
             if attempt.intent.get("a2a"):
                 from cubeplex.services.agent_adapters.registry import require_inbound
 
-                require_inbound(attempt.workspace_id, actor, attempt.agent_id)
+                await require_inbound(
+                    db, attempt.org_id, attempt.workspace_id, actor, attempt.agent_id
+                )
             if not attempt.is_supervisor:
                 await live_tools(db, attempt, actor)
             if self.session is None:
@@ -142,11 +145,12 @@ async def _prompt(
     if attempt.intent.get("a2a"):
         from cubeplex.services.agent_adapters.registry import require_inbound
 
-        require_inbound(attempt.workspace_id, actor, attempt.agent_id)
+        async with async_session_maker() as db:
+            await require_inbound(db, attempt.org_id, attempt.workspace_id, actor, attempt.agent_id)
     if "external_operation" in attempt.intent:
         from cubeplex.services.agent_adapters.execution import dispatch
 
-        await dispatch(lease, attempt, actor)
+        inputs.external_wait = await dispatch(lease, attempt, actor)
         return None
     backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
     async with async_session_maker() as db:
@@ -330,7 +334,13 @@ async def execute_step(lease: ExecutionLease) -> None:
             await repo.finish_stopped(lease)
             return
         answer = await resume_answer(db, attempt)
-        if not answer and not await repo.start(lease):
+        resuming = False
+        if "external_operation" in attempt.intent:
+            from cubeplex.services.agent_adapters.execution import operation
+
+            op = await operation(db, lease, attempt.intent["external_operation"])
+            resuming = (op.delivery or {}).get("resume_epoch") == lease.epoch
+        if not answer and not resuming and not await repo.start(lease):
             await repo.finish_stopped(lease)
             return
         admission = await db.get(ConversationExecutionAdmission, lease.admission_id)
@@ -360,13 +370,15 @@ async def execute_step(lease: ExecutionLease) -> None:
             watcher.cancel()
         if not task.cancelled():
             pending = task.result()
-            status = "waiting" if pending else "completed"
+            status = "waiting" if pending or inputs.external_wait else "completed"
     except Exception:
         logger.exception("Execution failed for attempt {}", lease.attempt_id)
     async with async_session_maker.begin() as db:
         repo = ExecutionAttemptRepository(db)
         if not await repo.finish(lease, status):
             await repo.finish_stopped(lease)
+        elif status == "waiting" and not pending:
+            return
         elif not pending:
             if status == "completed":
                 summary_queue = inputs.summary_queue

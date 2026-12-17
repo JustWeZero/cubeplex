@@ -40,7 +40,7 @@ class Send(Strict):
 
 async def authorize(scope: TaskScope, parent_id: str, agent_id: str) -> str:
     ctx = scope.ctx
-    require_inbound(ctx.workspace_id, ctx.user.id, agent_id)
+    await require_inbound(scope.db, ctx.org_id, ctx.workspace_id, ctx.user.id, agent_id)
     _, source = await scope.load(parent_id)
     if source.intent.get("a2a") or "external_operation" in source.intent:
         raise HTTPException(404)

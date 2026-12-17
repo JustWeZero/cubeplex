@@ -191,34 +191,16 @@ Worker 提问时，刷新后仍可看到问题表单。点击**提交**将答复
 
 ## 委派给外部服务
 
-出站调用和入站 A2A 请求各自默认关闭。管理员可在 API 与 Worker 的后端环境配置中加入以下设置。替换示例 ID 和地址，只启用所需方向。使用[适配器凭据命令](../../deployment/backend-config.md#适配器凭据)将令牌存入工作空间所属组织的凭据库，条目类型为 `agent_adapter`，将返回的引用填入 `credential_id`。已发布角色的当前访问策略仍然生效。
+在智能体中心创建连接，填写 API 密钥并授权。使用内网地址，优先选用 HTTPS。私有 CA 仅对当前连接生效。发布引用该连接的 Worker，并将它加入助手。测试连接只检查能力，不启动任务。停用后阻止新请求，删除仍被引用的连接返回 409 和引用清单。
 
-```yaml
-multi_agent:
-  workspace_ids: [ws-example]
-  external:
-    writer:
-      enabled: false
-      workspace_id: ws-example
-      agent_id: adef-example
-      user_ids: [user-example]
-      kind: chatflow
-      endpoint: https://dify.example/v1
-      credential_id: cred-example
-  a2a_inbound:
-    - enabled: false
-      workspace_id: ws-example
-      agent_id: adef-example
-      user_ids: [user-example]
-```
 
-Dify 的 API 地址以 `/v1` 结尾，类型可选 `workflow`、`chatflow` 或 `agent`。Workflow 接收一个文本输入，默认名为 `query`，可通过 `variable` 修改。独立的 Runs 服务使用 `hermes`，A2A 1.0 的 `HTTP+JSON` 或 `JSONRPC` 服务使用 `a2a`。Worker 先通过只读 GET 检查服务能力，再发送任务。服务方管理当前生效的配置。
+在 `/api/v1/ws/{workspace_id}` 下调用 `POST /tasks/{parent_id}/external`，提交 `agent_id`、`client_message_id`、`content` 和可选的 `inputs`。目标由 Worker 决定。同一根任务下，传入 `continue_task_id` 可续聊同一连接上已成功的会话。在对话中追问会复用已授权的实例。
 
-每个绑定默认要求 HTTPS 和凭据。对于与 Worker 部署在同一主机上的可信服务，可设置 `allow_loopback_http: true`，仅允许通过 `127.0.0.1` 或 `[::1]` 使用 HTTP。回环地址上的 A2A 服务还可设置 `allow_anonymous: true` 并省略 `credential_id`。工作空间、角色和成员白名单仍然生效。Worker 忽略环境代理并拒绝重定向。若响应数据间隔较长，可在绑定中设置 `timeout_seconds`（1–900 秒，默认 20 秒）。Worker 的执行期限仍然生效。
+每次请求前均核对实时权限、目标、协议、身份和凭据修订。提交前目标变化会暂停任务，请在任务卡片核对变更或补充缺失字段。仅改名或修改无关成员无需确认。
 
-如果服务使用[内网 CA 证书](../../deployment/backend-config.md#内网-ca-证书)，请在部署配置中设置 `multi_agent.ca_file`，并使用服务器证书涵盖的域名或 IP 地址。
+发起人可读取 `GET /tasks/{id}/external`，将其中的 `target_revision`、唯一的 `client_message_id` 和要求补充的 `inputs` 提交到 `POST /tasks/{id}/confirm-target`。修订过期返回 409。同一次确认重试时复用消息 ID。已发出的操作保留原关联，结果不明时切勿用新密钥重发。
 
-在 `/api/v1/ws/{workspace_id}` 下调用 `POST /tasks/{parent_id}/external`，传入 `target`（例如 `writer`）、`agent_id`、`client_message_id` 和 `content`。默认仅发送明确指定的文本和必要的协议标识。若同一根任务下已完成的任务使用相同绑定且有远端会话，可通过 `continue_task_id` 续聊。实时追加与回调均关闭。
+A2A 入站默认关闭。工作空间管理员可为私有原生 Worker 调用 `PUT /agents/{agent_id}/a2a-inbound`，传入 `{"user_ids":["user-example"]}`。空列表关闭授权。出站分发不会开启入站权限。
 
 接入 A2A 时，Worker 读取配置地址下的 `.well-known/agent-card.json`，只使用地址匹配的接口。若 JSON-RPC 接口声明支持流式传输，Worker 通过 `SendStreamingMessage` 接收分段文本，确认完成后再发布拼接结果。否则调用 `SendMessage`，通过 `GetTask` 查询尚未完成的任务。收到远端 ID 后，Worker 可通过 `CancelTask` 请求取消。
 
@@ -234,11 +216,11 @@ JSON-RPC 适配器仅接受文本。使用 `HTTP+JSON` 时，若 `allow_attachme
 
 使用内网自建 Dify 的 HTTPS API 地址，例如 `https://dify.internal.example/v1`。每个应用的 API 密钥单独存为一条 `agent_adapter` 凭据。确保 Dify 的模型、向量化服务、工具、知识来源和工作流节点仅访问内网服务。禁止两套系统访问公网，用内网测试输入验证工作流。单独将 Dify 地址改为内网地址无法保证离线运行。
 
-发送内容前，Worker 会读取 `GET /info` 和 [`GET /parameters`](https://docs.dify.ai/en/api-reference/applications/get-app-parameters)。适配器拒绝附件，也无法提供其他必填的表单字段。
+发送前检查 `GET /info` 和 `GET /parameters`。不支持 Dify 文件输入。
 
 | 绑定类型 | 已发布应用 | 输入和结果 |
 | --- | --- | --- |
-| `workflow` | Workflow | 将 `variable` 设为 `text-input` 或 `paragraph` 字段的准确名称，例如 `variable: url`。遵守已发布的长度限制。Worker 调用 `/workflows/run`，返回工作流完成后的 JSON 输出。 |
+| `workflow` | Workflow | 从远端名映射到本地名，例如 `{"question":"query","limit":"n"}`，未映射时保留原名。`query` 默认使用消息正文，在 `inputs` 中传入 `{"n":0}`。支持文本、数字、布尔和枚举。未知字段、类型、长度或选项与当前表单不符时阻止调用 `/workflows/run`。|
 | `chatflow` | Chatflow（`advanced-chat`） | 向 `/chat-messages` 发送问题。如果启动了工作流，Worker 会等到回答完成且工作流成功结束。 |
 | `agent` | 新版 Agent（`agent`） | 使用 `/chat-messages`，用最后的完整回答替换流式片段。 |
 
@@ -248,16 +230,15 @@ JSON-RPC 适配器仅接受文本。使用 `HTTP+JSON` 时，若 `allow_attachme
 
 使用独立 Worker 验证接入时，准备三个专用只读测试应用，其中 Workflow 接收名为 `url` 的文本字段，两种对话应用均无必填表单字段。选用运行时间足够长、来得及取消的 Chatflow。将应用密钥放在仓库外的私有 UTF-8 文件中，每行以 `dify workflow`、`dify chatflow` 或 `dify agent` 开头，后接冒号和密钥。在 `multi_agent.broker_url` 中配置独立的 Redis 消息代理，然后选择一种测试环境。
 
-- **离线** — 设置 `CUBEPLEX_TEST_DIFY_LOOPBACK_ENDPOINT=http://127.0.0.1:8080/v1`（按需调整端口），并将 `CUBEPLEX_TEST_DIFY_LOOPBACK_KEY_FILE` 指向本地测试密钥文件。Workflow 收到的文本为 `offline-test`。保持云端变量未设置。
-- **Dify Cloud** — 需要访问公网，可能产生费用。仅将 `CUBEPLEX_TEST_DIFY_CLOUD_KEY_FILE` 指向单独的云端测试密钥文件。Worker 会将合成问题和示例网址 `https://example.com/` 发往 `https://api.dify.ai/v1`。
+将 `CUBEPLEX_TEST_DIFY_ENDPOINT` 设为以 `/v1` 结尾的内网 API 地址，将 `CUBEPLEX_TEST_DIFY_KEY_FILE` 设为测试密钥文件路径。Workflow 接收 `offline-test`。
 
 在 `backend/` 下执行 `uv run pytest -m real_llm tests/e2e/test_dify_worker.py --no-cov`。未明确设置密钥文件时，测试会跳过。
 
 ### 验证本地 A2A 测试服务
 
-如果专用 A2A 1.0 JSON-RPC 测试服务监听 `http://127.0.0.1:9999/`，在绑定中设置 `kind: a2a`、`allow_loopback_http: true`、`allow_anonymous: true` 和 `timeout_seconds: 60`，省略 `credential_id`。Worker 和服务必须位于同一网络命名空间。
+将 `CUBEPLEX_TEST_A2A_ENDPOINT` 指向专用的内网 A2A 1.0 JSON-RPC 回显服务，Agent Card 必须声明同一地址。
 
-以回显模式启动本地 `test-a2a-server`，启动后端测试依赖，并在 `multi_agent.broker_url` 中配置独立的 Redis 消息代理。在 `backend/` 下设置 `CUBEPLEX_TEST_A2A_LOOPBACK=1` 并执行 `uv run pytest tests/e2e/test_a2a_loopback.py --no-cov`。
+配置隔离的 `multi_agent.broker_url`，在 `backend/` 下运行 `uv run pytest tests/e2e/test_a2a_loopback.py --no-cov`。
 
 测试会启动独立 Worker，先验证 CubePlex 在本地拒绝不支持的附件并记录审计信息，再发送四条命令。测试会检查 `/stream` 的三段文本能否正确拼接，使用 `/long` 在同一 A2A 上下文中以新任务 ID 续聊，并通过引用读取长结果。最后用 `/error` 验证拒绝处理，并在收到 `/delay 30` 的远端任务 ID 后立即取消。续聊检查只验证协议层的上下文衔接，无需模型记忆。
 
@@ -265,7 +246,7 @@ JSON-RPC 适配器仅接受文本。使用 `HTTP+JSON` 时，若 `allow_attachme
 
 将 [Hermes API Server](https://hermesagent.com/docs/user-guide/features/api-server) 作为独立进程运行。仅安装 Desktop 不能保证 Runs API 已启动。离线使用时，将 Hermes 的主模型和辅助模型都指向本地服务，禁用联网工具和云端回退，并限制出站公网访问。即使网关只监听回环地址，其配置仍可能允许访问云端模型。
 
-如果慢模型和网关都在 Worker 所在主机上，将上面的绑定设为 `kind: hermes`、`endpoint: http://127.0.0.1:18642`、`allow_loopback_http: true` 和 `timeout_seconds: 120`。凭据填写网关 `API_SERVER_KEY` 在凭据库中的 ID。Worker 会在网关或指定配置的地址后添加 `/v1`。容器的回环地址只通向同一网络命名空间，跨主机部署请使用可信的 HTTPS 地址。
+为每个远端 Profile 使用独立的内网网关地址和对应的 `API_SERVER_KEY`。Worker 会追加 `/v1`，由网关路由选择 Profile。若能力接口报告的 Profile 不一致，Worker 会拒绝发送。未报告时请向网关管理员核实路由。本地 Profile 名称无法验证远端选择。
 
 Worker 通过 `GET /v1/capabilities` 确认网关要求鉴权且支持提交和查询运行。网关支持时，Worker 会发送稳定的操作幂等键、读取运行事件，并在发布最终文本前核对原运行和会话。事件流读取超时后改为查询状态。未收到提交响应时，结果保持未知。停止请求得到受理也要等远端确认取消。可通过 `continue_task_id` 续聊。当前接入不转发运行中追加、审批、附件、中间文本和工具输出。若有未消费的 `pending_steer`，需人工核实。
 
@@ -288,7 +269,7 @@ Worker 通过 `GET /v1/capabilities` 确认网关要求鉴权且支持提交和�
      api_server: []
    ```
 
-3. 在测试进程中设置 `CUBEPLEX_TEST_HERMES_ENDPOINT=http://127.0.0.1:18642`，将 `CUBEPLEX_TEST_HERMES_KEY` 设为网关密钥，运行 `uv run pytest tests/e2e/test_hermes_gateway.py --no-cov`。测试会启动独立的 Celery Worker，调用真实网关验证续聊、拒收、取消和事件流读取超时一秒后的恢复。结束后停止网关和测试模型并清理临时配置与密钥。
+3. 通过隔离内网的 HTTPS 反向代理访问该网关。在测试进程中设置 `CUBEPLEX_TEST_HERMES_ENDPOINT=https://hermes-test.internal.example`，将 `CUBEPLEX_TEST_HERMES_KEY` 设为网关密钥，运行 `uv run pytest tests/e2e/test_hermes_gateway.py --no-cov`。测试会启动独立的 Celery Worker，调用真实网关验证续聊、拒收、取消和事件流读取超时一秒后的恢复。结束后停止网关和测试模型并清理临时配置与密钥。
 
 ## 提示
 

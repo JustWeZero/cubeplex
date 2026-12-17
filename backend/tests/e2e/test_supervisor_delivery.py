@@ -440,21 +440,10 @@ async def test_only_opted_in_results_wake_the_supervisor_once(
     assert follow["follows"] == root["task_id"] and follow["instance_id"] == root["instance_id"]
     resumed = await claim(session_factory, follow["attempt_id"], batch=True)
     active = await tools_for(session_factory, client, resumed)
-    actor = (await client.get("/api/v1/auth/me")).json()["id"]
-    binding = {
-        "enabled": True,
-        "kind": "workflow",
-        "workspace_id": ws,
-        "agent_id": worker_id,
-        "endpoint": "https://example.invalid/v1",
-        "user_ids": [actor],
-        "credential_id": "test-only",
-    }
-    monkeypatch.setitem(config.multi_agent, "external", {"test": binding})
     restricted = f"{base}/tasks/{follow['task_id']}"
     body = {"agent_id": worker_id, "content": "another", "client_message_id": "another"}
     assert (await client.post(restricted + "/delegate", json=body)).status_code == 409
-    external = await client.post(restricted + "/external", json={**body, "target": "test"})
+    external = await client.post(restricted + "/external", json=body)
     assert external.status_code == 409
     (message,) = await call(active["read_task_inbox"])
     assert message["result_ref"] == completed["result_ref"]

@@ -84,7 +84,9 @@ class Connections:
         tasks = select(ExternalOperation.task_id).where(
             ExternalOperation.org_id == self.org_id,
             ExternalOperation.target == key,
-            col(ExternalOperation.state).in_(["pending", "unknown"]),
+            col(ExternalOperation.state).in_(
+                ["pending", "unknown", "target_changed", "needs_input"]
+            ),
         )
         if self.workspace_id:
             tasks = tasks.where(ExternalOperation.workspace_id == self.workspace_id)

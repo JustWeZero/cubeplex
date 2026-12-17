@@ -168,6 +168,7 @@
     "keepSecret": "Leave blank to keep the current key. Changing the URL or CA requires a new key.",
     "plaintext": "HTTP sends credentials in plain text. Only use on trusted networks.",
     "remote": "Hermes remote Profile",
+    "unverifiedProfile": "The gateway did not report its Profile name. Verify the dedicated route with the gateway administrator.",
     "remoteHint": "The remote Profile belongs to Hermes. Configure the CubePlex Profile under SuperAgents.",
     "saveConnection": "Save connection",
     "ca": "Private CA certificate (PEM)",
@@ -2156,6 +2157,22 @@
     "title": "Workspaces"
   },
   "executionTasks": {
+    "delivery": {
+      "destination": "Destination",
+      "credential": "Credential",
+      "identity": "Remote identity",
+      "protocol": "Protocol",
+      "inputs": "Input settings",
+      "unknown": "The remote outcome is unknown. Check with the service before sending again.",
+      "refresh": "Refresh delivery status",
+      "cancelled": "Remote cancellation confirmed.",
+      "stopped": "Delivery stopped. Check the connection and permissions.",
+      "failed": "Delivery could not resume. Check the latest details.",
+      "missing": "Complete the required fields to send this request.",
+      "changed": "Review changes before sending. Changed settings include {fields}.",
+      "choose": "Select a value",
+      "confirm": "Confirm and send"
+    },
     "dispatcher": "Waiting for dispatch",
     "broker": "Waiting for broker confirmation",
     "worker": "Waiting for a worker",
