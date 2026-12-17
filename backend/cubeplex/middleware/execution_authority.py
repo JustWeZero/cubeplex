@@ -13,8 +13,10 @@ class ExecutionAuthorityMiddleware(Middleware):
         self,
         *,
         require_authority: Callable[[], Awaitable[None]],
+        before_decision: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self._require_authority = require_authority
+        self._before_decision = before_decision
 
     async def transform_context(
         self,
@@ -23,7 +25,7 @@ class ExecutionAuthorityMiddleware(Middleware):
         ctx: AgentContext,
         signal: asyncio.Event | None = None,
     ) -> list[Message]:
-        await self._require_authority()
+        await (self._before_decision or self._require_authority)()
         return messages
 
     async def before_tool_call(

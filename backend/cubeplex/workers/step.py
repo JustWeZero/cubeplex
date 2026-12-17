@@ -241,17 +241,26 @@ async def _prompt(
                 groups = summary_groups(groups)
         using_evidence = False
 
-        async def require_authority() -> None:
+        async def require_authority(*, decision: bool = False) -> None:
             nonlocal using_evidence
             async with async_session_maker.begin() as db:
                 current = await ExecutionAttemptRepository(db).lock_owned(lease)
                 if not current:
                     raise PermissionError("Worker authority revoked")
                 using_evidence = bool(current.intent.get("read_messages"))
+                if decision and current.autonomous:
+                    from cubeplex.services.orchestration.limits import allow_decision
+
+                    if not allow_decision(current):
+                        await db.commit()
+                        raise PermissionError("No progress after three decisions")
 
         agent = create_cubeplex_agent(
             middleware=[
-                ExecutionAuthorityMiddleware(require_authority=require_authority),
+                ExecutionAuthorityMiddleware(
+                    require_authority=require_authority,
+                    before_decision=partial(require_authority, decision=True),
+                ),
                 compaction,
             ],
             channel=channel,
@@ -434,6 +443,12 @@ async def execute_step(lease: ExecutionLease) -> None:
                 assert current
                 now = datetime.now(UTC)
                 remaining = (current.deadline - now).total_seconds()
+                if current.intent.get("autonomous"):
+                    from cubeplex.services.orchestration import limits
+
+                    remaining = limits.ATTEMPT_SECONDS - limits.elapsed(
+                        limits.intervals(current, now), "running"
+                    )
                 current.intent = {**current.intent, "approval_remaining": remaining}
                 current.deadline = now + timedelta(hours=24)
             await append_event(

@@ -9,6 +9,7 @@ from sqlalchemy import update
 from sqlmodel import col
 
 from cubeplex.models import ExecutionAttempt, ExecutionDispatch, ExternalOperation
+from cubeplex.services.orchestration import limits
 from cubeplex.services.orchestration.tasks import TaskScope
 
 from .dify import valid_input
@@ -94,7 +95,8 @@ async def confirm(scope: TaskScope, task_id: str, body: Confirmation) -> dict[st
         )
         .values(status="settled")
     )
-    attempt.status = "queued"
+    if not await limits.requeue(db, attempt, now):
+        raise HTTPException(409)
     db.add(
         ExecutionDispatch(
             org_id=task.org_id,

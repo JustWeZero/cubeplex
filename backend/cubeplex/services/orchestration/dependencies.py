@@ -192,9 +192,10 @@ async def complete(db: AsyncSession, attempt: ExecutionAttempt) -> None:
             if not child.cancelled and await ready(db, child, gates):
                 run.status = "queued" if start else "completed"
                 if start:
-                    run.deadline = datetime.now(UTC) + timedelta(
-                        seconds=worker_timeout_seconds("attempt")
-                    )
+                    now = datetime.now(UTC)
+                    if run.intent.get("autonomous"):
+                        run.intent = {**run.intent, "since": now.timestamp()}
+                    run.deadline = now + timedelta(seconds=worker_timeout_seconds("attempt"))
                 else:
                     admission = await db.get(ConversationExecutionAdmission, run.admission_id)
                     if not admission or not await permitted(db, run, admission):
