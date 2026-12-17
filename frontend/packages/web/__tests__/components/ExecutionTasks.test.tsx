@@ -121,16 +121,18 @@ it('keeps root selection across agent and result views and escapes unsupported o
   const client = createApiClient('')
   client.setWorkspaceId('ws')
   const data = '<img src=x onerror="alert(1)">'
-  vi.stubGlobal('fetch', async () =>
-    Response.json({
-      result_id: 'result-B',
-      type: 'table',
-      schema_version: '99',
-      data,
-      artifacts: [],
-      producer: { instance_id: 'instance-B', attempt_id: 'attempt-B' },
-      validation: { status: 'unknown', source: 'unknown' },
-    }),
+  vi.stubGlobal('fetch', async (url: string) =>
+    url.includes('/replay?')
+      ? Response.json({ nodes: [], history_complete: true })
+      : Response.json({
+          result_id: 'result-B',
+          type: 'table',
+          schema_version: '99',
+          data,
+          artifacts: [],
+          producer: { instance_id: 'instance-B', attempt_id: 'attempt-B' },
+          validation: { status: 'unknown', source: 'unknown' },
+        }),
   )
   const b = { ...task('B'), status: 'completed' as const, result_ref: 'result-B' }
   const { container } = render(
@@ -184,6 +186,7 @@ it('navigates an explicit prerequisite and retains that node when opening files'
       />
     </NextIntlClientProvider>,
   )
+  fireEvent.click(screen.getByRole('button', { name: 'Tasks' }))
   fireEvent.click(screen.getByRole('button', { name: 'Source' }))
   fireEvent.click(screen.getByRole('button', { name: 'Files' }))
   fireEvent.click(screen.getByText('Source', { selector: 'summary' }))
@@ -343,4 +346,65 @@ it('targets the selected revision while another goal has unsent input', async ()
     ]),
   )
   expect(a.getByDisplayValue('Paris')).toBeTruthy()
+})
+
+it('groups delegations, keeps candidates scoped and preserves the selected draft across files', async () => {
+  const client = createApiClient('')
+  client.setWorkspaceId('ws')
+  const child = {
+    ...task('Check'),
+    parent_task_id: 'Plan',
+    root_task_id: 'Plan',
+    agent_id: 'audit',
+  }
+  const tasks = [
+    task('Plan'),
+    child,
+    { ...child, task_id: 'Again', goal: 'Again', attempt_id: 'second', status: 'running' as const },
+    { ...child, task_id: 'Parallel', goal: 'Parallel', agent_id: 'tax' },
+  ]
+  vi.stubGlobal('fetch', async (url: string) =>
+    Response.json(
+      url.includes('/replay?')
+        ? {
+            history_complete: true,
+            steps: [
+              {
+                task_id: 'Again',
+                attempt_id: 'prior-attempt',
+                first_seen: '2026-12-17T00:00:00Z',
+                last_seen: '2026-12-17T00:00:03Z',
+                status: 'failed',
+              },
+            ],
+            nodes: [{ candidate: true, agent_id: 'unused', name: 'Archive' }],
+          }
+        : [],
+    ),
+  )
+  render(
+    <NextIntlClientProvider locale="en" messages={en}>
+      <ExecutionTasks
+        initialRoot="Plan"
+        client={client}
+        workspaceId="ws"
+        conversationId="conv"
+        execution={{ tasks, roots: [], pending_approvals: [], active_runs: [], cursor: '5' }}
+        renderApproval={() => null}
+      />
+    </NextIntlClientProvider>,
+  )
+  const button = (name: string | RegExp) => screen.getByRole('button', { name })
+  expect(button('Agents').getAttribute('aria-pressed')).toBe('true')
+  expect(await screen.findByText('Archive')).toBeTruthy()
+  fireEvent.click(button(/audit.*2 delegations/))
+  expect(screen.queryByRole('article', { name: 'Parallel' })).toBeNull()
+  const row = within(screen.getByRole('article', { name: 'Again' }))
+  expect(row.getByText(/prior-attempt/)).toBeTruthy()
+  fireEvent.click(row.getByText('Follow up'))
+  fireEvent.change(row.getByRole('textbox'), { target: { value: 'retain this' } })
+  fireEvent.click(button('Files'))
+  fireEvent.click(button('Tasks'))
+  expect(screen.getByDisplayValue('retain this')).toBeTruthy()
+  expect(screen.queryByText('Wait before starting')).toBeNull()
 })

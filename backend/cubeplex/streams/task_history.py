@@ -276,10 +276,12 @@ def reconstruct(page: dict[str, Any]) -> dict[str, Any]:
                 "task_id": task,
                 "attempt_id": attempt,
                 "instance_id": event["instance_id"],
+                "first_seen": event["occurred_at"],
             }
         if task not in nodes and (parent := data.get("parent_task_id")) in nodes:
             edges.append({"kind": "delegate", "source_task_id": parent, "recipient_task_id": task})
         step = steps[attempt]
+        step["last_seen"] = event["occurred_at"]
         step.update(
             {k: data[k] for k in ("agent_id", "status", "goal_revision", "result_ref") if k in data}
         )

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { ApiClient, ExecutionTask } from '@cubeplex/core'
 import { useTranslations } from 'next-intl'
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 
 interface Result {
@@ -29,9 +30,10 @@ interface Operation {
 }
 
 // Keep authorization-sensitive responses local to this mounted selection.
-function useRead<T>(client: ApiClient, path: string) {
+export function useRead<T>(client: ApiClient, path: string) {
   const [response, setResponse] = useState<{ path: string; value: T | null }>()
   useEffect(() => {
+    if (!path) return
     const controller = new AbortController()
     void client
       .fetchRaw(path, { signal: controller.signal, cache: 'no-store' })
@@ -118,12 +120,67 @@ function renderData({ type, schema_version, data }: Result) {
   )
 }
 
+function FilePreview({ client, url }: { client: ApiClient; url: string }) {
+  const t = useTranslations('executionTasks')
+  const [text, setText] = useState<string | null>()
+  useEffect(() => {
+    const controller = new AbortController()
+    async function load() {
+      const response = await client.fetchRaw(url, { signal: controller.signal, cache: 'no-store' })
+      if (!response.ok || !response.body) throw new Error()
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder('utf-8', { fatal: true })
+      let bytes = 0
+      let value = ''
+      try {
+        for (;;) {
+          const chunk = await reader.read()
+          if (chunk.done) break
+          bytes += chunk.value.byteLength
+          if (chunk.value.includes(0) || bytes > 65536) {
+            setText(null)
+            return
+          }
+          value += decoder.decode(chunk.value, { stream: true })
+        }
+        setText(value + decoder.decode())
+      } finally {
+        await reader.cancel()
+      }
+    }
+    void load().catch((error: unknown) => {
+      if (!controller.signal.aborted) setText(error instanceof TypeError ? null : t('unavailable'))
+    })
+    return () => controller.abort()
+  }, [client, url, t])
+  return (
+    <pre className="max-h-[65dvh] overflow-auto whitespace-pre-wrap break-all">
+      {text === undefined ? t('loading') : (text ?? t('unsupported'))}
+    </pre>
+  )
+}
+
 function download(client: ApiClient, file: string, version: number) {
   const url = '/api/v1/managed-files/' + encodeURIComponent(file) + '/versions/' + version
+  return <FileVersion key={url} client={client} url={url} label={file + ' · v' + version} />
+}
+function FileVersion({ client, url, label }: { client: ApiClient; url: string; label: string }) {
+  const t = useTranslations('executionTasks')
   return (
-    <a className="underline" key={url} download href={client.resolvePath(url)}>
-      {file} · v{version}
-    </a>
+    <div className="flex flex-wrap items-center gap-2">
+      <a className="underline break-all" download href={client.resolvePath(url)}>
+        {label}
+      </a>
+      <Dialog>
+        <DialogTrigger render={<Button size="sm" variant="outline" />}>
+          {t('preview')}
+        </DialogTrigger>
+        <DialogContent className="sm:max-w-2xl" aria-describedby={undefined}>
+          <DialogTitle className="break-all pr-6">{label}</DialogTitle>
+          <FilePreview client={client} url={url} />
+        </DialogContent>
+      </Dialog>
+    </div>
   )
 }
 

@@ -166,10 +166,7 @@ export function AppShell({
   }, [panelOpen])
 
   const panelContent = !panelOpen ? null : view.type === 'execution' ? (
-    <div
-      className="h-full overflow-auto p-4 pt-12 text-sm text-muted-foreground"
-      ref={executionHost}
-    />
+    <div className="relative h-full" ref={executionHost} />
   ) : view.type === 'artifact' ? (
     <ArtifactPanel />
   ) : view.type === 'attachment' ? (
@@ -316,16 +313,18 @@ export function AppShell({
             aria-modal="true"
           >
             {panelContent}
-            {view.type !== 'background-tasks' && view.type !== 'background-task-result' && (
-              <button
-                type="button"
-                onClick={close}
-                className="absolute top-2 right-2 z-50 grid size-8 place-items-center rounded text-muted-foreground hover:bg-accent transition-colors duration-fast"
-                aria-label="Close panel"
-              >
-                <X className="size-4" />
-              </button>
-            )}
+            {view.type !== 'execution' &&
+              view.type !== 'background-tasks' &&
+              view.type !== 'background-task-result' && (
+                <button
+                  type="button"
+                  onClick={close}
+                  className="absolute top-2 right-2 z-50 grid size-8 place-items-center rounded text-muted-foreground hover:bg-accent transition-colors duration-fast"
+                  aria-label="Close panel"
+                >
+                  <X className="size-4" />
+                </button>
+              )}
           </div>
         )}
         {upgradeDialog}

@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { createPortal } from 'react-dom'
-import { FileHistory, TaskResult } from './ExecutionResults'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
+import { PanelHeader } from '@/components/panel/PanelHeader'
+import { Network } from 'lucide-react'
+import { ExecutionGraph, type Recorded } from './ExecutionGraph'
+import { FileHistory, TaskResult, useRead } from './ExecutionResults'
 import { useTranslations } from 'next-intl'
 import { toast } from 'sonner'
 import {
@@ -19,8 +22,8 @@ import { Button } from '@/components/ui/button'
 
 interface Props {
   initialRoot?: string
-  assistant?: Assistant
   host?: HTMLDivElement | null
+  assistant?: Assistant
   client: ApiClient
   conversationId: string
   workspaceId: string
@@ -33,8 +36,20 @@ export function ExecutionTasks(props: Props) {
   const { agents } = useAgentTarget(workspaceId, conversationId, undefined, props.assistant)
   const t = useTranslations('executionTasks')
   const roles = useTranslations('specialists')
-  const [view, setView] = useState<'tasks' | 'agents' | 'tools' | 'files' | 'results'>('tasks')
+  const [full, setFull] = useState(false)
+  const [view, setView] = useState<'tasks' | 'agents' | 'tools' | 'files' | 'results'>('agents')
+  const [graphView, setGraphView] = useState<'tasks' | 'agents'>('agents')
   const [root, setRoot] = useState(props.initialRoot ?? '')
+  const recorded = useRead<Recorded>(
+    props.client,
+    root
+      ? '/api/v1/tasks/' +
+          encodeURIComponent(root) +
+          '/replay?at=' +
+          encodeURIComponent(execution.cursor) +
+          '&include_candidates=true'
+      : '',
+  )
   const [node, setNode] = useState('')
   const [fileTask, setFileTask] = useState('')
   const [role, setRole] = useState('')
@@ -71,7 +86,7 @@ export function ExecutionTasks(props: Props) {
       (!since || Date.parse(link.created_at) >= Date.parse(since)),
   )
   const results = tasks.filter((task) => task.result_ref)
-  const selectClass = 'max-w-full rounded border bg-background p-1 text-xs text-foreground'
+  const selectClass = 'min-w-0 max-w-full rounded border bg-background p-1 text-xs text-foreground'
 
   const byId = new Map(tasks.map((task) => [task.task_id, task]))
   const matches = (run: ExecutionSnapshot['active_runs'][number]) =>
@@ -100,28 +115,23 @@ export function ExecutionTasks(props: Props) {
   const content = (
     <>
       <div className="flex flex-wrap items-center gap-1 py-1">
-        {(['tasks', 'agents', 'tools', 'files', 'results'] as const).map((key) => (
+        {(['agents', 'tasks', 'tools', 'files', 'results'] as const).map((key) => (
           <Button
             key={key}
             variant={view === key ? 'secondary' : 'ghost'}
             size="xs"
             aria-pressed={view === key}
-            onClick={() => setView(key)}
+            onClick={() => {
+              if (key === 'tasks' || key === 'agents') setGraphView(key)
+              setView(key)
+            }}
           >
             {t(key)}
           </Button>
         ))}
-        {props.host !== undefined && (
-          <Button
-            variant="outline"
-            size="xs"
-            onClick={() =>
-              props.host
-                ? usePanelStore.getState().close()
-                : usePanelStore.setState({ view: { type: 'execution', conversationId } })
-            }
-          >
-            {t(props.host ? 'collapse' : 'expand')}
+        {view !== 'agents' && view !== 'tasks' && (
+          <Button size="xs" variant="outline" onClick={() => setView(graphView)}>
+            {t('back')}
           </Button>
         )}
       </div>
@@ -132,6 +142,7 @@ export function ExecutionTasks(props: Props) {
           value={root}
           onChange={(e) => {
             setRoot(e.target.value)
+            setRole('')
             setNode('')
           }}
         >
@@ -148,7 +159,10 @@ export function ExecutionTasks(props: Props) {
           className={selectClass}
           aria-label={t('node')}
           value={node}
-          onChange={(e) => setNode(e.target.value)}
+          onChange={(e) => {
+            setNode(e.target.value)
+            setRole('')
+          }}
         >
           <option value="">{t('node')}</option>
           {scope.map((task) => (
@@ -161,7 +175,10 @@ export function ExecutionTasks(props: Props) {
           className={selectClass}
           aria-label={t('role')}
           value={role}
-          onChange={(e) => setRole(e.target.value)}
+          onChange={(e) => {
+            setRole(e.target.value)
+            setNode('')
+          }}
         >
           <option value="">{t('role')}</option>
           {Array.from(new Map(all.map((task) => [task.agent_id, name(task)])), ([key, label]) => (
@@ -195,22 +212,26 @@ export function ExecutionTasks(props: Props) {
           </>
         )}
       </div>
+      <div hidden={view !== 'agents' && view !== 'tasks'}>
+        <ExecutionGraph
+          key={root}
+          recorded={recorded}
+          execution={execution}
+          scope={scope}
+          root={root}
+          role={role}
+          node={node}
+          name={name}
+          agents={graphView === 'agents'}
+          select={(agent, id) => {
+            setRole(agent)
+            setNode(id)
+          }}
+        />
+      </div>
       {!tasks.length && <p>{t('empty')}</p>}
       {view === 'agents' && (
         <>
-          {tasks.map((task) => {
-            const parent = endpoints.get(task.parent_task_id ?? '')
-            return (
-              <div className="border-t py-1 break-words" key={task.task_id}>
-                <strong className="text-foreground">
-                  {parent && name(parent) + ' → '}
-                  {name(task)}
-                </strong>
-                <span className="mx-2 font-mono text-xs">{task.instance_id}</span>
-                {task.goal}
-              </div>
-            )
-          })}
           {links.map((link) => (
             <div key={link.id}>
               {edge(link.source_task_id, link.recipient_task_id, t(link.kind))}
@@ -251,18 +272,7 @@ export function ExecutionTasks(props: Props) {
             )}
           </details>
         ))}
-      <div hidden={view !== 'tasks'}>
-        {scope.map((task) =>
-          (['start_after', 'submit_after'] as const).map((gate) =>
-            task[gate].map((id) =>
-              selected.has(id) || selected.has(task.task_id) ? (
-                <div key={task.task_id + gate + id}>
-                  {edge(id, task.task_id, t(gate === 'start_after' ? 'startAfter' : 'submitAfter'))}
-                </div>
-              ) : null,
-            ),
-          ),
-        )}
+      <div hidden={view !== 'tasks' && view !== 'agents'}>
         {tasks.map((task) => (
           <TaskRow
             key={JSON.stringify([
@@ -273,6 +283,7 @@ export function ExecutionTasks(props: Props) {
             ])}
             {...props}
             task={task}
+            steps={recorded?.steps}
             agents={agents}
             parent={endpoints.get(task.parent_task_id ?? task.follows ?? '')}
           />
@@ -296,18 +307,58 @@ export function ExecutionTasks(props: Props) {
       </div>
     </>
   )
-  return props.host ? createPortal(content, props.host) : content
+  if (!props.host) return content
+  return (
+    <Dialog open={full} onOpenChange={setFull}>
+      <DialogContent
+        portalContainer={props.host}
+        portalClassName="contents"
+        keepMounted
+        forceVisible
+        showCloseButton={false}
+        role={full ? 'dialog' : 'presentation'}
+        aria-describedby={undefined}
+        className={
+          'flex flex-col gap-0 overflow-hidden bg-background p-0 rounded-none max-w-none sm:max-w-none ' +
+          (full
+            ? 'fixed w-screen h-dvh'
+            : 'absolute inset-0 h-full w-full translate-x-0 translate-y-0 ring-0 data-closed:animate-none')
+        }
+      >
+        <DialogTitle className="sr-only">{t('title')}</DialogTitle>
+        <PanelHeader
+          source={{
+            kind: 'plain',
+            icon: <Network aria-hidden className="size-4" />,
+            title: t('title'),
+          }}
+          expand={{ active: full, onToggle: () => setFull(!full) }}
+          expandClassName="hidden md:inline-flex"
+          onClose={() => usePanelStore.getState().close()}
+        />
+        <div className="min-h-0 flex-1 overflow-auto p-3 text-sm text-muted-foreground">
+          {content}
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
 }
 
 function TaskRow({
   task,
+  steps,
   parent,
   client,
   conversationId,
   execution,
   renderApproval,
   agents,
-}: Props & { task: ExecutionTask; parent?: ExecutionTask; agents: WorkerChoice[] }) {
+}: Props & {
+  steps?: Recorded['steps']
+  task: ExecutionTask
+  parent?: ExecutionTask
+  agents: WorkerChoice[]
+}) {
   const t = useTranslations('executionTasks')
   const roles = useTranslations('specialists')
   const [busy, setBusy] = useState(false)
@@ -342,6 +393,14 @@ function TaskRow({
         preserveOtherConversationStream: true,
       })
     }
+  }
+  const attempts = new Map<string, { created_at?: string; status?: string }>(
+    steps
+      ?.filter((step) => step.task_id === task.task_id)
+      .map((step) => [step.attempt_id, { created_at: step.first_seen, status: step.status }]),
+  )
+  for (const run of execution.roots) {
+    if (run.task_id === task.task_id && run.attempt_id) attempts.set(run.attempt_id, run)
   }
   const canFollow = task.status !== 'cancelled' && task.status !== 'reconciling'
   const open = (mode === 'follow' && canFollow) || (mode === 'delegate' && canDelegate)
@@ -407,14 +466,14 @@ function TaskRow({
         )}
       </div>
       <details className="text-xs text-muted-foreground">
-        <summary className="cursor-pointer">{t('attempts')}</summary>
-        {execution.roots
-          .filter((run) => run.task_id === task.task_id)
-          .map((run) => (
-            <p className="break-words" key={run.attempt_id}>
-              {run.created_at} · {run.attempt_id} · {run.status}
-            </p>
-          ))}
+        <summary className="cursor-pointer">
+          {t('attempts')} · <span className="font-mono">{task.instance_id}</span>
+        </summary>
+        {Array.from(attempts, ([id, run]) => (
+          <p className="break-words" key={id}>
+            {run.created_at} · {id} · {run.status}
+          </p>
+        ))}
       </details>
       {text && <p className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">{text}</p>}
       {task.external && ['waiting', 'failed', 'cancelled'].includes(task.status) && (

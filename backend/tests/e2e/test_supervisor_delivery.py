@@ -184,6 +184,8 @@ async def test_read_only_delivered_results_with_live_permissions(
     reference = current["result_ref"]
     assert reference not in (await member.get(history, params={"at": before})).text
     latest = await member.get(history)
+    step = next(s for s in latest.json()["steps"] if s["attempt_id"] == producer["attempt_id"])
+    assert datetime.fromisoformat(step["last_seen"]) > datetime.fromisoformat(step["first_seen"])
     assert reference in latest.text and "禁止自动执行" not in latest.text
     api = f"{base}/results/{reference}"
     envelope = (await member.get(api)).json()
