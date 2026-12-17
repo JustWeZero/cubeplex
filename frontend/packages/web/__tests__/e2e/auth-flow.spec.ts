@@ -59,12 +59,28 @@ test('single-tenant setup and employee sign-in retain only accessible workspaces
   await page.getByLabel('Organization identifier').fill('example')
   await page.getByLabel('Public workspace name').fill('Everyone')
   await page.getByLabel('Owner name').fill('Owner')
-  await page.getByLabel('Email').fill(uniqueEmail())
+  const ownerEmail = uniqueEmail()
+  await page.getByLabel('Email').fill(ownerEmail)
   await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
   await page.getByLabel('Confirm password').fill(PASSWORD)
   await page.getByRole('button', { name: /create organization and workspace/i }).click()
   await expect(page).toHaveURL(/\/w\/[^/]+$/, { timeout: 60_000 })
   const shared = page.url()
+  const prompt = page.getByPlaceholder(/you are a python data analysis expert/i)
+  const save = page.getByRole('button', { name: 'Save Agent Persona' })
+  async function savePersona(workspace: string, text: string): Promise<void> {
+    const loaded = page.waitForResponse((res) => res.url().endsWith('/settings/agent') && res.ok())
+    await page.goto(workspace + '/settings')
+    await loaded
+    await expect(save).toBeEnabled()
+    await prompt.fill(text)
+    const written = page.waitForResponse(
+      (res) => res.url().endsWith('/settings/agent') && res.request().method() === 'PUT',
+    )
+    await save.click()
+    expect((await written).status()).toBe(200)
+  }
+  await savePersona(shared, 'Shared instructions')
   await context.clearCookies()
   await page.goto('/setup')
   await expect(page).toHaveURL(/\/login/)
@@ -96,4 +112,36 @@ test('single-tenant setup and employee sign-in retain only accessible workspaces
   await expect(page).toHaveURL(personal, { timeout: 20_000 })
   await page.goto('/?next=' + encodeURIComponent(new URL(shared).pathname))
   await expect(page).toHaveURL(shared, { timeout: 20_000 })
+
+  await savePersona(personal, 'Private instructions')
+  await page.goto(personal + '/settings?tab=members')
+  const candidates = page.waitForResponse((res) => res.url().endsWith('/members/available'))
+  await page.getByRole('button', { name: 'Add member' }).click()
+  const available = await candidates
+  expect(available.ok()).toBeTruthy()
+  expect(await available.text()).not.toContain(ownerEmail)
+  await page.locator('#add-ws-user').click()
+  await expect(page.getByRole('option', { name: 'Owner', exact: true })).toBeVisible()
+
+  await page.goto(shared + '/settings')
+  await expect(prompt).toHaveValue('Shared instructions')
+  await expect(prompt).not.toBeEditable()
+  await expect(save).toBeDisabled()
+  const csrf = (await context.cookies()).find((cookie) => cookie.name.startsWith('cubeplex_csrf'))
+  if (!csrf?.value) throw new Error('Missing CSRF cookie')
+  const wsId = new URL(shared).pathname.split('/').at(-1)
+  const path = '/api/v1/ws/' + wsId
+  const headers = { 'X-CSRF-Token': csrf.value }
+  const write = await page.request.put(path + '/settings/agent', {
+    headers,
+    data: { system_prompt: 'Unauthorized' },
+  })
+  expect(write.status()).toBe(403)
+  const members = await page.request.get(path + '/members')
+  expect(members.ok()).toBeTruthy()
+  expect(await members.text()).not.toContain(ownerEmail)
+  await page.reload()
+  await expect(prompt).toHaveValue('Shared instructions')
+  await page.goto(personal + '/settings')
+  await expect(prompt).toHaveValue('Private instructions')
 })
