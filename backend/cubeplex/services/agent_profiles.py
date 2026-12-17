@@ -289,7 +289,7 @@ class Profiles:
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
-    async def publish(self, row: Definition) -> Data:
+    async def publish(self, row: Definition, notes: str = "") -> Data:
         draft = draft_of(row.draft)
         data = await self.checked(row, draft)
         policy = draft.policy
@@ -303,7 +303,7 @@ class Profiles:
                 )
             except LookupError as exc:
                 raise HTTPException(422, "Unknown member") from exc
-            await self.sources.publish(row.id, draft.name, data)
+            await self.sources.publish(row.id, draft.name, data, notes)
         else:
             await self.apply_local(row, policy, data.get("tools", []))
             history = await self.history(row)
@@ -313,7 +313,7 @@ class Profiles:
                 agent_id=row.id,
                 version=history[0].version + 1 if history else 1,
                 name=draft.name,
-                notes="",
+                notes=notes,
                 snapshot=data,
             )
             self.db.add(revision)

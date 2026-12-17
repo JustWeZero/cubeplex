@@ -11,7 +11,7 @@ import { SharesPanel } from '@/components/workspace-settings/SharesPanel'
 
 interface SettingsPageProps {
   params: Promise<{ wsId: string }>
-  searchParams: Promise<{ tab?: string; sub?: string }>
+  searchParams: Promise<{ tab?: string; sub?: string; agent?: string }>
 }
 
 export default function WorkspaceSettingsPage({
@@ -19,14 +19,14 @@ export default function WorkspaceSettingsPage({
   searchParams,
 }: SettingsPageProps): React.ReactElement {
   const { wsId } = use(params)
-  const { tab = 'workspace' } = use(searchParams)
+  const { tab = 'workspace', agent } = use(searchParams)
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden h-full">
       <SettingsTabs wsId={wsId} active={tab} />
       <div className="flex flex-1 flex-col overflow-hidden">
         {tab === 'workspace' && <PersonaEditor wsId={wsId} />}
-        {tab === 'agents' && <AgentsPanel key={wsId} wsId={wsId} />}
+        {tab === 'agents' && <AgentsPanel key={wsId} wsId={wsId} initialId={agent} />}
         {tab === 'im' && <ImPanel wsId={wsId} />}
         {tab === 'memory' && <MemoryPanel key={wsId} wsId={wsId} />}
         {tab === 'sandboxEnv' && <SandboxEnvPanel wsId={wsId} />}

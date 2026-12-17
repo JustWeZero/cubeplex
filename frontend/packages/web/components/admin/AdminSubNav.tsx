@@ -130,6 +130,7 @@ export function AdminSubNav() {
   const [openOverride, setOpenOverride] = useState<Record<string, boolean>>({})
 
   const ENTRIES: NavEntry[] = [
+    { href: '/admin/agents', label: t('agentCenter'), icon: Sparkles },
     { href: '/admin/settings', label: t('settings'), icon: Settings },
     { href: '/admin/members', label: t('members'), icon: Users },
     { href: '/admin/authentication', label: t('authentication'), icon: Shield, ee: true },

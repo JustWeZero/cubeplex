@@ -108,8 +108,12 @@ async def test_distribution(
     assert (await member.get(local)).status_code == 404
     assert (await member.get(local + "/workers")).status_code == 404
     assert (await admin.put(root + "/draft", json={**data, "name": "New"})).status_code == 200
-    new = await admin.post(root + "/publish")
+    new = await admin.post(root + "/publish", json={"notes": "New brief"})
     assert new.status_code == 200, new.text
+    assert new.json()["revisions"][0]["notes"] == "New brief"
+    assert (await member.post(private + "/publish")).status_code == 403
+    managed = (await admin.get(path + "/manage")).json()
+    assert next(r for r in managed if r["id"] == copy.json()["id"])["available"]
     assert (await member.get(local)).status_code == 404
     assert (await member.get(future)).json()[0]["name"] == "New"
     assert (await member.get(private)).json()["name"] == "Writer"
@@ -126,6 +130,10 @@ async def test_distribution(
     assert (await admin.get(private + "/manage")).json()["draft"]["name"] == "Writer"
     assert (await member.get(private + "/manage")).status_code == 403
     worker_path = f"/api/v1/ws/{ws}/agents/" + authorized.json()[0]["id"]
+    workers = f"/api/v1/ws/{ws}/distributed-workers"
+    assert (await member.get(workers)).status_code == 403
+    assert (await admin.get(workers)).json()[0]["source_agent_id"] == worker["id"]
+    assert ws in {w["id"] for w in (await admin.get("/api/v1/admin/agent-workspaces")).json()}
     duplicate = await admin.post(worker_path + "/copy", params={"model_id": "pro"})
     assert duplicate.status_code == 200, duplicate.text
     assert not duplicate.json()["active_revision_id"]

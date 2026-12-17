@@ -177,3 +177,11 @@ Workspace administrators can PUT `/superagents/{id}/default` to select a usable 
 
 
 For a distributed native Worker, use PUT `/agents/{id}/restriction` to narrow access or POST `/agents/{id}/copy?model_id=...` with a valid workspace preset. For an external Worker use PUT `/external-workers/{id}/policy` or POST `/external-workers/{id}/copy?connection_id=...` with an enabled private connection. Disabling a required Worker affects every assistant that uses it in that workspace.
+
+## Manage agents in the browser
+
+Open **Agent center** in organization administration (`/admin/agents`). Create a SuperAgent or a Worker, save its draft, enter revision notes and publish. Publishing a new revision updates spaces already receiving it. Preview distribution to selected spaces or all current and future spaces. Review withdrawals and each dependency before confirming. Repair unavailable dependencies first. **Restore to draft** leaves the live revision unchanged.
+
+In a workspace, open **Agent center** (`/w/{workspace_id}/agents`). Administrators can set an available SuperAgent as default. For an organization entry, disable it locally, restrict access to selected user IDs or choose **Copy to private draft**. Choose a private connection for external Workers or a workspace model preset for native Workers. Check the draft and audience before publishing the independent copy. Members see only permitted resources. **Models** opens provider management for organization administrators and lists verified models for others. **Developer docs** opens `/docs/guide`.
+
+<!-- Screenshot pending. Show distribution preview and the workspace copy action with sample data. -->

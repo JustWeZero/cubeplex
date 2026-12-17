@@ -24,15 +24,17 @@ const names = (value: string) =>
     ),
   )
 
-export function AgentsPanel({ wsId }: { wsId: string }) {
+type PanelProps = { wsId: string; initialId?: string }
+
+export function AgentsPanel({ wsId, initialId }: PanelProps) {
   const admin = useWorkspaceStore((s) => s.workspaces.find((w) => w.id === wsId)?.role === 'admin')
   const user = useAuthStore((s) => s.user?.id)
   const t = useTranslations('specialists')
   if (!admin) return <p className="p-6 text-sm">{t('admin')}</p>
-  return <Manager key={user} wsId={wsId} />
+  return <Manager key={[wsId, user, initialId].join('/')} wsId={wsId} initialId={initialId} />
 }
 
-function Manager({ wsId }: { wsId: string }) {
+function Manager({ wsId, initialId }: PanelProps) {
   const t = useTranslations('specialists')
   const user = useAuthStore((s) => s.user?.id)
   const api = agentApi(wsId)
@@ -48,7 +50,9 @@ function Manager({ wsId }: { wsId: string }) {
     },
     { revalidateOnFocus: false },
   )
-  const [agent, setAgent] = useState<ManagedAgent>()
+  const [selection, setAgent] = useState<ManagedAgent | null>()
+  const initial = data?.agents.find((a): a is ManagedAgent => a.id === initialId && 'draft' in a)
+  const agent = selection === undefined ? initial : selection
   const [dirty, setDirty] = useState<'draft' | 'policy'>()
   const [busy, setBusy] = useState(false)
   const [answer, setAnswer] = useState('')
@@ -59,7 +63,7 @@ function Manager({ wsId }: { wsId: string }) {
     setBusy(true)
     try {
       const result = await action()
-      setAgent(result)
+      setAgent(result ?? null)
       setDirty(undefined)
       setAnswer('')
       setGeneration((n) => n + 1)
@@ -138,11 +142,13 @@ function Manager({ wsId }: { wsId: string }) {
               }}
             >
               <option value="">{t('create')}</option>
-              {data.agents.map((a) => (
-                <option value={a.id} key={a.id}>
-                  {a.name}
-                </option>
-              ))}
+              {data.agents
+                .filter((a) => 'draft' in a)
+                .map((a) => (
+                  <option value={a.id} key={a.id}>
+                    {a.name}
+                  </option>
+                ))}
             </select>
           </label>
           {dirty && (

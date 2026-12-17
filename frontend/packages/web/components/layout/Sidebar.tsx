@@ -351,7 +351,14 @@ function RailTooltip({
 interface WorkspaceNavEntry {
   key: string
   labelKey:
-    'skills' | 'mcp' | 'artifacts' | 'scheduledTasks' | 'settings' | 'triggers' | 'developerDocs'
+    | 'agentCenter'
+    | 'skills'
+    | 'mcp'
+    | 'artifacts'
+    | 'scheduledTasks'
+    | 'settings'
+    | 'triggers'
+    | 'developerDocs'
   icon: LucideIcon | React.ComponentType<{ className?: string }>
   href: string
   isActive: boolean
@@ -382,6 +389,13 @@ function WorkspaceNav({
   const currentTab = searchParams.get('tab') ?? 'workspace'
 
   const entries: WorkspaceNavEntry[] = [
+    {
+      key: 'agentCenter',
+      labelKey: 'agentCenter',
+      icon: Sparkles,
+      href: `/w/${wsId}/agents`,
+      isActive: pathname?.startsWith(`/w/${wsId}/agents`) ?? false,
+    },
     {
       key: 'skills',
       labelKey: 'skills',

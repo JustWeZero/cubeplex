@@ -177,3 +177,11 @@ CLIProxyAPI 的模型列表会与 CubePlex 自带的 models.dev 供应商快照�
 
 
 对于分发的原生 Worker，可 PUT `/agents/{id}/restriction` 缩小范围，或 POST `/agents/{id}/copy?model_id=...` 并指定空间内有效的模型预设。外部 Worker 使用 PUT `/external-workers/{id}/policy`，或 POST `/external-workers/{id}/copy?connection_id=...` 并指定已启用的私有连接。停用必需的 Worker 会影响该空间内使用它的所有助手。
+
+## 在浏览器中管理智能体
+
+从组织管理打开**智能体中心**（`/admin/agents`）。创建 SuperAgent 或 Worker，保存草稿，填写修订说明后发布。发布新版会更新已接收该定义的空间。可预览分发到指定空间或全部现有和未来空间的变更。确认前核对撤回范围和各项依赖，先修复不可用的依赖。**恢复为草稿**不改变线上版本。
+
+在工作空间打开**智能体中心**（`/w/{workspace_id}/agents`）。管理员可将可用的 SuperAgent 设为默认。对组织来源的智能体，可在本空间停用、按用户 ID 收窄权限，或选择**复制为私有草稿**。外部 Worker 需选择私有连接，原生 Worker 需选择空间模型预设。检查草稿和成员范围后独立发布副本。成员只看到获准资源。组织管理员通过**模型管理**进入服务商管理，其他用户看到已验证的模型。**开发者文档**打开 `/docs/guide`。
+
+<!-- 待补截图。使用示例数据展示分发预览和工作空间中的复制操作。 -->

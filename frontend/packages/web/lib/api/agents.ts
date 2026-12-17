@@ -58,3 +58,49 @@ export function agentApi(wsId: string) {
       read<ManagedAgent>(client.post(`${base}/${id}/revisions/${revision}/restore`, {})),
   }
 }
+
+export interface Audience {
+  enabled: boolean
+  member_access: 'all' | 'selected' | 'none'
+  allowed_user_ids: string[]
+}
+export type ProfileKind = 'supervisor' | 'native' | 'external'
+export interface ProfileDraft {
+  name: string
+  description: string
+  system_prompt?: string
+  model?: import('@cubeplex/core').DirectModel | null
+  connection_id?: string
+  worker_ids?: string[]
+  policy: Audience
+}
+export interface ProfileRecord {
+  id: string
+  kind: ProfileKind
+  name: string
+  description?: string
+  active_revision_id: string | null
+  revisions?: ManagedAgent['revisions']
+  available?: boolean
+  is_default?: boolean
+  source_agent_id?: string
+  policy?: Audience
+  draft?: ProfileDraft
+  scope?: 'selected' | 'all'
+  workspace_ids?: string[]
+}
+
+export async function profileRequest<T>(
+  url: string,
+  method: 'GET' | 'POST' | 'PUT' = 'GET',
+  body: unknown = {},
+): Promise<T> {
+  const client = createApiClient('')
+  const response = await (method === 'GET'
+    ? client.get(url)
+    : method === 'PUT'
+      ? client.put(url, body)
+      : client.post(url, body))
+  if (!response.ok) throw await toApiError(response)
+  return response.json() as Promise<T>
+}
