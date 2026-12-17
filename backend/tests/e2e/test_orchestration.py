@@ -54,7 +54,7 @@ async def test_cancel_branch(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("invalidate", ["retry", "cancel", "revise", "expiry"])
+@pytest.mark.parametrize("invalidate", ["retry", "cancel", "revise", "expiry", "cancel_root"])
 async def test_dependencies_and_retry(
     invalidate: str,
     member_client: tuple[httpx.AsyncClient, str],
@@ -110,6 +110,19 @@ async def test_dependencies_and_retry(
 
     await finish(c, "completed")
     assert (await current(c))["status"] == "preparing"
+    if invalidate == "cancel_root":
+        failed = await child("already failed")
+        await finish(failed, "failed")
+        control = {"attempt_id": root["attempt_id"], "goal_revision": 1}
+        response = await client.post(f"{path}/{root['task_id']}/cancel", json=control)
+        assert response.status_code == 200, response.text
+        assert (await current(failed))["status"] == "failed"
+        for item in (a, b, c):
+            assert (await current(item))["status"] == "cancelled"
+            async with session_factory() as db:
+                attempt = await db.get(ExecutionAttempt, item["attempt_id"])
+                assert attempt and attempt.status == "cancelled"
+        return
     if invalidate != "retry":
         if invalidate == "expiry":
             from datetime import UTC, datetime, timedelta
