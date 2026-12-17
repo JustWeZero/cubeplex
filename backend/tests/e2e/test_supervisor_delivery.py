@@ -170,6 +170,11 @@ async def test_read_only_delivered_results_with_live_permissions(
     assert (await admin.post(path + "/publish", json={"name": "v2"})).is_success
     history = f"{base}/tasks/{owner}/replay"
     before = (await member.get(history)).json()["as_of"]
+    candidates = history + "?at=1&include_candidates=true"
+    recorded = (await member.get(candidates)).json()
+    assert {"agent_id": role, "version": 1, "name": "audit", "candidate": True} in recorded["nodes"]
+    assert "internal-only" not in str(recorded)
+
     assert (await call(tools["list_agents"]))["agents"] == [published]
     _, fresh = await supervisor()
     assert (await call(fresh["list_agents"]))["agents"][0]["version"] == 2
@@ -244,6 +249,7 @@ async def test_read_only_delivered_results_with_live_permissions(
 
     revoked = {"enabled": False, "allowed_user_ids": [], "allowed_tools": []}
     assert (await admin.put(path + "/policy", json=revoked)).is_success
+    assert role not in (await member.get(candidates)).text
     hidden = await member.get(history)
     assert reference not in hidden.text and producer["task_id"] not in hidden.text
     assert (await member.get(api)).status_code == 404

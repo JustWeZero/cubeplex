@@ -11,14 +11,22 @@ from sqlmodel import col, select
 from cubeplex import db
 from cubeplex.auth.context import RequestContext
 from cubeplex.models import AgentDelivery, AgentMessage, AgentResult, AgentTask, ExecutionAttempt
+from cubeplex.models.agent_role import AgentPolicy, AgentRevision
 from cubeplex.models.conversation_event import ConversationEvent
 from cubeplex.models.conversation_execution import ConversationExecutionAdmission
+from cubeplex.repositories.agent_access import policy_permits
 from cubeplex.streams.conversation_view import ConversationView
 from cubeplex.utils.time import utc_isoformat
 
 
 async def timeline(
-    ctx: RequestContext, root: str, after: int, through: int | None, limit: int | None
+    ctx: RequestContext,
+    root: str,
+    after: int,
+    through: int | None,
+    limit: int | None,
+    *,
+    include_candidates: bool = False,
 ) -> dict[str, Any]:
     async with db.async_session_maker() as session:
         await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
@@ -151,13 +159,61 @@ async def timeline(
                         "data": data,
                     }
                 )
-        return {
+        page = {
             "items": items,
             "through": str(end),
             "next_cursor": str(end),
             "has_more": False,
             "history_complete": complete and (after > 0 or bool(items)),
         }
+
+        if limit is not None:
+            return page
+        replay = reconstruct(page)
+        if include_candidates:
+            initial = next(
+                (e for e in items if e["task_id"] == root and e["type"] == "run_queued"), None
+            )
+            if initial:
+                attempt = await session.get(ExecutionAttempt, initial["attempt_id"])
+                revisions = attempt.intent.get("worker_revisions") if attempt else None
+                if isinstance(revisions, dict):
+                    await add_candidates(session, ctx, replay["nodes"], revisions)
+                else:
+                    replay["history_complete"] = False
+        return replay
+
+
+async def add_candidates(
+    session: AsyncSession,
+    ctx: RequestContext,
+    nodes: list[dict[str, Any]],
+    revisions: dict[str, str],
+) -> None:
+    participants = {n.get("agent_id") for n in nodes}
+    remaining = [revision for agent, revision in revisions.items() if agent not in participants]
+    if not remaining:
+        return
+    rows = await session.scalars(
+        select(AgentRevision)
+        .join(AgentPolicy, col(AgentPolicy.agent_id) == col(AgentRevision.agent_id))
+        .where(
+            AgentRevision.org_id == ctx.org_id,
+            AgentRevision.workspace_id == ctx.workspace_id,
+            col(AgentRevision.id).in_(remaining),
+            policy_permits(ctx.org_id, ctx.workspace_id, ctx.user.id),
+        )
+        .order_by(col(AgentRevision.agent_id))
+    )
+    for row in rows:
+        nodes.append(
+            {
+                "candidate": True,
+                "agent_id": row.agent_id,
+                "version": row.version,
+                "name": row.snapshot.get("name"),
+            }
+        )
 
 
 async def visible_deliveries(

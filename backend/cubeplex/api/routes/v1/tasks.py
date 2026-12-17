@@ -27,7 +27,7 @@ from cubeplex.services.agent_adapters.registry import ExternalRequest, Operation
 from cubeplex.services.orchestration.delegation import Delegate, handoff
 from cubeplex.services.orchestration.inbox import inbox, publish, subscribe
 from cubeplex.services.orchestration.tasks import TaskScope
-from cubeplex.streams.task_history import reconstruct, timeline
+from cubeplex.streams.task_history import timeline
 
 router = APIRouter(prefix="/ws/{workspace_id}/tasks", tags=["tasks"])
 router.include_router(inbound_router)
@@ -257,4 +257,6 @@ async def replay_task(
     include_candidates: bool = False,
 ) -> dict[str, Any]:
     response.headers["Cache-Control"] = "private, no-store"
-    return reconstruct(await timeline(ctx, task_id, 0, int(at) if at else None, None))
+    return await timeline(
+        ctx, task_id, 0, int(at) if at else None, None, include_candidates=include_candidates
+    )
