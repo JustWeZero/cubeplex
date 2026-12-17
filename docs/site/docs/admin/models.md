@@ -184,7 +184,7 @@ Under `/superagents/{id}`, PUT a complete `/draft`. POST `/preview` to validate 
 Workspace administrators can PUT `/superagents/{id}/default` to select a usable default and PUT `/superagents/{id}/policy` to disable a distributed assistant or narrow its audience. Organization updates preserve local restrictions. POST `/superagents/{id}/copy` to create an independent private draft. Review the worker bindings, add private variables and check the audience before publishing. The copy receives no credentials. If `available` is false, check current grants, model verification and personal connections.
 
 
-For a distributed native Worker, use PUT `/agents/{id}/restriction` to narrow access or POST `/agents/{id}/copy?model_id=...` with a valid workspace preset. For an external Worker use PUT `/external-workers/{id}/policy` or POST `/external-workers/{id}/copy?connection_id=...` with an enabled private connection. Disabling a required Worker affects every assistant that uses it in that workspace.
+For a distributed native Worker, use PUT `/agents/{id}/restriction` to narrow access or POST `/agents/{id}/copy?model_id=...` with a valid workspace preset. For an external Worker use PUT `/external-workers/{id}/policy` or POST `/external-workers/{id}/copy?connection_id=...` with an enabled private connection. Disabling a required Worker makes every assistant that uses it unavailable in that workspace. Its `GET /superagents/{id}/workers` endpoint returns 404 until access is restored.
 
 ## Manage agents in the browser
 

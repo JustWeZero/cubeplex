@@ -184,7 +184,7 @@ CLIProxyAPI 的模型列表会与 CubePlex 自带的 models.dev 供应商快照�
 空间管理员可 PUT `/superagents/{id}/default` 选择可用的默认助手，PUT `/superagents/{id}/policy` 停用分发的助手或缩小成员范围。组织更新保留本地限制。POST `/superagents/{id}/copy` 创建独立私有草稿。发布前检查 Worker 绑定，添加私有变量并核对成员范围。副本不继承凭据。如果 `available` 为假，请检查当前授权、模型验证和个人连接。
 
 
-对于分发的原生 Worker，可 PUT `/agents/{id}/restriction` 缩小范围，或 POST `/agents/{id}/copy?model_id=...` 并指定空间内有效的模型预设。外部 Worker 使用 PUT `/external-workers/{id}/policy`，或 POST `/external-workers/{id}/copy?connection_id=...` 并指定已启用的私有连接。停用必需的 Worker 会影响该空间内使用它的所有助手。
+对于分发的原生 Worker，可 PUT `/agents/{id}/restriction` 缩小范围，或 POST `/agents/{id}/copy?model_id=...` 并指定空间内有效的模型预设。外部 Worker 使用 PUT `/external-workers/{id}/policy`，或 POST `/external-workers/{id}/copy?connection_id=...` 并指定已启用的私有连接。停用必需的 Worker 后，该空间内使用它的所有助手都将不可用。恢复访问前，这些助手的 `GET /superagents/{id}/workers` 接口返回 404。
 
 ## 在浏览器中管理智能体
 
