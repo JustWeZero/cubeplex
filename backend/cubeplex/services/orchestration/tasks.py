@@ -160,6 +160,29 @@ class TaskScope:
         return item
 
     async def cancel(self, task: AgentTask, attempt: ExecutionAttempt) -> None:
+        cancelled: list[AgentTask] = []
+        await self._cancel(task, attempt, cancelled)
+        await self._invalidate_cancelled(cancelled)
+
+    async def cancel_children(self, task: AgentTask) -> None:
+        cancelled: list[AgentTask] = []
+        await self._cancel_children(task, cancelled)
+        await self._invalidate_cancelled(cancelled)
+
+    async def _invalidate_cancelled(self, cancelled: list[AgentTask]) -> None:
+        from cubeplex.services.orchestration.dependencies import invalidate_waiters
+
+        # Cancel the whole branch before failing waiters outside it, regardless of sibling order.
+        for source in cancelled:
+            await invalidate_waiters(self.db, source)
+        if cancelled:
+            await self.execution.stop_ineligible_readers(
+                cancelled[0].conversation_id, datetime.now(UTC)
+            )
+
+    async def _cancel(
+        self, task: AgentTask, attempt: ExecutionAttempt, cancelled: list[AgentTask]
+    ) -> None:
         if task.cancelled:
             return
         if attempt.awaiting_result or attempt.status not in {"completed", "failed", "cancelled"}:
@@ -170,6 +193,7 @@ class TaskScope:
                 now=datetime.now(UTC),
             )
             task.cancelled = True
+            cancelled.append(task)
             if attempt.status == "completed":
                 from cubeplex.services.orchestration.dependencies import changed
 
@@ -177,14 +201,9 @@ class TaskScope:
         elif attempt.status == "completed":
             # Preserve delivered evidence while fencing deferred inbox deliveries.
             attempt.intent = {**attempt.intent, "inbox_closed": True}
-        await self.cancel_children(task)
-        if task.cancelled:
-            from cubeplex.services.orchestration.dependencies import invalidate_waiters
+        await self._cancel_children(task, cancelled)
 
-            await invalidate_waiters(self.db, task)
-            await self.execution.stop_ineligible_readers(task.conversation_id, datetime.now(UTC))
-
-    async def cancel_children(self, task: AgentTask) -> None:
+    async def _cancel_children(self, task: AgentTask, cancelled: list[AgentTask]) -> None:
         # Stopping a descendant needs ownership, never permission to read its role.
         children = await self.db.execute(
             select(AgentTask, ExecutionAttempt)
@@ -202,7 +221,7 @@ class TaskScope:
             )
         )
         for child, run in children:
-            await self.cancel(child, run)
+            await self._cancel(child, run, cancelled)
 
     async def restart(
         self,
