@@ -351,6 +351,7 @@ function RailTooltip({
 interface WorkspaceNavEntry {
   key: string
   labelKey:
+    | 'superagents'
     | 'agentCenter'
     | 'skills'
     | 'mcp'
@@ -389,6 +390,13 @@ function WorkspaceNav({
   const currentTab = searchParams.get('tab') ?? 'workspace'
 
   const entries: WorkspaceNavEntry[] = [
+    {
+      key: 'superagents',
+      labelKey: 'superagents',
+      icon: Sparkles,
+      href: '/w/' + wsId + '?multi_agent=true',
+      isActive: pathname === '/w/' + wsId && searchParams.get('multi_agent') === 'true',
+    },
     {
       key: 'agentCenter',
       labelKey: 'agentCenter',

@@ -1,5 +1,6 @@
 {
   "specialists": {
+    "externalTarget": "外部执行",
     "discard": "放弃更改",
     "role": "专业角色",
     "supervisor": "主角色",
@@ -244,6 +245,7 @@
     "copy": "复制为私有草稿"
   },
   "sidebar": {
+    "superagents": "SuperAgents",
     "agentCenter": "智能体中心",
     "developerDocs": "开发者文档",
     "newChat": "新建对话",
@@ -796,6 +798,12 @@
     "allDone": "{count} 个任务已完成"
   },
   "home": {
+    "regular": "普通对话",
+    "emptyAssistants": "暂无可用助手，请联系空间管理员。",
+    "createAssistant": "创建 SuperAgent",
+    "changeAssistant": "另开对话切换助手",
+    "directModel": "主智能体模型",
+    "missingModel": "模型不可用，请重新选择或联系管理员。",
     "multiAgent": "多智能体对话 · 消息将排队等待 Worker 处理。",
     "multiAgentUnavailable": "无法创建多智能体对话。请确认此工作区已启用多智能体模式。",
     "subtitle": "工作交给 Agent，团队始终掌控。",

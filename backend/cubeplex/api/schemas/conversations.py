@@ -15,6 +15,7 @@ from cubeplex.api.schemas.background_tasks import (
     BackgroundTaskEventPageResponse,
     BackgroundTaskSummaryOut,
 )
+from cubeplex.llm.direct import DirectModel
 from cubeplex.services.usage import UsageSummary
 
 
@@ -22,6 +23,7 @@ class ConversationOut(BaseModel):
     id: str
     title: str
     superagent_id: str | None = None
+    member_model: DirectModel | None = None
     multi_agent: bool
     topic_id: str | None
     is_pinned: bool

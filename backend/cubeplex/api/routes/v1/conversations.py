@@ -483,7 +483,9 @@ async def get_conversation(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Conversation {conversation_id} not found",
         )
-    return _serialize_conversation(conversation)
+    result = _serialize_conversation(conversation)
+    result["member_model"] = (conversation.member_models or {}).get(ctx.user.id)
+    return result
 
 
 @router.get("", response_model=ConversationPage, responses=READ_ERRORS)

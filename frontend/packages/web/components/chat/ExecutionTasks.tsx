@@ -14,10 +14,11 @@ import {
   type TaskAction,
 } from '@cubeplex/core'
 import { useAgentTarget } from '@/hooks/useAgentTarget'
-import type { Specialist } from '@/lib/api/agents'
+import type { Assistant, WorkerChoice } from '@/hooks/useSuperagents'
 import { Button } from '@/components/ui/button'
 
 interface Props {
+  assistant?: Assistant
   host?: HTMLDivElement | null
   client: ApiClient
   conversationId: string
@@ -28,7 +29,7 @@ interface Props {
 
 export function ExecutionTasks(props: Props) {
   const { execution, workspaceId, conversationId, renderApproval } = props
-  const { agents } = useAgentTarget(workspaceId, conversationId)
+  const { agents } = useAgentTarget(workspaceId, conversationId, undefined, props.assistant)
   const t = useTranslations('executionTasks')
   const roles = useTranslations('specialists')
   const [view, setView] = useState<'tasks' | 'agents' | 'tools' | 'files' | 'results'>('tasks')
@@ -303,7 +304,7 @@ function TaskRow({
   execution,
   renderApproval,
   agents,
-}: Props & { task: ExecutionTask; parent?: ExecutionTask; agents: Specialist[] }) {
+}: Props & { task: ExecutionTask; parent?: ExecutionTask; agents: WorkerChoice[] }) {
   const t = useTranslations('executionTasks')
   const roles = useTranslations('specialists')
   const [busy, setBusy] = useState(false)

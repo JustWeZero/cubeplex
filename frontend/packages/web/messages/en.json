@@ -1,5 +1,6 @@
 {
   "specialists": {
+    "externalTarget": "External",
     "discard": "Discard changes",
     "role": "Specialist",
     "supervisor": "Supervisor",
@@ -244,6 +245,7 @@
     "copy": "Copy to private draft"
   },
   "sidebar": {
+    "superagents": "SuperAgents",
     "agentCenter": "Agent center",
     "developerDocs": "Developer docs",
     "newChat": "New Chat",
@@ -796,6 +798,12 @@
     "allDone": "{count} tasks completed"
   },
   "home": {
+    "regular": "Regular chat",
+    "emptyAssistants": "No assistants available. Contact your workspace administrator.",
+    "createAssistant": "Create a SuperAgent",
+    "changeAssistant": "New chat with another assistant",
+    "directModel": "Supervisor model",
+    "missingModel": "Model unavailable. Choose another or contact your administrator.",
     "multiAgent": "Multi-agent conversation · A worker will pick up your message.",
     "multiAgentUnavailable": "Could not start a multi-agent conversation. Check that it is enabled for this workspace.",
     "subtitle": "Agents do the work. Teams stay in control.",

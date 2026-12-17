@@ -10,21 +10,31 @@ afterEach(() => {
 
 it('restores the bound specialist and blocks stale reuse after access changes', async () => {
   let reusable = true
-  let members: string[] = []
+  let allowed = true
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) => {
-      if (url === '/api/v1/ws/ws/agents')
-        return Response.json([
-          { id: 'expert', enabled: true, allowed_user_ids: members, active_revision_id: 'v1' },
-        ])
+      if (url === '/api/v1/ws/ws/superagents/writer/workers')
+        return Response.json(allowed ? [{ id: 'expert', kind: 'native', name: 'Expert' }] : [])
       if (url === '/api/v1/ws/ws/conversations/c/instances')
         return Response.json([{ id: 'i', agent_id: 'expert', reusable }])
       throw new Error(url)
     }),
   )
   const { result } = renderHook(() =>
-    useAgentTarget('ws', 'c', { agent_id: 'expert', instance_id: 'i' }),
+    useAgentTarget(
+      'ws',
+      'c',
+      { agent_id: 'expert', instance_id: 'i' },
+      {
+        id: 'writer',
+        active_revision_id: 'v1',
+        available: true,
+        name: 'Writer',
+        is_default: false,
+        model: { provider_id: 'p', model_id: 'm' },
+      },
+    ),
   )
   // Never offer a transient choice that will be reset on auth hydration.
   expect(globalThis.fetch).not.toHaveBeenCalled()
@@ -56,7 +66,7 @@ it('restores the bound specialist and blocks stale reuse after access changes', 
   expect(result.current.blocked).toBe(true)
   act(() => result.current.select({ agent_id: 'expert', instance_policy: 'new' }))
   expect(result.current.blocked).toBe(false)
-  members = ['another-user']
+  allowed = false
   await act(async () => {
     await result.current.refresh()
   })
