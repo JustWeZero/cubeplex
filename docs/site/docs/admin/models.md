@@ -159,7 +159,9 @@ Record the remote run count, call `POST /{id}/check` twice and confirm the count
 
 ## SuperAgent models and environment
 
-For a vLLM or SGLang server, choose the OpenAI Chat Completions adapter and enter the base URL ending in `/v1`. Run the saved model test and enable the provider and model. The test sends streaming requests to `/v1/chat/completions` and checks an echo tool call. Repeat it after changing the key, server or model configuration. For deployment acceptance, record the service version, model identifier, chat template, tool parser, streaming result and a completed tool round trip.
+Use [DeepSeek Flash](#register-deepseek-flash) to verify the connection. The saved model test streams a reply, requests an `echo` call with `ping`, sends the result back with the call ID and checks for a final text response. These requests use the provider’s API quota. Run the test again after changing credentials or model settings.
+
+You can also use a compatible vLLM or SGLang server. Choose OpenAI Chat Completions and enter the base URL ending in `/v1`.
 
 Members can list verified choices at `GET /api/v1/ws/{workspace_id}/superagent-models`. Organization administrators use `GET /api/v1/admin/superagent-models`. Keep both `provider_id` and `model_id` even when names match. No preset is required. Stay within the returned temperature range and output token limit. Omit temperature when its bounds are null and choose only listed reasoning modes. Ordinary conversations keep their preset and fallback settings.
 
@@ -182,7 +184,7 @@ Under `/superagents/{id}`, PUT a complete `/draft`. POST `/preview` to validate 
 Workspace administrators can PUT `/superagents/{id}/default` to select a usable default and PUT `/superagents/{id}/policy` to disable a distributed assistant or narrow its audience. Organization updates preserve local restrictions. POST `/superagents/{id}/copy` to create an independent private draft. Review the worker bindings, add private variables and check the audience before publishing. The copy receives no credentials. If `available` is false, check current grants, model verification and personal connections.
 
 
-For a distributed native Worker, use PUT `/agents/{id}/restriction` to narrow access or POST `/agents/{id}/copy?model_id=...` with a valid workspace preset. For an external Worker use PUT `/external-workers/{id}/policy` or POST `/external-workers/{id}/copy?connection_id=...` with an enabled private connection. Disabling a required Worker affects every assistant that uses it in that workspace.
+For a distributed native Worker, use PUT `/agents/{id}/restriction` to narrow access or POST `/agents/{id}/copy?model_id=...` with a valid workspace preset. For an external Worker use PUT `/external-workers/{id}/policy` or POST `/external-workers/{id}/copy?connection_id=...` with an enabled private connection. Disabling a required Worker makes every assistant that uses it unavailable in that workspace. Its `GET /superagents/{id}/workers` endpoint returns 404 until access is restored.
 
 ## Manage agents in the browser
 

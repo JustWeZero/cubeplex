@@ -159,7 +159,9 @@ CLIProxyAPI 的模型列表会与 CubePlex 自带的 models.dev 供应商快照�
 
 ## SuperAgent 模型和环境变量
 
-使用 vLLM 或 SGLang 时，选择 OpenAI Chat Completions 适配器并填写以 `/v1` 结尾的基址。保存后测试模型，启用提供商与模型。测试会向 `/v1/chat/completions` 发送流式请求，并检查 echo 工具调用。更换密钥、服务器或模型配置后请重新测试。部署验收时，记录服务版本、模型标识、对话模板、工具解析器、流式结果及工具调用和结果回传情况。
+用 [DeepSeek Flash](#接入-deepseek-flash) 验证连接。测试已保存的模型时，系统会获取流式回复，请求以 `ping` 为参数调用 `echo` 工具，携带调用 ID 回传结果，再检查模型是否返回最终文本。这些请求会消耗提供商的 API 额度。更换密钥或修改模型配置后，请重新测试。
+
+也可接入兼容的 vLLM 或 SGLang 服务。选择 OpenAI Chat Completions，填写以 `/v1` 结尾的基址。
 
 成员通过 `GET /api/v1/ws/{workspace_id}/superagent-models` 查询已验证的模型。组织管理员使用 `GET /api/v1/admin/superagent-models`。即使名称相同，也要同时保存 `provider_id` 和 `model_id`。无需创建预设。温度和输出 Token 数须在接口返回的范围内。温度上下限为空时省略温度，只能选择列表中的推理模式。普通会话继续使用原有预设和回退配置。
 
@@ -182,7 +184,7 @@ CLIProxyAPI 的模型列表会与 CubePlex 自带的 models.dev 供应商快照�
 空间管理员可 PUT `/superagents/{id}/default` 选择可用的默认助手，PUT `/superagents/{id}/policy` 停用分发的助手或缩小成员范围。组织更新保留本地限制。POST `/superagents/{id}/copy` 创建独立私有草稿。发布前检查 Worker 绑定，添加私有变量并核对成员范围。副本不继承凭据。如果 `available` 为假，请检查当前授权、模型验证和个人连接。
 
 
-对于分发的原生 Worker，可 PUT `/agents/{id}/restriction` 缩小范围，或 POST `/agents/{id}/copy?model_id=...` 并指定空间内有效的模型预设。外部 Worker 使用 PUT `/external-workers/{id}/policy`，或 POST `/external-workers/{id}/copy?connection_id=...` 并指定已启用的私有连接。停用必需的 Worker 会影响该空间内使用它的所有助手。
+对于分发的原生 Worker，可 PUT `/agents/{id}/restriction` 缩小范围，或 POST `/agents/{id}/copy?model_id=...` 并指定空间内有效的模型预设。外部 Worker 使用 PUT `/external-workers/{id}/policy`，或 POST `/external-workers/{id}/copy?connection_id=...` 并指定已启用的私有连接。停用必需的 Worker 后，该空间内使用它的所有助手都将不可用。恢复访问前，这些助手的 `GET /superagents/{id}/workers` 接口返回 404。
 
 ## 在浏览器中管理智能体
 

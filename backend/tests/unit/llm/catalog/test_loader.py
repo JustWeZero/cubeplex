@@ -324,3 +324,16 @@ def test_catalog_capabilities_use_standard_reasoning_shape():
     assert reasoning["effort_path"] == "thinking.budget_tokens"
     assert reasoning["effort_values"]["max"] == 16384
     assert reasoning["apply_effort_when_off"] is False
+
+
+def test_deepseek_chat_completions_switches_thinking():
+    from cubeplex.llm.catalog import load_catalog
+
+    vendor = next(v for v in load_catalog().to_api() if v["vendor"] == "deepseek")
+    endpoint = next(ep for ep in vendor["endpoints"] if ep["protocol"] == "openai-completions")
+    assert endpoint["base_url"] == "https://api.deepseek.com"
+    assert "deepseek-flash" in endpoint["model_ids"]
+    assert endpoint["capability"]["reasoning"]["mode_payloads"] == {
+        "off": {"extra_body": {"thinking": {"type": "disabled"}}},
+        "on": {"extra_body": {"thinking": {"type": "enabled"}}},
+    }

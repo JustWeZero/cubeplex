@@ -340,6 +340,9 @@ async def workers(ctx: Member, s: Local, agent_id: str) -> list[Data]:
     except ValueError as exc:
         raise HTTPException(404, "Assistant unavailable") from exc
     result = []
+    # The published assistant requires every selected Worker, unlike an in-flight task.
+    if len(allowed) != len(revision.snapshot.get("worker_ids", [])):
+        raise HTTPException(404, "Assistant unavailable")
     for agent in allowed:
         assert agent.active_revision_id
         data = (await s.roles.revision(agent.id, agent.active_revision_id)).snapshot
