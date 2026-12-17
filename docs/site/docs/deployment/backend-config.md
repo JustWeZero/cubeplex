@@ -132,14 +132,21 @@ frontend_base_url: "https://cubeplex.example.com"
 
 ### API documentation on an isolated network
 
-Open `/docs` on the backend for Swagger UI, `/redoc` for the reference or
+Choose **Developer docs** in the workspace sidebar or open `/docs/guide` on the
+Web host. Press `/` and search for a path or field. Select an operation to read
+its inputs and responses. The guide opens directly in your browser.
+
+From the guide, open `/docs` for Swagger UI, `/redoc` for the reference or
 `/openapi.json` for the schema. The backend serves the scripts, styles and images
 itself. No internet connection is needed. Swagger's **Try it out** sends real
 requests to this deployment. Start with `GET /health/live` to check connectivity.
 Use a signed-in browser session on the same host for protected operations.
 Swagger reads the current CSRF cookie for writes and sends it as `X-CSRF-Token`.
 If a reverse proxy strips a URL prefix, set the ASGI `root_path` to that prefix
-and forward these paths and their subpaths, including `/docs/oauth2-redirect`.
+and forward these paths and their subpaths, including `/docs/oauth2-redirect`,
+`/api` and `/health`. For example, open `/intranet/docs/guide` with the prefix
+`/intranet`. Keep the pages and schema uncached and let the browser revalidate
+local assets after upgrades.
 
 To share a reference with someone who cannot reach the backend, choose
 **Download offline API guide** in Swagger UI or download `GET /docs/offline`.

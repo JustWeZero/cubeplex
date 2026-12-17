@@ -73,6 +73,8 @@ export const nextConfig: NextConfig = {
     ]
   },
   async rewrites() {
+    const backend = process.env.CUBEPLEX_API_URL ?? 'http://localhost:8000'
+    const docs = ['/docs/:path*', '/redoc/:path*', '/openapi.json']
     return {
       beforeFiles: [],
       afterFiles: [],
@@ -80,9 +82,11 @@ export const nextConfig: NextConfig = {
       // handlers like app/api/v1/conversations/[id]/messages/route.ts).
       // This ensures our SSE streaming route handler takes precedence.
       fallback: [
+        ...docs.map((source) => ({ source, destination: backend + source })),
+        { source: '/health/:path*', destination: backend + '/health/:path*' },
         {
           source: '/api/:path*',
-          destination: `${process.env.CUBEPLEX_API_URL ?? 'http://localhost:8000'}/api/:path*`,
+          destination: `${backend}/api/:path*`,
         },
       ],
     }

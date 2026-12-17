@@ -17,6 +17,14 @@
       "先给主智能体 Supervisor 发一条消息，再用返回的任务 ID 跟踪整棵任务树。点击接口路径可查看参数和响应。",
       "Send a message to the Supervisor, then use its task ID to track the whole task tree. "
       "Select a path to inspect its inputs and responses.") }}</p>
+    {% if root is defined %}
+    <p>
+      <a href="{{ root }}/docs">{{ t("调试真实接口", "Try live requests") }} · Swagger UI</a> ·
+      <a href="{{ root }}/redoc">ReDoc</a> ·
+      <a href="{{ root }}/openapi.json">OpenAPI JSON</a> ·
+      <a href="{{ root }}/docs/offline" download>{{ t("下载手册", "Download guide") }}</a>
+    </p>
+    {% endif %}
     <h2>{{ t("1. 选定工作空间", "1. Choose a workspace") }}</h2>
     {{ api("GET", "/api/v1/workspaces") }}
     <p>{{ t("从返回列表选取工作空间的 id。以下简写路径都以",
