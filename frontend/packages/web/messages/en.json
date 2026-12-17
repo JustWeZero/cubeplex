@@ -2195,6 +2195,8 @@
     "title": "Workspaces"
   },
   "executionTasks": {
+    "supplement": "Add details",
+    "change_goal": "Change goal",
     "summary": "Summary",
     "received": "Result delivered",
     "delivery": {

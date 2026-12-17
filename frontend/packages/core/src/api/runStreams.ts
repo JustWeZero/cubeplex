@@ -67,6 +67,7 @@ export interface ExecutionRun {
 
 export interface ExecutionTask {
   inbox_summary?: boolean
+  autonomous?: boolean
   external?: boolean
   queue_wait?: 'dispatcher' | 'broker' | 'worker' | null
   task_id: string
@@ -98,6 +99,7 @@ export interface ExecutionTask {
 
 export type TaskAction =
   | { kind: 'retry' | 'cancel' }
+  | { kind: 'supplement' | 'change_goal'; content: string; client_message_id: string }
   | { kind: 'follow'; content: string; client_message_id: string }
   | {
       kind: 'delegate'
@@ -125,6 +127,15 @@ export async function submitTaskAction(
     return
   }
   const path = `/api/v1/tasks/${encodeURIComponent(task.task_id)}`
+  if (action.kind === 'supplement' || action.kind === 'change_goal') {
+    const response = await client.post(`${path}/inputs`, {
+      ...action,
+      goal_revision: task.goal_revision,
+      attempt_id: task.attempt_id,
+    })
+    if (!response.ok) throw await toApiError(response)
+    return
+  }
   const body =
     action.kind === 'delegate'
       ? {

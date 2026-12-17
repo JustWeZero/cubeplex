@@ -304,6 +304,7 @@ export function MessageList({
       <ExecutionCard
         key={JSON.stringify([conversationId, tasks[0].root_task_id ?? tasks[0].task_id])}
         conversationId={conversationId}
+        workspaceId={workspaceId}
         tasks={tasks}
         receipts={receipts}
         onDetails={onDetails}

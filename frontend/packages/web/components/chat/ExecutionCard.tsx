@@ -1,6 +1,8 @@
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { useTranslations } from 'next-intl'
+import { toast } from 'sonner'
+import { createApiClient, submitTaskAction, useMessageStore } from '@cubeplex/core'
 import type { ExecutionTask, ExecutionSnapshot, Message } from '@cubeplex/core'
 import { Button } from '@/components/ui/button'
 
@@ -77,6 +79,7 @@ export function executionHistory(
 }
 
 interface Props {
+  workspaceId?: string | null
   conversationId: string
   tasks: ExecutionTask[]
   receipts: Set<string>
@@ -84,7 +87,14 @@ interface Props {
   children?: ReactNode
 }
 
-export function ExecutionCard({ conversationId, tasks, receipts, onDetails, children }: Props) {
+export function ExecutionCard({
+  workspaceId,
+  conversationId,
+  tasks,
+  receipts,
+  onDetails,
+  children,
+}: Props) {
   const t = useTranslations('executionTasks')
   const root = tasks.find((task) => task.task_id === task.root_task_id) ?? tasks[0]
   const storageKey = JSON.stringify(['execution', conversationId, root.task_id])
@@ -108,7 +118,7 @@ export function ExecutionCard({ conversationId, tasks, receipts, onDetails, chil
     }
   }
   return (
-    <section className="my-3 rounded-lg border bg-background p-3 text-sm">
+    <section aria-label={root.goal} className="my-3 rounded-lg border bg-background p-3 text-sm">
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -156,7 +166,104 @@ export function ExecutionCard({ conversationId, tasks, receipts, onDetails, chil
               )}
             </div>
           ))}
+      {workspaceId &&
+        root.autonomous &&
+        !root.parent_task_id &&
+        ['queued', 'running', 'waiting'].includes(root.status) && (
+          <GoalInput
+            key={root.goal_revision}
+            workspaceId={workspaceId}
+            conversationId={conversationId}
+            task={root}
+          />
+        )}
       {children}
     </section>
+  )
+}
+
+function GoalInput({
+  workspaceId,
+  conversationId,
+  task,
+}: {
+  workspaceId: string
+  conversationId: string
+  task: ExecutionTask
+}) {
+  const t = useTranslations('executionTasks')
+  const [mode, setMode] = useState<'supplement' | 'change_goal'>()
+  const [draft, setDraft] = useState({ supplement: '', change_goal: '' })
+  const [busy, setBusy] = useState(false)
+  const request = useRef<{ signature: string; id: string } | null>(null)
+
+  async function submit() {
+    if (!mode || busy || !draft[mode].trim()) return
+    const client = createApiClient('')
+    client.setWorkspaceId(workspaceId)
+    const content = draft[mode].trim()
+    const signature = JSON.stringify([task.attempt_id, mode, content])
+    if (request.current?.signature !== signature) {
+      request.current = { signature, id: crypto.randomUUID() }
+    }
+    setBusy(true)
+    try {
+      await submitTaskAction(client, conversationId, task, {
+        kind: mode,
+        content,
+        client_message_id: request.current.id,
+      })
+      setDraft({ ...draft, [mode]: '' })
+      setMode(undefined)
+      request.current = null
+    } catch {
+      toast.error(t('failedAction'))
+    } finally {
+      setBusy(false)
+      await useMessageStore.getState().loadMessages(client, conversationId, {
+        force: true,
+        preserveOtherConversationStream: true,
+      })
+    }
+  }
+
+  return (
+    <form
+      className="mt-2 flex flex-wrap items-center gap-2"
+      onSubmit={(event) => {
+        event.preventDefault()
+        void submit()
+      }}
+    >
+      {(['supplement', 'change_goal'] as const).map((kind) => (
+        <Button
+          key={kind}
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={busy}
+          aria-pressed={mode === kind}
+          onClick={() => setMode(mode === kind ? undefined : kind)}
+        >
+          {t(kind)}
+        </Button>
+      ))}
+      {mode && (
+        <>
+          <textarea
+            aria-label={t(mode)}
+            className="min-w-0 flex-1 basis-48 rounded border bg-background p-1"
+            value={draft[mode]}
+            onChange={(e) => setDraft({ ...draft, [mode]: e.target.value })}
+            maxLength={32000}
+            disabled={busy}
+            required
+          />
+          <Button type="submit" size="sm" disabled={busy || !draft[mode].trim()}>
+            {t('submit')}
+          </Button>
+        </>
+      )}
+    </form>
   )
 }

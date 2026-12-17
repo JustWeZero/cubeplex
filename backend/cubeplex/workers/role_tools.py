@@ -132,6 +132,11 @@ async def role_inputs(
         if attempt.is_supervisor:
             allowed.add("ask_user")
         prompt = role_prompt(snapshot)
+        if attempt.autonomous:
+            prompt += (
+                "\nUse ask_user before taking action when missing details or ambiguity "
+                "about the intended goal would affect the outcome. Never guess the target."
+            )
         skills = snapshot.get("skill_versions", {})
         identities = snapshot.get("mcp_identities", {})
         specs = (

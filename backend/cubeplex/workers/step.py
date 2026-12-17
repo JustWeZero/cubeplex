@@ -227,7 +227,13 @@ async def _prompt(
                     tool
                     for tool in tools
                     if tool.name
-                    in {"list_agents", "delegate_task", "read_task_inbox", "read_task_result"}
+                    in {
+                        "ask_user",
+                        "list_agents",
+                        "delegate_task",
+                        "read_task_inbox",
+                        "read_task_result",
+                    }
                 ]
                 groups = []
             elif attempt.intent.get("inbox_for"):

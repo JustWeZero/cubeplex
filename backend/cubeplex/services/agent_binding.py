@@ -138,13 +138,25 @@ async def bind_instance(
     revision_id = revision.id if revision else None
     if chosen and chosen.revision_id != revision_id:
         raise ExecutionConflictError("instance belongs to an earlier revision")
-    if not chosen and route.instance_policy != "new":
+    # Independent goals cannot share a pending question or the supervisor checkpoint.
+    independent = bool(
+        profile
+        and agent_id == "supervisor"
+        and profile.snapshot.get("dispatch_mode") == "autonomous"
+        and not target
+    )
+    if not chosen and not independent and route.instance_policy != "new":
         chosen = next(
             (i for i in existing if i.agent_id == agent_id and i.revision_id == revision_id), None
         )
     previous = None
     if not chosen:
-        if route.instance_policy != "new" and profile and agent_id == "supervisor":
+        if (
+            not independent
+            and route.instance_policy != "new"
+            and profile
+            and agent_id == "supervisor"
+        ):
             previous = next((i.id for i in existing if i.agent_id == agent_id), None)
         chosen = AgentInstance(
             org_id=instances.org_id,

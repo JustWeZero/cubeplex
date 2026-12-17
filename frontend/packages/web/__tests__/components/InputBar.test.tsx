@@ -56,6 +56,7 @@ vi.mock('@cubeplex/core', () => ({
   useAuthStore: () => 'user',
   useMessageStore: (
     selector: (state: {
+      executions: Record<string, unknown>
       send: typeof storeMocks.send
       loadMessages: typeof storeMocks.loadMessages
       steer: typeof storeMocks.steer
@@ -72,6 +73,18 @@ vi.mock('@cubeplex/core', () => ({
     }) => unknown,
   ) =>
     selector({
+      executions: {
+        delegated: {
+          roots: [
+            { task_id: 'main', agent_id: 'supervisor', instance_id: 'a' },
+            { task_id: 'child', agent_id: 'worker', instance_id: 'b' },
+          ],
+          tasks: [
+            { task_id: 'main', root_task_id: 'main' },
+            { task_id: 'child', root_task_id: 'main', parent_task_id: 'main' },
+          ],
+        },
+      },
       send: storeMocks.send,
       loadMessages: storeMocks.loadMessages,
       steer: storeMocks.steer,
@@ -515,4 +528,10 @@ it('reports an unavailable assistant only after lookup settles', () => {
   expect(screen.queryByText(en.home.multiAgentUnavailable)).toBeNull()
   bar.rerender(view(false))
   expect(screen.getByText(en.home.multiAgentUnavailable)).toBeTruthy()
+})
+
+it('keeps new goals addressed to the supervisor during delegation', () => {
+  renderWithIntl(<InputBar multiAgent conversationId="delegated" />)
+  const target = screen.getByRole('combobox', { name: en.specialists.role }) as HTMLSelectElement
+  expect(target.value).toBe('')
 })
