@@ -31,6 +31,12 @@ CubePlex ships with presets for common providers (Anthropic, OpenAI, and others)
 5. Click **List available models**, review field sources, select models, and import.
 6. Run verification and click **Finish** to enable passing models. Vendors with static suggestions use the manual model step.
 
+### Register DeepSeek Flash
+
+1. In **Admin > Models**, add the DeepSeek provider. Choose OpenAI Chat Completions (`openai-completions`), check that the base URL is `https://api.deepseek.com` and enter your DeepSeek API key. The backend needs outbound HTTPS access to this service.
+2. List available models. Select the exact ID `deepseek-flash`, review the settings and import it. If it is missing, check the account’s model access before continuing.
+3. Run verification. Check streaming, tool calls and tool result handling. Enable the model only after verification passes. In **Agent center**, select the verified model on a SuperAgent or native Worker. Enter the API key only in the provider settings.
+
 ### Add a custom provider
 
 Any service that exposes an OpenAI-compatible chat completions endpoint can be added as a custom provider.
@@ -185,3 +191,13 @@ Open **Agent center** in organization administration (`/admin/agents`). Create a
 In a workspace, open **Agent center** (`/w/{workspace_id}/agents`). Administrators can set an available SuperAgent as default. For an organization entry, disable it locally, restrict access to selected user IDs or choose **Copy to private draft**. Choose a private connection for external Workers or a workspace model preset for native Workers. Check the draft and audience before publishing the independent copy. Members see only permitted resources. **Models** opens provider management for organization administrators and lists verified models for others. **Developer docs** opens `/docs/guide`.
 
 <!-- Screenshot pending. Show distribution preview and the workspace copy action with sample data. -->
+
+### Connect and reuse a Worker
+
+1. Choose **Native Workers** for a local role. For Dify Workflow, Chatflow, Agent, Hermes or A2A, choose **External connections → New connection**. Enter the URL, API key, timeout and audience. Enable the connection when ready. Use HTTP only on trusted networks. For HTTPS you can supply a private CA. Changing the destination or CA requires a new key.
+2. Save and choose **Test connection**. This checks the saved service without starting a task. For Dify Workflow, review each field’s type, required flag, maximum length and options. Map the remote field to a local input name or leave it blank to keep the original name. Save the mapping and test again. The Hermes remote Profile belongs to Hermes. Configure the CubePlex Profile under SuperAgents.
+3. Create an external Worker, select the connection and publish. Select that Worker in each SuperAgent. Select MCP tools by connector and Skills by installed version. After saving a draft, edit it to add a secret with allowed hosts or reference a workspace variable. Select the variables to use and save again.
+4. Preview distribution. Confirm each missing grant explicitly. If dependencies change, review the refreshed preview and grant again. Reload the page if the published revision changed. A private copy needs its own credentials.
+5. Open the connection to review affected Workers and pending tasks before rotating a key. To delete it, reassign linked Workers, publish the changes and resolve outstanding tasks.
+
+<!-- Screenshot pending. Show Workflow field mapping and connection references with sample data. -->

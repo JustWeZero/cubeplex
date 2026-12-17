@@ -2,7 +2,8 @@
 
 import { useState } from 'react'
 import { useTranslations } from 'next-intl'
-import type { SuperagentModel } from '@cubeplex/core'
+import { ProfileResources } from './ProfileResources'
+import { selectDirectModel, type GenerationParameters, type SuperagentModel } from '@cubeplex/core'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Button } from '@/components/ui/button'
@@ -56,6 +57,8 @@ export function audience(form: FormData): Audience {
 }
 
 export function ProfileEditor({
+  root,
+  id,
   kind,
   draft,
   models,
@@ -63,6 +66,8 @@ export function ProfileEditor({
   workers,
   save,
 }: {
+  root: string
+  id?: string
   kind: ProfileKind
   draft?: ProfileDraft
   models: SuperagentModel[]
@@ -74,6 +79,9 @@ export function ProfileEditor({
   const selected = models.findIndex(
     (m) => m.model_id === draft?.model?.model_id && m.provider_id === draft.model.provider_id,
   )
+  const [current, setCurrent] = useState(selected)
+  const model = models[current]
+  const params = selected === current ? draft?.model : null
   return (
     <form
       className="grid gap-4"
@@ -84,18 +92,22 @@ export function ProfileEditor({
         const body: ProfileDraft = {
           ...draft,
           name: value('name'),
+          avatar: value('avatar'),
           description: value('description'),
           policy: audience(form),
         }
         if (kind === 'external') body.connection_id = value('connection')
         else {
-          const index = Number(value('model'))
-          const model = models[index]
           body.system_prompt = value('prompt')
-          body.model =
-            index === selected
-              ? draft?.model
-              : { provider_id: model.provider_id, model_id: model.model_id }
+          body.model = selectDirectModel(model, {
+            temperature: value('temperature') ? Number(value('temperature')) : undefined,
+            max_tokens: value('tokens') ? Number(value('tokens')) : undefined,
+            reasoning_mode: (value('reasoning') ||
+              undefined) as GenerationParameters['reasoning_mode'],
+          })
+          body.mcp_tools = form.getAll('mcp').map((v) => JSON.parse(String(v)))
+          body.skill_version_ids = form.getAll('skills').map(String)
+          body.env_ids = form.getAll('env').map(String)
           if (kind === 'supervisor') body.worker_ids = form.getAll('workers').map(String)
         }
         save(body)
@@ -104,6 +116,10 @@ export function ProfileEditor({
       <label>
         {t('name')}
         <Input name="name" required maxLength={128} defaultValue={draft?.name} />
+      </label>
+      <label>
+        {t('avatar')}
+        <Input name="avatar" maxLength={2048} defaultValue={draft?.avatar} />
       </label>
       <label>
         {t('description')}
@@ -142,6 +158,7 @@ export function ProfileEditor({
             <select
               className={selectClass}
               name="model"
+              onChange={(e) => setCurrent(e.target.value === '' ? -1 : Number(e.target.value))}
               required
               defaultValue={selected < 0 ? '' : selected}
             >
@@ -153,6 +170,49 @@ export function ProfileEditor({
               ))}
             </select>
           </label>
+          {model && (
+            <div key={current} className="grid gap-3 sm:grid-cols-3">
+              {model.temperature_min != null && model.temperature_max != null && (
+                <label>
+                  {t('temperature')}
+                  <Input
+                    type="number"
+                    step="any"
+                    min={model.temperature_min}
+                    max={model.temperature_max}
+                    name="temperature"
+                    defaultValue={params?.temperature ?? ''}
+                  />
+                </label>
+              )}
+              <label>
+                {t('tokens')}
+                <Input
+                  type="number"
+                  min={1}
+                  max={model.max_tokens}
+                  name="tokens"
+                  defaultValue={params?.max_tokens ?? ''}
+                />
+              </label>
+              {!!model.reasoning_modes.length && (
+                <label>
+                  {t('reasoning')}
+                  <select
+                    name="reasoning"
+                    className={selectClass}
+                    defaultValue={params?.reasoning_mode ?? ''}
+                  >
+                    <option value="">{t('choose')}</option>
+                    {model.reasoning_modes.map((m) => (
+                      <option key={m}>{m}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
+          )}
+          <ProfileResources root={root} id={id} draft={draft} />
           {kind === 'supervisor' && (
             <fieldset className="grid gap-2">
               <legend>Worker Agents</legend>

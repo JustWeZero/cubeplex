@@ -14,6 +14,7 @@ import { Input } from '@/components/ui/input'
 import { ListDetailLayout } from '@/components/shared/ListDetailLayout'
 import { RailCard } from '@/components/shared/RailCard'
 import { SectionHeader } from '@/components/shared/SectionHeader'
+import { ConnectionEditor, type Connection, checkLabel } from './ConnectionEditor'
 import { Distribution } from './Distribution'
 import { AudienceFields, audience, ProfileEditor, selectClass, type Option } from './ProfileEditor'
 
@@ -49,7 +50,7 @@ async function loadCatalog({ root, wsId, manage }: CatalogProps) {
       wsId && manage ? get('/distributed-workers') : [],
       profileRequest<SuperagentModel[]>(root + '/superagent-models'),
       wsId ? [] : profileRequest<Option[]>(root + '/agent-workspaces'),
-      manage ? profileRequest<Option[]>(root + '/external-agents') : [],
+      manage ? profileRequest<Connection[]>(root + '/external-agents') : [],
       wsId ? profileRequest<{ is_admin: boolean }>('/api/v1/admin/me') : { is_admin: true },
     ])
   const local = wsId
@@ -85,6 +86,7 @@ function Catalog(props: CatalogProps) {
     )
   if (!data) return <p className="p-6">{t('loading')}</p>
   const { rows, models, connections, spaces } = data
+  const connection = connections.find((c) => c.id === id)
   const row = rows.find((r) => r.id === id)
   const create =
     edit &&
@@ -104,11 +106,11 @@ function Catalog(props: CatalogProps) {
   const native = settings && kind === 'native'
   const workers = rows.filter((r) => r.kind !== 'supervisor' && r.active_revision_id)
   const open = (id: string) => router.push(base + '/' + id)
-  async function run(action: () => Promise<void>, refresh = true) {
+  async function run(action: () => Promise<void | false>, refresh = true) {
     setBusy(true)
     setFailure('')
     try {
-      await action()
+      if ((await action()) === false) return
       if (refresh) {
         await mutate()
         setGeneration((n) => n + 1)
@@ -166,7 +168,28 @@ function Catalog(props: CatalogProps) {
           </section>
         )
       })}
-      {!rows.length && <p>{t('empty')}</p>}
+      {manage && (
+        <section className="grid gap-2">
+          <div className="flex items-center justify-between">
+            <h3 className="font-medium">{t('connections')}</h3>
+            <Link className="text-primary hover:underline" href={base + '/new-connection/edit'}>
+              {t('newConnection')}
+            </Link>
+          </div>
+          {connections.map((c) => (
+            <RailCard
+              key={c.id}
+              title={c.name}
+              secondary={[c.kind, t(c.enabled ? 'enabled' : 'disabled'), t(checkLabel(c))].join(
+                ' · ',
+              )}
+              selected={c.id === id}
+              onSelect={() => open(c.id)}
+            />
+          ))}
+        </section>
+      )}
+      {!rows.length && !connections.length && <p>{t('empty')}</p>}
       {data.orgAdmin ? (
         <Link className="hover:underline" href="/admin/models">
           {t('models')}
@@ -197,8 +220,19 @@ function Catalog(props: CatalogProps) {
           {failure}
         </p>
       )}
-      {kind && edit && manage && !native && (create || row?.draft) ? (
+      {manage && (connection || id === 'new-connection') ? (
+        <ConnectionEditor
+          connection={connection}
+          root={root}
+          base={base}
+          rows={rows}
+          run={run}
+          open={(key) => (key ? open(key) : router.push(base))}
+        />
+      ) : kind && edit && manage && !native && (create || row?.draft) ? (
         <ProfileEditor
+          root={root}
+          id={row?.id}
           kind={kind}
           draft={row?.draft}
           models={models}
