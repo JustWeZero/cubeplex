@@ -266,13 +266,17 @@ Run `deploy/docker-compose/scripts/smoke-test.sh` or `deploy/kubernetes/scripts/
 
 On a disposable installation stop the dispatcher, send a message and refresh Tasks. Check `queue_wait` on `GET /api/v1/ws/{ws}/tasks/{task_id}`. Expect `dispatcher` before dispatch, `broker` until delivery confirmation and `worker` until pickup. These stages alone cannot confirm an outage. Repeat with the broker or the relevant pool stopped. Cancel one queued task and restore services. Verify the cancellation holds and the other task produces one result. The API never executes queued steps.
 
-- **Linux development** — Set `CUBEPLEX_MULTI_AGENT__BROKER_URL` and `CUBEPLEX_MULTI_AGENT__WORKSPACE_IDS='["ws-example"]'`. In separate terminals under `backend/`, run `make dispatcher`, `make worker` and `make start`. The development pool consumes all five queues. A busy pool has no reserved interactive slots.
+Conversations, tasks and inbox recovery no longer use a deployment workspace allowlist. The dispatcher checks up to 32 deferred deliveries per batch and resumes only authorized work in active conversations. Changes to distribution or member access may invalidate an old cursor with HTTP 409 or `snapshot_required`. Clear cached messages, tasks and approvals, then reload `/bootstrap` before resuming. Revocation preserves history. Only currently authorized records remain readable.
+
+Supervisors and specialists resolve connections and instance variables for the acting user and workspace. Republish after a Skill version or MCP tool fingerprint changes. Users must supply their own personal authorization when required. The publisher’s OAuth credentials are never a fallback. Automatic summaries can only read delivered evidence.
+
+- **Linux development** — Set `CUBEPLEX_MULTI_AGENT__BROKER_URL`. In separate terminals under `backend/`, run `make dispatcher`, `make worker` and `make start`. The development pool consumes all five queues. A busy pool has no reserved interactive slots.
 
 Compose and Helm dedicate one pool to `interactive` and another to `agent,external,background,maintenance`. Reserve model concurrency separately. Check API readiness at `/health/ready`, dispatcher progress and broker connectivity in `dispatcher`, and Celery responses in `interactive` and `worker` with `docker compose ps` or `kubectl get pods`. A healthy worker still needs a database lease to execute.
 
-Create a conversation with `POST /api/v1/ws/{ws}/conversations?multi_agent=true`, then post `{"client_message_id":"request-1","content":"Hello","agent_id":"supervisor"}` to `/api/v1/ws/{ws}/conversations/{id}/messages`. Use `supervisor` for the default role or choose a published `agent_id` from `GET /api/v1/ws/{ws}/agents`. The receipt includes `run_id`, `instance_id`, `task_id` and `attempt_id`. The default `instance_policy` is `auto`. Use `new` for a separate context or `reuse` with `recipient_instance_id` from `GET /api/v1/ws/{ws}/conversations/{id}/instances`. A new publication requires a fresh instance for new work. Existing runs retain their assigned version.
+Create a conversation with `POST /api/v1/ws/{ws}/conversations?multi_agent=true&superagent_id={id}` using a published assistant (omit `superagent_id` if the workspace has a default), then post `{"client_message_id":"request-1","content":"Hello","agent_id":"supervisor"}` to `/api/v1/ws/{ws}/conversations/{id}/messages`. Use `supervisor` for the default role or choose an authorized `agent_id` from `GET /api/v1/ws/{ws}/superagents/{id}/workers`. The receipt includes `run_id`, `instance_id`, `task_id` and `attempt_id`. The default `instance_policy` is `auto`. Use `new` for a separate context or `reuse` with `recipient_instance_id` from `GET /api/v1/ws/{ws}/conversations/{id}/instances`. A new publication requires a fresh instance for new work. Existing runs retain their assigned version.
 
-The supervisor uses the workspace prompt, `ask_user`, `list_agents`, `delegate_task`, `read_task_inbox`, `read_task_result` and the managed file tools. A specialist can use only tools listed in both its published version and its current policy. An empty policy grants no tools. Available tools include `ask_user`, `calculator`, `datetime`, `read_task_inbox`, `read_instance_history`, `memory_search`, `memory_save`, `memory_update`, `publish_file`, `read_file`, `delete_file` and named MCP tools. Memory tools also require workspace memory to be enabled. MCP requires the caller’s current connector access. Publish again to add newly discovered tools. Draft tests call the model without tools, conversation history or persistent memory.
+The supervisor uses its published instructions and built-in tools `ask_user`, `list_agents`, `delegate_task`, `read_task_inbox`, `read_task_result`. Additional supervisor tools, including managed file tools, and all specialist tools require both publication and current authorization. Available tools include `ask_user`, `calculator`, `datetime`, `read_task_inbox`, `read_instance_history`, `memory_search`, `memory_save`, `memory_update`, `publish_file`, `read_file`, `delete_file` and named MCP tools. Memory tools also require workspace memory to be enabled. MCP requires the caller’s current connector access. Publish again to add newly discovered tools. Draft tests call the model without tools, conversation history or persistent memory.
 
 The supervisor can call `list_agents` to find specialists for the current user. Each page contains up to five authorized, published roles with their IDs, names, version numbers and first 300 description characters. Pass `next_after` as `after` to continue. Drafts, private instructions and model settings stay out of this list.
 
@@ -292,7 +296,7 @@ The cleanup loop retains private files during waits and for seven days after suc
 
 Retry with the same ID, content and routing fields. Changing the target on a retry returns 409. Existing single-agent conversations keep their original behavior.
 
-During outages the API never runs queued work. The default `multi_agent.max_queued_per_workspace` is 32 queued or blocked interactive and agent requests. A full queue rejects new requests with 429. Reads and cancellation remain available. The dispatcher checks each saved deadline when it resumes. To roll back, clear the workspace list and restart the API. Drain or cancel remaining work before stopping the dispatcher and workers. Retain the history and pending deliveries.
+During outages the API never runs queued work. The default `multi_agent.max_queued_per_workspace` is 32 queued or blocked interactive and agent requests. A full queue rejects new requests with 429. Reads and cancellation remain available. The dispatcher checks each saved deadline when it resumes. Pause new submissions before rolling back. Drain or cancel remaining work before stopping the dispatcher and workers. Retain the history and pending deliveries.
 
 ### Adapter credentials
 
@@ -328,7 +332,7 @@ The command must be able to decrypt the current token before replacing it. If yo
 
 For a private model, configure the [provider and model presets](./overview.md#llm-provider-configuration) with the internal API base, the served model ID and internal fallbacks only. The URL list below restricts requests to existing providers. It does not register a model. Use the same base URL, including the port and path, in both places.
 
-Add these fields under `production` in the Compose local YAML or under `backend.configOverrides` in Helm. Keep the existing workspace list and external bindings.
+Add these fields under `production` in the Compose local YAML or under `backend.configOverrides` in Helm.
 
 ```yaml
 multi_agent:
@@ -399,7 +403,7 @@ For an isolated rehearsal from `backend/`, configure a dedicated test database a
 
 ### Task controls and messages
 
-Use the same workspace allowlist on the API and workers. Read `GET /api/v1/ws/{ws}/tasks/{task_id}` for the current attempt, goal revision, status and available result. Append the paths below to that URL. Send JSON bodies for POST requests.
+Read `GET /api/v1/ws/{ws}/tasks/{task_id}` for the current attempt, goal revision, status and available result. Append the paths below to that URL. Send JSON bodies for POST requests.
 
 | Method and path | Fields and behavior |
 | --- | --- |

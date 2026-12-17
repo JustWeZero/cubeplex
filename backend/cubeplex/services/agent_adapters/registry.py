@@ -10,7 +10,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
-from cubeplex.config import multi_agent_enabled
 from cubeplex.llm.snapshot import LLMSnapshot
 from cubeplex.models import AgentTask, ExecutionAttempt, ExternalOperation
 from cubeplex.repositories.agent_role import RoleRepository
@@ -167,8 +166,7 @@ async def resolve_operation(
     roles = RoleRepository(db, org_id=org, workspace_id=ws)
     role = await roles.for_use(attempt.agent_id, actor)
     if (
-        not multi_agent_enabled(ws)
-        or not role
+        not role
         or role.kind != "external"
         or not (await roles.policy(role.id)).permits(actor)
         or not (await roles.policy(attempt.intent["superagent_id"])).permits(actor)
@@ -236,7 +234,7 @@ def register(
 async def require_inbound(db: AsyncSession, org: str, ws: str, actor: str, agent_id: str) -> None:
     roles = RoleRepository(db, org_id=org, workspace_id=ws)
     role = await roles.for_use(agent_id, actor)
-    if not multi_agent_enabled(ws) or not role or role.kind != "native":
+    if not role or role.kind != "native":
         raise HTTPException(404)
     policy = await roles.policy(agent_id)
     if not policy.permits(actor) or actor not in (policy.a2a_inbound_users or []):

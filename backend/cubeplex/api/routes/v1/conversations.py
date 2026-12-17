@@ -56,7 +56,6 @@ from cubeplex.auth.context import RequestContext
 from cubeplex.auth.dependencies import require_member
 from cubeplex.cache import RedisHandle, redis_dep
 from cubeplex.config import config as _config
-from cubeplex.config import multi_agent_enabled
 from cubeplex.db import get_session
 from cubeplex.db.engine import _build_database_url, async_session_maker
 from cubeplex.models import Conversation
@@ -438,8 +437,6 @@ async def create_conversation(
         workspace_id=ctx.workspace_id,
         user_id=ctx.user.id,
     )
-    if multi_agent and not multi_agent_enabled(ctx.workspace_id):
-        raise HTTPException(status_code=403, detail="Multi-agent conversations disabled")
     if not multi_agent and superagent_id is not None:
         raise HTTPException(409, "Assistant requires multi-agent mode")
     if multi_agent:

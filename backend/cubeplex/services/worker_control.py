@@ -11,6 +11,7 @@ from sqlmodel import col
 from cubeplex.config import config
 from cubeplex.models import ConversationExecutionAdmission
 from cubeplex.models.execution_attempt import ExecutionAttempt
+from cubeplex.repositories.agent_access import attempt_permits
 from cubeplex.repositories.steering_message import SteeringMessageRepository
 from cubeplex.services.conversation_execution import (
     ConversationExecutionService,
@@ -38,6 +39,7 @@ async def steer_worker(
             col(ExecutionAttempt.run_id) == run_id,
             col(ExecutionAttempt.conversation_id) == conversation_id,
             col(ConversationExecutionAdmission.actor_user_id) == actor,
+            attempt_permits(org_id, workspace_id, actor),
         )
     )
     if not admission:

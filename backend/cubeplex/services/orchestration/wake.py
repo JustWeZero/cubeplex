@@ -6,7 +6,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
-from cubeplex.config import config, multi_agent_enabled, worker_timeout_seconds
+from cubeplex.config import worker_timeout_seconds
 from cubeplex.models import (
     AgentDelivery,
     AgentMessage,
@@ -28,7 +28,7 @@ from cubeplex.services.orchestration.tasks import enqueue_attempt
 async def schedule(db: AsyncSession, delivery: AgentDelivery, message: AgentMessage) -> None:
     """The caller serializes the actor with cancellation and claim."""
     owner = await db.get(AgentTask, delivery.recipient_task_id)
-    if not owner or delivery.checkpoint_attempt_id or not multi_agent_enabled(owner.workspace_id):
+    if not owner or delivery.checkpoint_attempt_id:
         return
     target = await visible(db, owner, owner.id)
     source = await visible(db, owner, message.source_task_id)
@@ -162,7 +162,6 @@ async def pending(
 
 async def recover_inbox(db: AsyncSession) -> None:
     """Revisit deliveries deferred by queue limits or active recipients, in bounded batches."""
-    enabled = config.get("multi_agent.workspace_ids")
     rows = await db.execute(
         select(AgentDelivery, AgentMessage)
         .join(AgentMessage, col(AgentMessage.id) == AgentDelivery.message_id)
@@ -171,10 +170,23 @@ async def recover_inbox(db: AsyncSession) -> None:
         .join(Conversation, col(Conversation.id) == AgentTask.conversation_id)
         .join(User, col(User.id) == AgentTask.actor_user_id)
         .where(
-            *([] if enabled is None else [col(AgentDelivery.workspace_id).in_(enabled)]),
+            *(
+                condition
+                for model in (AgentDelivery, AgentMessage, ExecutionAttempt, Conversation)
+                for condition in (
+                    col(model.org_id) == AgentTask.org_id,
+                    col(model.workspace_id) == AgentTask.workspace_id,
+                )
+            ),
+            ExecutionAttempt.conversation_id == AgentTask.conversation_id,
+            ExecutionAttempt.task_id == AgentTask.id,
+            col(AgentTask.cancelled).is_(False),
+            col(Conversation.multi_agent).is_(True),
+            col(User.is_active).is_(True),
             col(AgentDelivery.checkpoint_attempt_id).is_(None),
             ExecutionAttempt.status == "completed",
             col(AgentDelivery.created_at) >= col(ExecutionAttempt.created_at),
+            col(Conversation.deleted_at).is_(None),
             col(Conversation.execution_closed_at).is_(None),
         )
         .order_by(col(AgentDelivery.updated_at), col(AgentDelivery.id))

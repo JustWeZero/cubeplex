@@ -338,7 +338,7 @@ async def test_upgrading_a_delegation_wakes_only_for_an_unread_passive_delivery(
     from cubeplex.services.orchestration.wake import recover_inbox
 
     (admin, ws, _), (client, _, _) = four_layer_admin_and_member
-    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [])
     base = f"/api/v1/ws/{ws}"
     draft = {"name": "stock", "model_id": "pro", "system_prompt": "stock"}
     role = (await admin.post(base + "/agents", json=draft)).json()["id"]

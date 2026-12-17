@@ -201,11 +201,16 @@ async def _prompt(
             window,
         )
         if attempt.task_id and attempt.is_supervisor:
-            from cubeplex.workers.collaboration import collaboration_tools, summary_tools
+            from cubeplex.workers.collaboration import (
+                collaboration_tools,
+                summary_groups,
+                summary_tools,
+            )
 
             tools.extend(collaboration_tools(lease, snap))
             if attempt.intent.get("inbox_for"):
                 tools = summary_tools(tools)
+                groups = summary_groups(groups)
         using_evidence = False
 
         async def require_authority() -> None:

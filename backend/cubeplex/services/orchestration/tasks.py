@@ -190,8 +190,6 @@ class TaskScope:
         revision: int,
         content: str | None = None,
     ) -> ExecutionAttempt:
-        from cubeplex.config import multi_agent_enabled
-
         if old.intent.get("role_kind") not in ("native", "supervisor"):
             raise HTTPException(409, "Start a new task with a published role")
         if "external_operation" in old.intent or old.intent.get("a2a"):
@@ -209,11 +207,7 @@ class TaskScope:
             ):
                 return old
             raise HTTPException(409)
-        if (
-            not multi_agent_enabled(task.workspace_id)
-            or task.cancelled
-            or revision != task.goal_revision
-        ):
+        if task.cancelled or revision != task.goal_revision:
             raise HTTPException(409)
         if content is None and old.status != "failed":
             raise HTTPException(409)

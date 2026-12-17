@@ -36,6 +36,10 @@ async def permitted(
         roles = RoleRepository(db, org_id=attempt.org_id, workspace_id=attempt.workspace_id)
         if not (await roles.policy(assistant)).permits(admission.actor_user_id):
             return False
+        if not attempt.is_supervisor and not (await roles.policy(attempt.agent_id)).permits(
+            admission.actor_user_id
+        ):
+            return False
     ids = attempt.intent.get("read_messages")
     if not ids:
         return True

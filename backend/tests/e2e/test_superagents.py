@@ -98,7 +98,35 @@ async def test_distribution(
         await db.flush()
         db.add(Membership(workspace_id=personal.id, user_id=actor, role="admin"))
     future = f"/api/v1/ws/{personal.id}/superagents"
-    assert (await member.get(future)).json()[0]["available"]
+    from cubeplex.sandbox.scope import resolve_sandbox_target_pure
+
+    future_role = (await member.get(future)).json()[0]
+    assert future_role["available"]
+
+    async def submit(space: str, assistant: str) -> tuple[str, str]:
+        url = f"/api/v1/ws/{space}/conversations"
+        response = await member.post(url, params={"multi_agent": True, "superagent_id": assistant})
+        assert response.status_code == 201, response.text
+        cid = response.json()["id"]
+        sent = await member.post(
+            f"{url}/{cid}/messages", json={"client_message_id": "shared", "content": space}
+        )
+        assert sent.status_code == 200, sent.text
+        sandbox = resolve_sandbox_target_pure(
+            workspace_id=space,
+            workspace_sandbox_mode="workspace",
+            caller_user_id=actor,
+            instance_id=sent.json()["instance_id"],
+        )
+        assert sandbox.scope_type == "instance"
+        return f"{url}/{cid}/bootstrap", sandbox.scope_id
+
+    first, left = await submit(ws, listing.json()[0]["id"])
+    second, right = await submit(personal.id, future_role["id"])
+    assert left != right
+    assert (await member.get(first.replace(ws, personal.id))).status_code == 404
+    assert (await member.get(second.replace(personal.id, ws))).status_code == 404
+    assert (await member.get(first)).json()["tasks"][0]["goal"] == ws
     assert (await member.post(local + "/copy")).status_code == 403
     copy = await admin.post(local + "/copy")
     assert copy.status_code == 200, copy.text
@@ -107,6 +135,8 @@ async def test_distribution(
     assert (await admin.put(local + "/policy", json={"enabled": False})).status_code == 200
     assert (await member.get(local)).status_code == 404
     assert (await member.get(local + "/workers")).status_code == 404
+    assert not (await member.get(first)).json()["messages"]
+    assert (await member.get(second)).json()["tasks"][0]["goal"] == personal.id
     assert (await admin.put(root + "/draft", json={**data, "name": "New"})).status_code == 200
     new = await admin.post(root + "/publish", json={"notes": "New brief"})
     assert new.status_code == 200, new.text
@@ -150,15 +180,20 @@ async def test_confirm_specific_tools(
     model: dict[str, str],
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    from cubeplex.models import Workspace
-    from cubeplex.models.mcp import MCPConnector, MCPConnectorTemplate
+    from cubeplex.mcp.dependencies import effective_connector_service
+    from cubeplex.models import Credential, Membership, Workspace
+    from cubeplex.models.mcp import MCPConnector, MCPConnectorTemplate, MCPCredentialGrant
     from cubeplex.models.skill import OrgSkillInstall, Skill, SkillVersion
 
-    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    (admin, ws, publisher), (member, _, actor) = four_layer_admin_and_member
     async with session_factory.begin() as db:
         workspace = await db.get(Workspace, ws)
         assert workspace
         org = workspace.org_id
+        sibling = Workspace(org_id=org, name="Sibling")
+        db.add(sibling)
+        await db.flush()
+        db.add(Membership(workspace_id=sibling.id, user_id=actor, role="member"))
         connectors = []
         for slug in ("oauth", "other"):
             url = f"https://{slug}.invalid/"
@@ -214,7 +249,7 @@ async def test_confirm_specific_tools(
     dist = f"{A}/{source['id']}/distribution"
     target = {
         "scope": "selected",
-        "workspace_ids": [ws],
+        "workspace_ids": [ws, sibling.id],
         "revision_id": source["active_revision_id"],
     }
     plan = await admin.post(dist + "/preview", json=target)
@@ -228,8 +263,43 @@ async def test_confirm_specific_tools(
         "confirmed_ids": [connectors[0], version.id],
     }
     assert (await admin.put(dist, json=confirm)).status_code == 200
+
+    async def grant(space: str, user: str) -> str:
+        async with session_factory.begin() as db:
+            credential = Credential(
+                org_id=org,
+                kind="mcp_oauth_access_token",
+                name=space + user,
+                value_encrypted=b"opaque",
+            )
+            db.add(credential)
+            await db.flush()
+            db.add(
+                MCPCredentialGrant(
+                    org_id=org,
+                    connector_id=connectors[0],
+                    grant_scope="user",
+                    workspace_id=space,
+                    user_id=user,
+                    auth_method="oauth",
+                    credential_id=credential.id,
+                    grant_status="valid",
+                )
+            )
+            return credential.id
+
+    await grant(ws, publisher)
+    other = await grant(sibling.id, actor)
     own = await member.get(f"/api/v1/ws/{ws}/superagents")
     assert not own.json()[0]["available"] and "repair" in own.json()[0]
+    mine = await grant(ws, actor)
+    assert mine != other
+    async with session_factory() as db:
+        service = effective_connector_service(db, org)
+        for space, expected in [(ws, mine), (sibling.id, other)]:
+            specs = await service.list_runtime_specs(space, actor)
+            assert [s.credential_id for s in specs if s.connector_id == connectors[0]] == [expected]
+
     async with session_factory.begin() as db:
         connector = await db.get(MCPConnector, connectors[0])
         assert connector
@@ -702,3 +772,93 @@ async def test_external_required_fields_and_disconnect(
         await member.post(task + "/confirm-target", json={**msg, "client_message_id": "retry"})
     ).status_code == 409
     assert (await member.get(task)).json()["result_ref"] is None
+
+
+async def test_supervisor_live_resources(
+    model: dict[str, str],
+    four_layer_admin_and_member: Pair,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from contextlib import AsyncExitStack
+
+    from cubeloop.hitl import CheckpointedChannel, ask_user_tool
+
+    from cubeplex.agents.checkpointer import shared_checkpointer
+    from cubeplex.auth.dependencies import request_context
+    from cubeplex.models import ExecutionAttempt, User
+    from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
+    from cubeplex.services.agent_env import resolve_instance_env
+    from cubeplex.streams import worker_fragments
+    from cubeplex.streams.conversation_view import ConversationView
+    from cubeplex.workers.role_tools import role_inputs
+    from tests.e2e.test_supervisor_delivery import claim
+
+    (admin, ws, _), (member, _, actor) = four_layer_admin_and_member
+    base = f"/api/v1/ws/{ws}"
+    draft = {"name": "Writer", "system_prompt": "write", "tools": ["execute"], "model": model}
+    key = (await admin.post(base + "/superagents", json=draft)).json()["id"]
+    path = f"{base}/superagents/{key}"
+    secret = {"env_name": "TOKEN", "secret_value": "never-in-prompt", "hosts": ["api.example.com"]}
+    env = await admin.post(f"{base}/agents/{key}/environment", json=secret)
+    assert env.status_code == 201, env.text
+    draft.update(env_ids=[env.json()["id"]])
+    assert (await admin.put(path + "/draft", json=draft)).is_success
+    assert (await admin.post(path + "/publish")).is_success
+    created = await member.post(f"{base}/conversations?multi_agent=true&superagent_id={key}")
+    url = f"{base}/conversations/{created.json()['id']}"
+    sent = await member.post(url + "/messages", json={"client_message_id": "one", "content": "go"})
+    lease = await claim(session_factory, sent.json()["attempt_id"])
+    async with session_factory.begin() as db:
+        assert await ExecutionAttemptRepository(db).start(lease)
+        attempt = await db.get(ExecutionAttempt, lease.attempt_id)
+        assert attempt
+    transport = member._transport
+    assert isinstance(transport, httpx.ASGITransport)
+    async with AsyncExitStack() as stack, shared_checkpointer() as cp:
+        channel = CheckpointedChannel(
+            checkpointer=cp,
+            thread_id=attempt.session_id,
+            run_id=attempt.run_id,
+            default_timeout=None,
+        )
+        prompt, tools, _ = await role_inputs(
+            stack,
+            lease,
+            attempt,
+            transport.app.state.encryption_backend,
+            ask_user_tool(channel),
+            8192,
+        )
+        assert prompt == "write"
+        allowed = {t.name: t for t in tools}
+        assert "execute" in allowed and "publish_file" not in allowed
+        async with session_factory() as db:
+            entries = await resolve_instance_env(db, attempt.org_id, ws, attempt.instance_id)
+            assert [e.id for e in entries] == [env.json()["id"]]
+        before = (await member.get(url + "/bootstrap")).json()
+        assert before["active_runs"]
+        async with session_factory() as db:
+            user = await db.get(User, actor)
+            assert user
+            view = ConversationView(attempt.conversation_id, await request_context(ws, user, db))
+        async with worker_fragments.cache() as cache:
+            assert await worker_fragments.publish(cache, attempt.id, "first")
+            assert await worker_fragments.publish(cache, attempt.id, "private")
+        frames = view.stream(int(before["cursor"]))
+        assert "first" in await anext(frames)
+        draft.update(policy={"enabled": False})
+        assert (await admin.put(path + "/draft", json=draft)).is_success
+        assert (await admin.post(path + "/publish")).is_success
+        assert "snapshot_required" in await anext(frames)
+        await frames.aclose()
+        after = (await member.get(url + "/bootstrap")).json()
+        assert not after["active_runs"] and not after["messages"]
+        assert int(after["cursor"]) > int(before["cursor"])
+        stale = await member.get(url + "/stream", headers={"Last-Event-ID": before["cursor"]})
+        assert stale.status_code == 409
+        async with session_factory() as db:
+            assert not await resolve_instance_env(db, attempt.org_id, ws, attempt.instance_id)
+        with pytest.raises(PermissionError):
+            await allowed["execute"].execute(
+                "denied", allowed["execute"].parameters(description="Check access", command="true")
+            )

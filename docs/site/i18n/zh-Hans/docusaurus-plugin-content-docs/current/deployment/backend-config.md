@@ -244,13 +244,17 @@ objectstore:
 
 在一次性测试环境中停止派发器，提交消息，刷新任务面板，核对 `GET /api/v1/ws/{ws}/tasks/{task_id}` 的 `queue_wait`。派发前为 `dispatcher`，等待队列确认时为 `broker`，等待执行进程接单时为 `worker`。这些信息不能单独证明组件故障。分别停止 Broker 和对应消费池重复测试。取消一项排队任务，恢复服务后确认取消有效，另一项仅生成一次结果。API 不代跑排队任务。
 
-- **Linux 开发** — 设置 `CUBEPLEX_MULTI_AGENT__BROKER_URL` 和 `CUBEPLEX_MULTI_AGENT__WORKSPACE_IDS='["ws-example"]'`。在 `backend/` 下用不同终端分别运行 `make dispatcher`、`make worker` 和 `make start`。开发池消费全部五个队列，满载时没有预留的交互槽位。
+会话、任务和收件箱恢复不再读取部署中的工作空间白名单。派发器每批检查最多 32 条延期投递，只恢复有效会话中仍有权限的任务。调整助手分发范围或成员权限后，旧游标可能收到 HTTP 409 或 `snapshot_required`。清除本地消息、任务和审批缓存，重新读取 `/bootstrap` 后再续传。撤权不会删除历史，只有仍获授权的记录可读。
+
+主助手和专业角色按当前空间与实际操作者解析连接和实例变量。Skill 版本或 MCP 工具指纹不匹配时请重新发布。个人凭据缺失时由使用者自行授权，系统不会借用发布者的 OAuth。自动汇总只可读取已投递的证据。
+
+- **Linux 开发** — 设置 `CUBEPLEX_MULTI_AGENT__BROKER_URL`。在 `backend/` 下用不同终端分别运行 `make dispatcher`、`make worker` 和 `make start`。开发池消费全部五个队列，满载时没有预留的交互槽位。
 
 Compose 和 Helm 分别用独立的池消费 `interactive` 和 `agent,external,background,maintenance`。还需单独预留模型并发额度。通过 `/health/ready` 检查 API。运行 `docker compose ps` 或 `kubectl get pods`，查看 `dispatcher` 的派发进度与 broker 连通性，以及 `interactive` 和 `worker` 的 Celery 响应。Worker 就绪后仍须取得数据库租约才能执行。
 
-通过 `POST /api/v1/ws/{ws}/conversations?multi_agent=true` 创建会话，再向 `/api/v1/ws/{ws}/conversations/{id}/messages` 提交 `{"client_message_id":"request-1","content":"Hello","agent_id":"supervisor"}`。默认主智能体为 `supervisor`，也可从 `GET /api/v1/ws/{ws}/agents` 选择已发布的 `agent_id`。回执包含 `run_id`、`instance_id`、`task_id` 和 `attempt_id`。`instance_policy` 默认为 `auto`。使用 `new` 创建独立上下文，或用 `reuse` 配合从 `GET /api/v1/ws/{ws}/conversations/{id}/instances` 取得的 `recipient_instance_id` 复用实例。发布新版后，新工作使用新实例，已受理的运行保留原版本。
+使用 `POST /api/v1/ws/{ws}/conversations?multi_agent=true&superagent_id={id}` 指定已发布助手，设有空间默认助手时可省略 `superagent_id`，再向 `/api/v1/ws/{ws}/conversations/{id}/messages` 提交 `{"client_message_id":"request-1","content":"Hello","agent_id":"supervisor"}`。默认主智能体为 `supervisor`，也可从 `GET /api/v1/ws/{ws}/superagents/{id}/workers` 选择已授权的 `agent_id`。回执包含 `run_id`、`instance_id`、`task_id` 和 `attempt_id`。`instance_policy` 默认为 `auto`。使用 `new` 创建独立上下文，或用 `reuse` 配合从 `GET /api/v1/ws/{ws}/conversations/{id}/instances` 取得的 `recipient_instance_id` 复用实例。发布新版后，新工作使用新实例，已受理的运行保留原版本。
 
-主智能体使用工作空间提示词、`ask_user`、`list_agents`、`delegate_task`、`read_task_inbox`、`read_task_result` 和受管文件工具。专业角色仅可使用发布清单与当前策略共同允许的工具。工具授权列表为空时不授予任何工具。可用工具包括 `ask_user`、`calculator`、`datetime`、`read_task_inbox`、`read_instance_history`、`memory_search`、`memory_save`、`memory_update`、`publish_file`、`read_file`、`delete_file` 和指定的 MCP 工具。使用记忆工具还需开启工作空间记忆。调用 MCP 还要求调用者当前有权使用对应连接器。新发现的工具需重新发布后才能加入。草稿测试只调用模型，不使用工具、会话历史或持久记忆。
+主智能体使用已发布的提示词和内置工具 `ask_user`、`list_agents`、`delegate_task`、`read_task_inbox`、`read_task_result`。主智能体的附加工具（包括受管文件工具）和专业角色的工具都需要已发布的版本与实时策略共同授权。可用工具包括 `ask_user`、`calculator`、`datetime`、`read_task_inbox`、`read_instance_history`、`memory_search`、`memory_save`、`memory_update`、`publish_file`、`read_file`、`delete_file` 和指定的 MCP 工具。使用记忆工具还需开启工作空间记忆。调用 MCP 还要求调用者当前有权使用对应连接器。新发现的工具需重新发布后才能加入。草稿测试只调用模型，不使用工具、会话历史或持久记忆。
 
 主智能体可调用 `list_agents` 查找当前用户有权使用的专业角色。每页最多返回 5 个已发布角色的 ID、名称、版本号和说明的前 300 个字符。把 `next_after` 传给 `after` 即可翻页。列表不会返回草稿、内部指令或模型设置。
 
@@ -270,7 +274,7 @@ Compose 和 Helm 分别用独立的池消费 `interactive` 和 `agent,external,b
 
 重试须使用相同的 ID、内容和路由字段。重试时更换目标会返回 409。现有单智能体会话行为不变。
 
-发生故障时，API 不会代跑排队任务。`multi_agent.max_queued_per_workspace` 默认为 32 条排队或等待启动的交互及智能体请求。队列满后，新请求返回 429，查询和取消仍可用。派发器恢复后会核对每次尝试已保存的截止时间。回退时清空工作空间列表并重启 API，排空或取消剩余任务后再停止派发器和 Worker。保留历史和待派发记录。
+发生故障时，API 不会代跑排队任务。`multi_agent.max_queued_per_workspace` 默认为 32 条排队或等待启动的交互及智能体请求。队列满后，新请求返回 429，查询和取消仍可用。派发器恢复后会核对每次尝试已保存的截止时间。回退前先暂停接收新任务，排空或取消剩余任务后再停止派发器和 Worker。保留历史和待派发记录。
 
 ### 适配器凭据
 
@@ -306,7 +310,7 @@ docker compose exec -T backend python -m cubeplex.cli admin adapter-credential \
 
 使用私有模型时，按[提供商与模型预设配置](./overview.md#llm-provider-配置)填写内网 API 基础地址和实际提供的模型 ID，备用模型也只使用内网服务。下面的地址名单限制已配置提供商的调用，无法用来注册模型。两处的基础地址须一致，包括端口和路径。
 
-在 Compose 本地 YAML 的 `production` 下或 Helm 的 `backend.configOverrides` 下添加以下字段，保留现有工作空间名单和外部服务绑定。
+在 Compose 本地 YAML 的 `production` 下或 Helm 的 `backend.configOverrides` 下添加以下字段。
 
 ```yaml
 multi_agent:
@@ -377,7 +381,7 @@ SUPERVISOR_MODEL_PROBE_SECONDS=0.5 uv run pytest -s tests/e2e/test_supervisor_mo
 
 ### 任务控制和消息
 
-API 和 Worker 使用相同的工作空间启用列表。通过 `GET /api/v1/ws/{ws}/tasks/{task_id}` 查询当前尝试、目标修订、状态和可用成果。下表路径追加到此 URL，POST 使用 JSON 请求体。
+通过 `GET /api/v1/ws/{ws}/tasks/{task_id}` 查询当前尝试、目标修订、状态和可用成果。下表路径追加到此 URL，POST 使用 JSON 请求体。
 
 | 方法和路径 | 字段和行为 |
 | --- | --- |

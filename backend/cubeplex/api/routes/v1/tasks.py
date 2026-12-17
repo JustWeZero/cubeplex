@@ -167,10 +167,6 @@ async def subscribe_task(task_id: str, body: Subscription, ctx: Member) -> dict[
 
 
 async def send(task_id: str, body: Message, ctx: RequestContext, kind: str) -> dict[str, str]:
-    from cubeplex.config import multi_agent_enabled
-
-    if not multi_agent_enabled(ctx.workspace_id):
-        raise HTTPException(409)
     async with db.async_session_maker.begin() as session:
         source, attempt = await TaskScope(session, ctx).load(task_id)
         msg = await publish(

@@ -1,13 +1,14 @@
 """Publish once per organization. Materialize workspace versions inside the caller's transaction."""
 
 from copy import deepcopy
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
-from cubeplex.models import Membership, OrganizationMembership, Workspace
+from cubeplex.models import ExecutionAttempt, Membership, OrganizationMembership, Workspace
 from cubeplex.models.agent_role import (
     AgentDefinition,
     AgentPolicy,
@@ -20,6 +21,35 @@ from cubeplex.repositories.organization_membership import OrganizationMembership
 
 AgentKind = Literal["native", "external", "supervisor"]
 Access = Literal["all", "selected", "none"]
+
+
+async def invalidate_visibility(db: AsyncSession, policy: OrganizationAgent | AgentPolicy) -> None:
+    """Invalidate replay cursors and stop affected executions in the policy transaction."""
+    from cubeplex.services.conversation_execution import ConversationExecutionService
+    from cubeplex.streams.conversation_events import append_event
+
+    await db.flush()
+    roles = select(AgentDefinition.id).where(
+        AgentDefinition.org_id == policy.org_id,
+        AgentDefinition.workspace_id == ExecutionAttempt.workspace_id,
+        AgentDefinition.source_agent_id == policy.id
+        if isinstance(policy, OrganizationAgent)
+        else AgentDefinition.id == policy.agent_id,
+    )
+    conversations = await db.execute(
+        select(ExecutionAttempt.workspace_id, ExecutionAttempt.conversation_id)
+        .where(
+            ExecutionAttempt.org_id == policy.org_id,
+            col(ExecutionAttempt.agent_id).in_(roles)
+            | col(ExecutionAttempt.intent)["superagent_id"].as_string().in_(roles),
+        )
+        .distinct()
+        .order_by(col(ExecutionAttempt.conversation_id))
+    )
+    for ws, cid in conversations:
+        await append_event(db, cid, event_type="visibility_changed", data={})
+        service = ConversationExecutionService(db, org_id=policy.org_id, workspace_id=ws)
+        await service.stop_ineligible_readers(cid, datetime.now(UTC))
 
 
 def _set_access(
@@ -97,7 +127,7 @@ class OrganizationAgents:
             raise LookupError("Unknown organization member")
         _set_access(source, enabled, access, user_ids)
         source.policy_revision += 1
-        await self.db.flush()
+        await invalidate_visibility(self.db, source)
         return source
 
     async def distribute(
@@ -120,7 +150,7 @@ class OrganizationAgents:
         source.distribution = scope
         source.workspace_ids = sorted(set(workspace_ids))
         source.policy_revision += 1
-        await self.db.flush()
+        await invalidate_visibility(self.db, source)
         return source
 
 
@@ -193,7 +223,7 @@ class AgentDistribution:
             raise LookupError("Unknown workspace member")
         policy = await self._local_policy(role.id)
         _set_access(policy, enabled, access, user_ids)
-        await self.db.flush()
+        await invalidate_visibility(self.db, policy)
         return policy
 
     async def copy_private(self, source_id: str, actor: str) -> AgentDefinition:

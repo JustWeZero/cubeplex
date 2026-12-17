@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
-from cubeplex.config import config, multi_agent_enabled, worker_timeout_seconds
+from cubeplex.config import config, worker_timeout_seconds
 from cubeplex.credentials.encryption import EncryptionBackend, FernetBackend
 from cubeplex.credentials.keys import parse_vault_keys
 from cubeplex.llm.direct import DirectModel, direct_snapshot
@@ -368,9 +368,10 @@ class ConversationExecutionService:
                 col(ExecutionAttempt.workspace_id) == self.workspace_id,
                 col(ExecutionAttempt.conversation_id) == conversation_id,
                 col(ExecutionAttempt.status).in_(
-                    ("running", "queued", "waiting", "preparing", "reconciling")
+                    ("running", "queued", "waiting", "blocked", "preparing", "reconciling")
                 ),
-                col(ExecutionAttempt.intent)["read_messages"].is_not(None),
+                col(ExecutionAttempt.intent)["read_messages"].is_not(None)
+                | col(ExecutionAttempt.intent)["superagent_id"].as_string().is_not(None),
                 col(ConversationExecutionAdmission.run_stop_requested_at).is_(None),
             )
             .with_for_update()
@@ -1091,7 +1092,7 @@ class ConversationExecutionService:
             raise ValueError("a user input requires content or attachments")
         conversation = await self.lock_authorized_conversation(conversation_id, actor_user_id)
         if conversation.multi_agent:
-            if namespace != "web" or not multi_agent_enabled(self.workspace_id):
+            if namespace != "web":
                 raise ExecutionConflictError("worker admission disabled")
             route = route or MessageRoute()
         elif route is not None:

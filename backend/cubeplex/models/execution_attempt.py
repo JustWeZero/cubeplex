@@ -46,6 +46,13 @@ class ExecutionAttempt(CubeplexBase, OrgScopedMixin, table=True):
     )
 
     @property
+    def definition_id(self) -> str:
+        """Supervisor is a routing alias. Its capabilities belong to the bound profile."""
+        if self.is_supervisor:
+            return str(self.intent["superagent_id"])
+        return self.agent_id
+
+    @property
     def is_supervisor(self) -> bool:
         """Only the server-selected conversation profile can grant supervisor tools."""
         return bool(

@@ -2258,14 +2258,15 @@ async def create_worker_conversation(
         scope = {"org_id": ws.org_id, "workspace_id": ws.id}
         if external_id:
             workers.append(external_id)
-        data = {"name": "Supervisor", "system_prompt": "", "worker_ids": workers}
+        tools = ["publish_file", "read_file", "delete_file"]
+        data = {"name": "Supervisor", "system_prompt": "", "worker_ids": workers, "tools": tools}
         agent = AgentDefinition(**scope, kind="supervisor", draft=data)
         db.add(agent)
         await db.flush()
         rev = AgentRevision(
             **scope, agent_id=agent.id, version=1, name="v1", notes="", snapshot=data
         )
-        db.add_all([rev, AgentPolicy(**scope, agent_id=agent.id)])
+        db.add_all([rev, AgentPolicy(**scope, agent_id=agent.id, allowed_tools=tools)])
         agent.active_revision_id = rev.id
         ws.default_superagent_id = agent.id
     return await client.post(path, params={"multi_agent": True})

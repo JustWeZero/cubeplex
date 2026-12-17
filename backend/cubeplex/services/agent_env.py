@@ -3,9 +3,9 @@
 from collections.abc import Sequence
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlmodel import select
+from sqlmodel import col, select
 
-from cubeplex.models import Credential, Membership, SandboxEnvVar
+from cubeplex.models import Conversation, Credential, Membership, SandboxEnvVar
 from cubeplex.models.agent_role import AgentInstance
 from cubeplex.models.sandbox_env import AgentEnv
 from cubeplex.repositories.agent_role import RoleRepository
@@ -75,7 +75,17 @@ async def resolve_instance_env(
     if not instance or not instance.revision_id:
         return []
     roles = RoleRepository(db, org_id=org_id, workspace_id=workspace_id)
-    role = await roles.get(instance.agent_id)
+    assistant = await db.scalar(
+        select(Conversation.superagent_id).where(
+            Conversation.id == instance.conversation_id,
+            Conversation.org_id == org_id,
+            Conversation.workspace_id == workspace_id,
+            col(Conversation.execution_closed_at).is_(None),
+        )
+    )
+    if not assistant or not (await roles.policy(assistant)).permits(instance.actor_user_id):
+        return []
+    role = await roles.get(assistant if instance.agent_id == "supervisor" else instance.agent_id)
     if not role or role.kind not in ("native", "supervisor"):
         return []
     policy = await roles.policy(role.id)

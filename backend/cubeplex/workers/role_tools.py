@@ -27,6 +27,7 @@ from cubeplex.mcp.disclosure import (
     disclosure_active,
     load_disclosure_settings,
 )
+from cubeplex.mcp.effective import MCPRuntimeConnectorSpec
 from cubeplex.mcp.oauth.metadata import OAuthMetadataDiscovery
 from cubeplex.models import ConversationExecutionAdmission
 from cubeplex.models.execution_attempt import ExecutionAttempt
@@ -48,9 +49,25 @@ from cubeplex.utils.tokens import approx_tokens_of
 from cubeplex.workers.files import file_tools
 
 
+def grant_bindings(specs: list[MCPRuntimeConnectorSpec]) -> dict[str, tuple[str | None, ...]]:
+    from cubeplex.mcp.disclosure import _compute_namespaced_tool_names
+
+    return {
+        name: (
+            spec.grant_scope,
+            spec.grant.id if spec.grant else None,
+            spec.credential_id,
+            spec.refresh_credential_id,
+            spec.auth_method,
+        )
+        for spec in specs
+        for name in _compute_namespaced_tool_names(spec, specs)
+    }
+
+
 async def live_tools(db: AsyncSession, attempt: ExecutionAttempt, user_id: str) -> set[str]:
     repo = RoleRepository(db, org_id=attempt.org_id, workspace_id=attempt.workspace_id)
-    policy = await repo.policy(attempt.agent_id)
+    policy = await repo.policy(attempt.definition_id)
     if not policy.permits(user_id):
         raise PermissionError("Role access revoked")
     return set(policy.allowed_tools)
@@ -67,12 +84,13 @@ def guarded(tool: AgentTool[Any], check: Callable[[str], Awaitable[None]]) -> Ag
 def restrict_group(
     group: DeferredToolGroup, allowed: set[str], check: Callable[[str], Awaitable[None]]
 ) -> DeferredToolGroup:
-    names = [n for n in group.tool_names if n in allowed]
+    names = sorted(n for n in group.tool_names if n in allowed)
 
     async def load() -> list[AgentTool[Any]]:
         for name in names:
             await check(name)
-        return [guarded(t, check) for t in await group.loader() if t.name in names]
+        loaded = sorted(await group.loader(), key=lambda t: t.name)
+        return [guarded(t, check) for t in loaded if t.name in names]
 
     return replace(group, tool_names=names, loader=load)
 
@@ -85,25 +103,27 @@ async def role_inputs(
     ask: AgentTool[Any],
     context_window: int,
 ) -> tuple[str, list[AgentTool[Any]], list[DeferredToolGroup]]:
-    if attempt.is_supervisor:
-        return attempt.intent.get("system_prompt", ""), [ask, *file_tools(lease)], []
     org, ws = attempt.org_id, attempt.workspace_id
     async with async_session_maker() as db:
         admission = await db.get(ConversationExecutionAdmission, attempt.admission_id)
         assert admission
         user_id = admission.actor_user_id
         repo = RoleRepository(db, org_id=org, workspace_id=ws)
-        revision = await repo.revision(attempt.agent_id, attempt.intent["revision_id"])
+        revision = await repo.revision(attempt.definition_id, attempt.intent["revision_id"])
         snapshot = revision.snapshot
-        allowed = set(snapshot["tools"]) & await live_tools(db, attempt, user_id)
+        allowed = set(snapshot.get("tools", [])) & await live_tools(db, attempt, user_id)
+        if attempt.is_supervisor:
+            allowed.add("ask_user")
         prompt = role_prompt(snapshot)
-        skills = snapshot["skill_versions"]
-        identities = snapshot["mcp_identities"]
+        skills = snapshot.get("skill_versions", {})
+        identities = snapshot.get("mcp_identities", {})
         specs = (
             await effective_connector_service(db, org).list_runtime_specs(ws, user_id)
             if identities
             else []
         )
+
+    bindings = grant_bindings(specs)
 
     async def check(name: str) -> None:
         if name not in allowed:
@@ -111,15 +131,17 @@ async def role_inputs(
         async with async_session_maker() as session:
             if not await ExecutionAttemptRepository(session).lock_owned(lease):
                 raise PermissionError("Worker lease lost")
-            if name in INSTANCE_SANDBOX_TOOLS:
-                await authorized_instance(session, attempt, user_id)
-            if name not in await live_tools(session, attempt, user_id):
+            await authorized_instance(session, attempt, user_id)
+            live = await live_tools(session, attempt, user_id)
+            if name not in live and not (attempt.is_supervisor and name == "ask_user"):
                 raise PermissionError("Tool access revoked")
             if name in identities:
                 current = await effective_connector_service(session, org).list_runtime_specs(
                     ws, user_id
                 )
-                if tool_identities(current).get(name) != identities[name]:
+                if tool_identities(current).get(name) != identities[name] or grant_bindings(
+                    current
+                ).get(name) != bindings.get(name):
                     raise PermissionError("Connector or tool changed")
 
     @asynccontextmanager
@@ -135,7 +157,7 @@ async def role_inputs(
                 user_id=user_id,
                 org_id=org,
                 workspace_id=ws,
-                agent_id=attempt.agent_id,
+                agent_id=attempt.definition_id,
                 auto_commit=False,
             )
             yield MemoryService(memory_repo, user_id=user_id, org_id=org, workspace_id=ws)
@@ -169,6 +191,9 @@ async def role_inputs(
     from cubeplex.workers.collaboration import inbox_tool
 
     local = [ask, inbox_tool(lease), *file_tools(lease), *list_builtin_tools(), history, *memories]
+    if attempt.is_supervisor:
+        # Collaboration tools are supplied once by the supervisor session.
+        local = [t for t in local if t.name != "read_task_inbox"]
     if skills:
         local.append(
             AgentTool(
@@ -184,6 +209,7 @@ async def role_inputs(
 
         local.extend(await instance_tools(stack, attempt, user_id, backend))
     tools = [guarded(t, check) for t in local if t.name in allowed and t.name not in identities]
+    tools.sort(key=lambda t: t.name)
     current = tool_identities(specs)
     permitted = {n for n in allowed if n in identities and current.get(n) == identities[n]}
     if not permitted:
@@ -207,6 +233,7 @@ async def role_inputs(
     restricted = [
         restrict_group(g, permitted, check) for g in groups if permitted.intersection(g.tool_names)
     ]
+    restricted.sort(key=lambda g: g.group_id)
     if disclosure_active(
         load_disclosure_settings(),
         server_count=len(restricted),

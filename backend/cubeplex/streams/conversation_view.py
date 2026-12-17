@@ -261,8 +261,7 @@ class ConversationView:
                 try:
                     watermark = await self.validate(session, cursor)
                 except HTTPException as error:
-                    reason = "snapshot_required" if error.status_code == 409 else "access_revoked"
-                    frame = f"data: {json.dumps({'type': reason})}\n\n"
+                    frame = _reset_frame(error)
                     event = None
                 else:
                     event = (
@@ -302,10 +301,21 @@ class ConversationView:
             if frame:
                 yield frame
                 return
+            emitted = False
             for row in attempts:
                 offset = offsets.get(row.id, 0)
                 chunks = await worker_fragments.read(row.id, offset)
                 for index, chunk in enumerate(chunks, offset + 1):
+                    # A slow consumer may have paused across a policy change mid-batch.
+                    async with db.async_session_maker() as session:
+                        try:
+                            await self.validate(session, cursor)
+                        except HTTPException as error:
+                            frame = _reset_frame(error)
+                    if frame:
+                        yield frame
+                        return
+                    emitted = True
                     offsets[row.id] = index
                     fragment = {
                         "conversation_id": self.conversation_id,
@@ -316,6 +326,9 @@ class ConversationView:
                         "data": {"fragment_no": index, "text": chunk},
                     }
                     yield f"data: {json.dumps(fragment, ensure_ascii=False)}\n\n"
+            if emitted and event is not None:
+                # Re-read the terminal event under current authorization after flushing text.
+                continue
             if event is None:
                 cursor = watermark
                 yield ": heartbeat\n\n"
@@ -330,6 +343,11 @@ class ConversationView:
                 "data": event.data,
             }
             yield f"id: {cursor}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def _reset_frame(error: HTTPException) -> str:
+    reason = "snapshot_required" if error.status_code == 409 else "access_revoked"
+    return f"data: {json.dumps({'type': reason})}\n\n"
 
 
 def _identity(event: ConversationEvent) -> dict[str, str | None]:

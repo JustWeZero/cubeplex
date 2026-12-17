@@ -6,6 +6,7 @@ from hashlib import sha256
 from typing import Any
 
 from cubeloop.agent.types import AgentTool, AgentToolResult
+from cubeloop.deferred import DeferredToolGroup
 from cubeloop.providers.base import TextContent
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -36,6 +37,15 @@ def summary_tools(tools: list[AgentTool[Any]]) -> list[AgentTool[Any]]:
         )
 
     return [tool if tool.name in SUMMARY_READS else replace(tool, execute=denied) for tool in tools]
+
+
+def summary_groups(groups: list[DeferredToolGroup]) -> list[DeferredToolGroup]:
+    """Keep the catalog stable, without resolving credentials or opening connections."""
+
+    async def deny_load() -> list[AgentTool[Any]]:
+        return []
+
+    return [replace(group, loader=deny_load) for group in groups]
 
 
 class ReadInbox(BaseModel):

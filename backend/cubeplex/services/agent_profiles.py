@@ -26,6 +26,7 @@ from cubeplex.services.agent_distribution import (
     AgentDistribution,
     AgentKind,
     OrganizationAgents,
+    invalidate_visibility,
 )
 from cubeplex.services.agent_env import validate_agent_env
 from cubeplex.services.profile_resources import Resources
@@ -213,7 +214,11 @@ class Profiles:
         await resources.load(data, ws)
         await resources.validate(self.ws, self.actor)
         data.update(
-            tools=[*draft.tools, *resources.identities],
+            tools=sorted(
+                set(draft.tools)
+                | resources.identities.keys()
+                | ({"load_skill"} if resources.versions else set())
+            ),
             mcp_identities=resources.identities,
             skill_versions=resources.versions,
         )
@@ -331,10 +336,18 @@ class Profiles:
         if set(found) != set(ids):
             raise HTTPException(422, "Unknown workspace member")
         local = await self.roles.local_policy(row.id)
+        changed = (
+            local.enabled != policy.enabled
+            or local.member_access != policy.member_access
+            or local.allowed_user_ids != ids
+            or set(local.allowed_tools) != set(tools)
+        )
         local.enabled = policy.enabled
         local.member_access = policy.member_access
         local.allowed_user_ids = ids
         local.allowed_tools = tools
+        if changed:
+            await invalidate_visibility(self.db, local)
         await self.db.flush()
 
     async def restore(self, row: Definition, revision_id: str) -> Data:

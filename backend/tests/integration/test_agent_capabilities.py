@@ -37,3 +37,24 @@ async def test_deferred_and_eager_expansion_enforce_the_same_revocation() -> Non
         await eager[0].execute("id", {})
     with pytest.raises(PermissionError):
         await restricted.loader()
+
+
+@pytest.mark.asyncio
+async def test_summary_cannot_expand_or_execute_tools_but_keeps_their_public_schema() -> None:
+    from cubeplex.workers.collaboration import summary_groups, summary_tools
+
+    async def load() -> list[AgentTool[Any]]:
+        pytest.fail("An automatic summary must not resolve connector credentials")
+
+    group = DeferredToolGroup(
+        group_id="g", display_name="connector", description="", tool_names=["write"], loader=load
+    )
+    (restricted,) = summary_groups([group])
+    assert restricted.tool_names == ["write"]
+    assert not await restricted.loader()
+    original = list_builtin_tools()
+    safe = summary_tools(original)
+    for before, after in zip(original, safe, strict=True):
+        assert after.name == before.name
+        assert after.parameters.model_json_schema() == before.parameters.model_json_schema()
+        assert (await after.execute("summary", {})).is_error
