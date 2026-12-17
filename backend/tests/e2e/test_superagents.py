@@ -1211,22 +1211,11 @@ async def test_dispatch_version(
     assert legacy["active_revision_id"] == second["active_revision_id"]
 
 
-async def test_replan_from_delivered_receipts(
-    four_layer_admin_and_member: Pair,
-    model: dict[str, str],
-    monkeypatch: pytest.MonkeyPatch,
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    import json
-    from typing import Any
-    from uuid import uuid4
-
-    from cubeloop.providers.faux import FauxProvider, faux_assistant_message
-
+@pytest.fixture
+async def autonomous_root(
+    four_layer_admin_and_member: Pair, model: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> tuple[str, list[str], str]:
     from cubeplex.config import config
-    from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
-    from cubeplex.workers.step import execute_step
-    from tests.e2e.test_supervisor_delivery import call, claim, tools_for
 
     (admin, ws, _), (member, _, _) = four_layer_admin_and_member
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
@@ -1236,6 +1225,11 @@ async def test_replan_from_delivered_receipts(
     assert (await admin.post(f"{path}/agents/{worker}/publish", json={"name": "v1"})).is_success
     calculator = (await admin.post(path + "/agents", json={**draft, "name": "Calc"})).json()["id"]
     assert (await admin.post(f"{path}/agents/{calculator}/publish", json={"name": "v1"})).is_success
+    workers = [worker, calculator]
+    for name in ("Balance", "Forecast", "Archive"):
+        extra = (await admin.post(path + "/agents", json={**draft, "name": name})).json()["id"]
+        assert (await admin.post(f"{path}/agents/{extra}/publish", json={"name": "v1"})).is_success
+        workers.append(extra)
     agent = await publish(
         admin,
         path + "/superagents",
@@ -1243,7 +1237,7 @@ async def test_replan_from_delivered_receipts(
             "name": "Dispatcher",
             "system_prompt": "Dispatch",
             "model": model,
-            "worker_ids": [worker, calculator],
+            "worker_ids": workers,
             "dispatch_mode": "autonomous",
         },
     )
@@ -1254,6 +1248,109 @@ async def test_replan_from_delivered_receipts(
     )
     assert sent.is_success, sent.text
     root = sent.json()
+    return url, workers, root["task_id"]
+
+
+async def test_parallel_plan(
+    four_layer_admin_and_member: Pair,
+    autonomous_root: tuple[str, list[str], str],
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from typing import Any
+
+    from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
+    from tests.e2e.test_supervisor_delivery import call, claim, tools_for
+
+    (_, ws, _), (member, _, _) = four_layer_admin_and_member
+    _, workers, root = autonomous_root
+
+    async def view(task: str) -> dict[str, Any]:
+        row: dict[str, Any] = (await member.get(f"/api/v1/ws/{ws}/tasks/{task}")).json()
+        return row
+
+    async def start(task: str) -> ExecutionLease:
+        lease = await claim(session_factory, (await view(task))["attempt_id"])
+        async with session_factory.begin() as db:
+            assert await ExecutionAttemptRepository(db).start(lease)
+        return lease
+
+    async def finish(lease: ExecutionLease) -> None:
+        async with session_factory.begin() as db:
+            assert await ExecutionAttemptRepository(db).finish(lease, "completed")
+
+    decision = await claim(session_factory, (await view(root))["attempt_id"])
+    tools = await tools_for(session_factory, member, decision)
+    for dependency in ("$1", root):
+        with pytest.raises(PermissionError):
+            await call(
+                tools["delegate_task"],
+                agent_id=workers[0],
+                content="invalid",
+                additional_steps=[
+                    {"agent_id": workers[1], "content": "loop", "start_after": [dependency]}
+                ],
+            )
+    batch = await call(
+        tools["delegate_task"],
+        agent_id=workers[0],
+        content="slow",
+        additional_steps=[
+            {"agent_id": workers[1], "content": "fast"},
+            {"agent_id": workers[2], "content": "use fast", "start_after": ["$1"]},
+            {"agent_id": workers[3], "content": "prepare", "submit_after": ["$1"]},
+        ],
+    )
+    await finish(decision)
+    slow, fast, dependent, staged = [r["task_id"] for r in batch["steps"]]
+    outstanding = await start(slow)
+    quick = await start(fast)
+    await finish(await start(staged))
+    assert (await view(staged))["status"] == "preparing"
+    assert (await view(dependent))["status"] == "blocked"
+    await finish(quick)
+    assert (await view(staged))["status"] == "completed"
+    assert (await view(slow))["status"] == "running"
+    next_step = await start(dependent)
+    wake = await start(root)
+    await finish(next_step)
+    await finish(wake)
+    assert (await view(root))["status"] == "queued"
+    again = await start(root)
+    await finish(outstanding)
+    await finish(again)
+    final = await claim(session_factory, (await view(root))["attempt_id"])
+    reader = await tools_for(session_factory, member, final)
+    inbox = await call(reader["read_task_inbox"])
+    assert [item["source_task_id"] for item in inbox] == [fast, staged, dependent, slow]
+    await finish(final)
+    # Staged and fast can share the first queued decision only within 300 ms.
+    if (await view(root))["status"] == "queued":
+        await finish(await start(root))
+    assert (await view(root))["status"] == "completed"
+
+
+async def test_replan_from_delivered_receipts(
+    four_layer_admin_and_member: Pair,
+    autonomous_root: tuple[str, list[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    import json
+    from typing import Any
+    from uuid import uuid4
+
+    from cubeloop.providers.faux import FauxProvider, faux_assistant_message
+    from fastapi import HTTPException
+
+    from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
+    from cubeplex.workers.step import execute_step
+    from tests.e2e.test_supervisor_delivery import call, claim, tools_for
+
+    (_, ws, _), (member, _, _) = four_layer_admin_and_member
+    url, workers, task_id = autonomous_root
+    worker, calculator = workers[:2]
+    path = f"/api/v1/ws/{ws}"
+    root = {"task_id": task_id}
     tokens: list[str] = []
     received: list[str] = []
 
@@ -1335,3 +1432,88 @@ async def test_replan_from_delivered_receipts(
     await execute_step(await claim(session_factory, latest["attempt_id"]))
     assert len(received) == 3 and tokens[1] in received[2]
     assert tokens[0] not in received[2]
+
+    latest_root = (await member.get(root_url)).json()
+    lease = await claim(session_factory, latest_root["attempt_id"])
+    tools = await tools_for(session_factory, member, lease)
+    # Two previous calculations plus six new business requests exhaust this worker.
+    for index in range(6):
+        child = await call(
+            tools["delegate_task"],
+            agent_id=calculator,
+            content="check",
+            inputs={f"line{index}": fields["voucher"]},
+        )
+    with pytest.raises(HTTPException, match="eight"):
+        await call(
+            tools["delegate_task"],
+            agent_id=calculator,
+            content="check",
+            inputs={"last": fields["voucher"]},
+        )
+
+    # Keep one branch returning while other approved work remains in flight.
+    # Decision 16 can still issue delegations 32 and 33 to eligible workers.
+    for turn in range(12):
+        async with session_factory.begin() as db:
+            assert await ExecutionAttemptRepository(db).finish(lease, "completed")
+        current_child = (await member.get(task_url + child["task_id"])).json()
+        worker_lease = await claim(session_factory, current_child["attempt_id"])
+        async with session_factory.begin() as db:
+            repo = ExecutionAttemptRepository(db)
+            assert await repo.start(worker_lease)
+            assert await repo.finish(worker_lease, "completed")
+        next_root = (await member.get(root_url)).json()
+        lease = await claim(session_factory, next_root["attempt_id"])
+        tools = await tools_for(session_factory, member, lease)
+        jobs = [
+            {
+                "agent_id": workers[2 + n % 3],
+                "content": "check",
+                "inputs": {f"line{n}": fields["voucher"]},
+            }
+            for n in (2 * turn, 2 * turn + 1)
+        ]
+        receipt = await call(tools["delegate_task"], **jobs[0], additional_steps=jobs[1:])
+        child = receipt["steps"][0]
+    graph = (await member.get(url + "/bootstrap")).json()
+    assert len([t for t in graph["tasks"] if t["parent_task_id"] == task_id]) == 33
+
+
+async def test_shared_goal_slots(
+    four_layer_admin_and_member: Pair,
+    autonomous_root: tuple[str, list[str], str],
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
+    from tests.e2e.test_supervisor_delivery import call, claim, tools_for
+
+    (_, ws, _), (member, _, _) = four_layer_admin_and_member
+    _, workers, root = autonomous_root
+
+    async def attempt(task: str) -> str:
+        return str((await member.get(f"/api/v1/ws/{ws}/tasks/{task}")).json()["attempt_id"])
+
+    decision = await claim(session_factory, await attempt(root))
+    tools = await tools_for(session_factory, member, decision)
+    batch = await call(
+        tools["delegate_task"],
+        agent_id=workers[0],
+        content="check",
+        additional_steps=[{"agent_id": w, "content": "check"} for w in workers[1:]],
+    )
+    async with session_factory.begin() as db:
+        assert await ExecutionAttemptRepository(db).finish(decision, "completed")
+    # Claim each of the first four on a separate queue to exclude workspace queue limits.
+    active = [await claim(session_factory, await attempt(r["task_id"])) for r in batch["steps"][:4]]
+    async with session_factory.begin() as db:
+        from cubeplex.models import ExecutionAttempt
+
+        fifth = await db.get(ExecutionAttempt, await attempt(batch["steps"][4]["task_id"]))
+        assert fifth
+        fifth.queue = fifth.id
+        repo = ExecutionAttemptRepository(db, workspace_limit=10)
+        assert await repo.reserve(fifth.queue) is None
+        assert await repo.start(active[0])
+        assert await repo.finish(active[0], "completed")
+    await claim(session_factory, await attempt(batch["steps"][4]["task_id"]))

@@ -70,7 +70,6 @@ async def dispatch_step(
     proposal: Assignment,
     snapshot: LLMSnapshot,
     *,
-    pending: str | None,
     external: bool,
     reason: str,
     required: bool,
@@ -95,17 +94,30 @@ async def dispatch_step(
             col(ExecutionAttempt.intent)["supervisor_step"]["key"].as_string() == key,
         )
     )
-    if pending and existing != pending:
-        raise PermissionError("A delegation is already pending")
+    starts = sorted(set(proposal.start_after).union(deliveries))
+    submits = sorted(set(proposal.submit_after))
+    for dependency in set(starts + submits):
+        if dependency.startswith("$"):
+            raise PermissionError("Only earlier steps may be dependencies")
+        dep, producer = await scope.load(dependency)
+        if (
+            dep.parent_task_id != parent.id
+            or dep.root_task_id != parent.root_task_id
+            or dep.cancelled
+            or producer.intent.get("supervisor_step", {}).get("revision") != parent.goal_revision
+        ):
+            raise PermissionError("Expected a current dependency in this goal")
     if existing:
         task, attempt = await scope.load(existing)
+        if sorted(task.start_after) != starts or sorted(task.submit_after) != submits:
+            raise PermissionError("Cannot replace approved dependencies")
         return await scope.project(task, attempt)
     body = Delegate(
         agent_id=proposal.agent_id,
         content=proposal.content,
         inputs=values or None,
-        start_after=sorted(set(proposal.start_after).union(deliveries)),
-        submit_after=sorted(set(proposal.submit_after)),
+        start_after=starts,
+        submit_after=submits,
         client_message_id=key,
     )
     child = await handoff(scope, parent.id, body, snapshot)

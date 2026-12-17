@@ -5,8 +5,10 @@ from typing import Any, Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
+from sqlmodel import col, func, select
 
 from cubeplex.llm.snapshot import LLMSnapshot
+from cubeplex.models import AgentTask, ExecutionAttempt
 from cubeplex.services.conversation_execution import (
     MessageRoute,
     UserMessageIntent,
@@ -83,6 +85,22 @@ async def handoff(
         raise HTTPException(409)
     task, _ = await scope.load(attempt.task_id)
     if admitted.created:
+        if source.intent.get("autonomous"):
+            # Count stable children across all levels, revisions and attempts of this root.
+            used = await session.scalar(
+                select(func.count())
+                .select_from(AgentTask)
+                .join(ExecutionAttempt, col(AgentTask.attempt_id) == ExecutionAttempt.id)
+                .where(
+                    AgentTask.org_id == parent.org_id,
+                    AgentTask.workspace_id == parent.workspace_id,
+                    AgentTask.root_task_id == parent.root_task_id,
+                    col(AgentTask.parent_task_id).is_not(None),
+                    ExecutionAttempt.agent_id == body.agent_id,
+                )
+            )
+            if used and used >= 8:
+                raise HTTPException(409, "At most eight delegations per worker and goal")
         task.parent_task_id = parent.id
         task.root_task_id = parent.root_task_id
         task.depth = parent.depth + 1

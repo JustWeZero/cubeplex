@@ -191,6 +191,9 @@ class ExecutionAttemptRepository:
 
             await recover_inbox(self.db)
             await self.db.flush()
+        # Cross-queue reservations share the same four slots. Serialize the short
+        # selection/update only after recovery has taken any conversation locks.
+        await self.db.execute(select(func.pg_advisory_xact_lock(func.hashtext("root-slots"))))
         query = text("""
             WITH busy AS (
                 SELECT a.workspace_id, count(*) AS slots
@@ -201,12 +204,27 @@ class ExecutionAttemptRepository:
                     OR (d.status = 'claimed' AND a.status = 'running')
                 )
                 GROUP BY a.workspace_id
+            ), full_roots AS (
+                SELECT t.root_task_id
+                FROM execution_attempts a
+                JOIN execution_dispatches d ON d.attempt_id = a.id
+                JOIN agent_tasks t ON t.attempt_id = a.id
+                WHERE t.depth > 0 AND (
+                    d.status IN ('sending','sent')
+                    OR (d.status = 'claimed' AND a.status = 'running')
+                )
+                GROUP BY t.root_task_id HAVING count(*) >= 4
             )
             SELECT d.id FROM execution_dispatches d
             JOIN execution_attempts a ON a.id = d.attempt_id
+            LEFT JOIN agent_tasks t ON t.attempt_id = a.id
             LEFT JOIN busy ON busy.workspace_id = a.workspace_id
             WHERE a.queue = :queue AND a.status = 'queued' AND a.deadline > :now
               AND d.status = 'pending' AND d.available_at <= :now
+              AND NOT EXISTS (
+                  SELECT 1 FROM full_roots f WHERE f.root_task_id = t.root_task_id
+                    AND t.depth > 0 AND a.intent->>'autonomous' = 'true'
+              )
               AND COALESCE(busy.slots, 0) < :workspace_limit
               AND COALESCE((SELECT SUM(slots) FROM busy), 0) < :queue_limit
               AND NOT EXISTS (

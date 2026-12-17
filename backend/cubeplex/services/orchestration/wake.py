@@ -1,6 +1,6 @@
 """Schedule inbox follow-ups without reopening an already committed task."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,7 +38,7 @@ async def resume_failure(db: AsyncSession, child_id: str) -> None:
         not target
         or not target.awaiting_result
         or target.status != "completed"
-        or target.intent["awaited_task_id"] != child.id
+        or child.id not in target.intent["awaited_task_ids"]
     ):
         return
     source = await db.get(ExecutionAttempt, child.attempt_id)
@@ -55,7 +55,7 @@ async def resume_failure(db: AsyncSession, child_id: str) -> None:
         "child_failure": source.status,
         "attachment_ids": [],
     }
-    del intent["awaited_task_id"]
+    intent["awaited_task_ids"] = [i for i in target.intent["awaited_task_ids"] if i != child.id]
     await enqueue_attempt(db, owner, target, previous, intent, "inbox", source.id)
 
 
@@ -67,13 +67,24 @@ async def resume_pending(db: AsyncSession, attempt: ExecutionAttempt) -> None:
         .join(AgentMessage, col(AgentMessage.id) == AgentDelivery.message_id)
         .where(
             AgentDelivery.recipient_task_id == attempt.task_id,
-            AgentMessage.source_task_id == attempt.intent["awaited_task_id"],
+            col(AgentMessage.source_task_id).in_(attempt.intent["awaited_task_ids"]),
             col(AgentDelivery.checkpoint_attempt_id).is_(None),
         )
+        .order_by(col(AgentDelivery.created_at))
     )
     for delivery, message in rows:
         await schedule(db, delivery, message)
-    await resume_failure(db, attempt.intent["awaited_task_id"])
+    failures = await db.scalars(
+        select(AgentTask.id)
+        .join(ExecutionAttempt, col(AgentTask.attempt_id) == ExecutionAttempt.id)
+        .where(
+            AgentTask.parent_task_id == attempt.task_id,
+            col(AgentTask.id).in_(attempt.intent["awaited_task_ids"]),
+            col(ExecutionAttempt.status).in_(("failed", "cancelled")),
+        )
+    )
+    for child_id in failures:
+        await resume_failure(db, child_id)
 
 
 async def schedule(db: AsyncSession, delivery: AgentDelivery, message: AgentMessage) -> None:
@@ -84,11 +95,19 @@ async def schedule(db: AsyncSession, delivery: AgentDelivery, message: AgentMess
     target = await visible(db, owner, owner.id)
     source = await visible(db, owner, message.source_task_id)
     origin = await db.get(AgentTask, message.source_task_id)
-    if target and target.status in {"queued", "running", "waiting", "blocked", "preparing"}:
+    # Never delay dispatch. Only a still-queued decision may absorb nearby results.
+    batching = bool(target and target.autonomous and target.status == "queued")
+    if batching and target:
+        if not target.intent.get("receipt") or target.intent.get("child_failure"):
+            return
+        first = await db.get(AgentDelivery, target.intent["receipt"])
+        if not first or abs(delivery.created_at - first.created_at) > timedelta(milliseconds=300):
+            return
+    elif target and target.status in {"queued", "running", "waiting", "blocked", "preparing"}:
         return
     # Denials and passive notifications stay readable by cursor but are never replayed as work.
     delivery.checkpoint_attempt_id = owner.attempt_id
-    if not target or target.status != "completed" or not source or not origin:
+    if not target or (not batching and target.status != "completed") or not source or not origin:
         return
     if message.source_revision != origin.goal_revision or (
         message.expires_at and message.expires_at <= datetime.now(UTC)
@@ -107,14 +126,19 @@ async def schedule(db: AsyncSession, delivery: AgentDelivery, message: AgentMess
         return
     if target.autonomous:
         if (
-            target.intent.get("awaited_task_id") != origin.id
+            origin.id not in target.intent.get("awaited_task_ids", [])
             or origin.parent_task_id != owner.id
             or message.client_message_id != f"result:{source.id}"
             or not origin.result_ref
         ):
             return
         intent = {**target.intent, "receipt": delivery.id, "attachment_ids": []}
-        del intent["awaited_task_id"]
+        intent["awaited_task_ids"] = [
+            i for i in target.intent["awaited_task_ids"] if i != origin.id
+        ]
+        if batching:
+            target.intent = {**target.intent, "awaited_task_ids": intent["awaited_task_ids"]}
+            return
         intent.pop("child_failure", None)
         resumed = await enqueue_attempt(db, owner, target, previous, intent, "inbox", delivery.id)
         delivery.checkpoint_attempt_id = resumed.id
