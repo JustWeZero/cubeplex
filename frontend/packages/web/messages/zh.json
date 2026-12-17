@@ -143,6 +143,7 @@
   },
   "agentCenter": {
     "trial": "试运行草稿",
+    "trialWorkspace": "试运行工作空间",
     "trialWarning": "使用你的授权和真实服务，可能产生费用和外部影响。写入或风险不明的操作需要逐次确认。",
     "trialHistory": "试运行历史",
     "newTrial": "开始新试运行",

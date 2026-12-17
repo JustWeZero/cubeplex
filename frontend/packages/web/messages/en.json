@@ -143,6 +143,7 @@
   },
   "agentCenter": {
     "trial": "Run draft",
+    "trialWorkspace": "Trial workspace",
     "trialWarning": "Uses your accounts and real services. Charges may apply. Confirm each write or unknown action before it runs.",
     "trialHistory": "Trial history",
     "newTrial": "Start new trial",

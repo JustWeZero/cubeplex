@@ -32,7 +32,13 @@ async def invalidate_visibility(db: AsyncSession, policy: OrganizationAgent | Ag
     roles = select(AgentDefinition.id).where(
         AgentDefinition.org_id == policy.org_id,
         AgentDefinition.workspace_id == ExecutionAttempt.workspace_id,
-        AgentDefinition.source_agent_id == policy.id
+        (
+            (col(AgentDefinition.source_agent_id) == policy.id)
+            | (
+                col(AgentDefinition.kind).startswith("trial")
+                & (col(AgentDefinition.draft)["source"].as_string() == policy.id)
+            )
+        )
         if isinstance(policy, OrganizationAgent)
         else AgentDefinition.id == policy.agent_id,
     )

@@ -85,7 +85,7 @@ async def bind_instance(
     if superagent_id:
         if not profiles:
             raise ValueError("Missing profile resolver")
-        role = await profiles.roles.for_use(superagent_id, user_id)
+        role = await profiles.roles.for_use(superagent_id, user_id, conversation_id)
         if not role or not (profile_revision_id or role.active_revision_id):
             raise LookupError("unknown assistant")
         profile = await profiles.roles.revision(
@@ -108,6 +108,10 @@ async def bind_instance(
                 raise LookupError("Invalid trial binding")
         try:
             workers = await profiles.authorized_workers(role, profile, worker_revisions)
+            if "trial_workers" in profile.snapshot and len(workers) != len(
+                profile.snapshot["worker_ids"]
+            ):
+                raise LookupError("Trial worker unavailable")
             if worker_revisions is None:
                 # Immutable revisions include prompts, schemas, tools, skills and model chains.
                 worker_revisions = {
@@ -136,7 +140,7 @@ async def bind_instance(
         roles = RoleRepository(
             instances.session, org_id=instances.org_id, workspace_id=instances.workspace_id
         )
-        role = await roles.for_use(agent_id, user_id)
+        role = await roles.for_use(agent_id, user_id, conversation_id)
         if (
             not role
             or role.kind not in ("native", "external")
