@@ -150,6 +150,13 @@ async def _prompt(
     if "external_operation" in attempt.intent:
         from cubeplex.services.agent_adapters.execution import dispatch
 
+        if attempt.intent.get("autonomous"):
+            from cubeplex.services.write_approval import external_question
+
+            async with async_session_maker.begin() as db:
+                pending = await external_question(db, lease, actor, answer)
+                if pending:
+                    return pending
         inputs.external_wait = await dispatch(lease, attempt, actor)
         return None
     backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
@@ -186,9 +193,16 @@ async def _prompt(
             thread_id=attempt.session_id,
             run_id=attempt.run_id,
             default_timeout=None,
+            allow_inside_custom_tool=bool(attempt.intent.get("autonomous")),
         )
         prompt, tools, groups = await role_inputs(
-            stack, lease, attempt, backend, ask_user_tool(channel), model.spec.context_window
+            stack,
+            lease,
+            attempt,
+            backend,
+            ask_user_tool(channel),
+            model.spec.context_window,
+            channel,
         )
         await prepare_context(cp, attempt, actor, resume=bool(answer))
         window = model.spec.context_window - (model.spec.max_tokens or 0)
@@ -395,10 +409,27 @@ async def execute_step(lease: ExecutionLease) -> None:
         elif not pending:
             if status == "completed":
                 summary_queue = inputs.summary_queue
+            elif "external_operation" in attempt.intent and attempt.intent.get("autonomous"):
+                op = await operation(db, lease, attempt.intent["external_operation"])
+                if op.state == "pending":
+                    op.state = "denied"
             await SteeringMessageRepository(
                 db, org_id=lease.org_id, workspace_id=lease.workspace_id
             ).finalize_active_for_run(attempt.run_id)
         else:
+            if pending.question_id.startswith("write-") or (
+                pending.payload.kind == "ask"
+                and len(pending.payload.questions) == 1
+                and pending.payload.questions[0].key.startswith("write-")
+            ):
+                from datetime import UTC, datetime, timedelta
+
+                current = await db.get(ExecutionAttempt, attempt.id)
+                assert current
+                now = datetime.now(UTC)
+                remaining = (current.deadline - now).total_seconds()
+                current.intent = {**current.intent, "approval_remaining": remaining}
+                current.deadline = now + timedelta(hours=24)
             await append_event(
                 db,
                 attempt.conversation_id,

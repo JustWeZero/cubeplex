@@ -66,6 +66,7 @@ RUN_TERMINAL_STATUSES = frozenset[RunTerminalStatus](
 
 
 class MessageRoute(BaseModel):
+    read_only: Literal[True] | None = None
     model: DirectModel | None = None
     inputs: dict[str, Any] | None = None
     agent_id: str | None = Field(default=None, min_length=1, max_length=20)
@@ -675,7 +676,9 @@ class ConversationExecutionService:
                 version=2,
                 route=route.model_dump(
                     mode="json",
-                    exclude={k for k in ("model", "inputs") if getattr(route, k) is None},
+                    exclude={
+                        k for k in ("model", "inputs", "read_only") if getattr(route, k) is None
+                    },
                 ),
             )
         return sha256(

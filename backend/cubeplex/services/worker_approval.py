@@ -1,6 +1,6 @@
 """Answer a paused worker only through its original checkpoint and a new delivery."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select, text, update
@@ -78,13 +78,7 @@ async def answer_worker(
             return attempt.run_id
         if event.data.get("answer_id") == answer_id:
             raise ExecutionConflictError
-    pending = await db.scalar(
-        text("""
-        SELECT pending_request FROM cubepi_threads
-        WHERE thread_id=:thread AND run_id=:run FOR UPDATE
-    """),
-        {"thread": attempt.session_id, "run": attempt.run_id},
-    )
+    pending = await pending_request(db, attempt)
     now = datetime.now(UTC)
     if (
         attempt.status != "waiting"
@@ -96,6 +90,10 @@ async def answer_worker(
         or admission.run_finished_at
     ):
         raise ExecutionConflictError
+    if "approval_remaining" in attempt.intent:
+        key = pending["payload"]["questions"][0]["key"]
+        if answers not in ({key: "approve"}, {key: "deny"}):
+            raise ExecutionConflictError
     await db.execute(
         update(ExecutionDispatch)
         .where(
@@ -104,6 +102,10 @@ async def answer_worker(
         )
         .values(status="settled")
     )
+    if "approval_remaining" in attempt.intent:
+        data = dict(attempt.intent)
+        attempt.deadline = now + timedelta(seconds=data.pop("approval_remaining"))
+        attempt.intent = data
     attempt.status = "queued"
     db.add(
         ExecutionDispatch(
@@ -146,14 +148,33 @@ async def resume_answer(db: AsyncSession, attempt: ExecutionAttempt) -> dict[str
     return None
 
 
-async def clear_pending(db: AsyncSession, attempt: ExecutionAttempt, actor: str) -> None:
-    pending = await db.scalar(
-        text("""
-        SELECT pending_request FROM cubepi_threads
-        WHERE thread_id=:thread AND run_id=:run FOR UPDATE
-    """),
-        {"thread": attempt.session_id, "run": attempt.run_id},
+async def pending_request(db: AsyncSession, attempt: ExecutionAttempt) -> dict[str, Any] | None:
+    if "external_operation" not in attempt.intent:
+        pending: dict[str, Any] | None = await db.scalar(
+            text("""
+                SELECT pending_request FROM cubepi_threads
+                WHERE thread_id=:thread AND run_id=:run FOR UPDATE
+            """),
+            {"thread": attempt.session_id, "run": attempt.run_id},
+        )
+        return pending
+    # External adapters have no CubeLoop thread. The durable question is their checkpoint.
+    event = await db.scalar(
+        select(ConversationEvent)
+        .where(
+            col(ConversationEvent.attempt_id) == attempt.id,
+            col(ConversationEvent.event_type) == "approval_requested",
+        )
+        .order_by(col(ConversationEvent.durable_seq).desc())
+        .limit(1)
     )
+    if event and event.data["version"] == attempt.lease_epoch:
+        return event.data
+    return None
+
+
+async def clear_pending(db: AsyncSession, attempt: ExecutionAttempt, actor: str) -> None:
+    pending = await pending_request(db, attempt)
     if not pending:
         return
     await db.execute(

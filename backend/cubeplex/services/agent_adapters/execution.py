@@ -128,6 +128,13 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
             if request.method == "POST" and not stopping and not a2a.is_poll(request):
                 if op.state != "pending":
                     raise PermissionError
+                if attempt.intent.get("autonomous"):
+                    from cubeplex.services.worker_approval import resume_answer
+                    from cubeplex.services.write_approval import external_question
+
+                    answer = await resume_answer(db, attempt)
+                    if await external_question(db, lease, actor, answer):
+                        raise PermissionError("Approval required")
                 await audit(scope, op, "unknown")
                 if item.kind == "workflow":
                     op.delivery = {**(op.delivery or {}), "form_revision": fingerprint(run.form)}
