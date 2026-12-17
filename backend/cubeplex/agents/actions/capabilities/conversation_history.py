@@ -11,7 +11,7 @@ from sqlmodel import select
 
 from cubeplex.agents.actions.context import ScopeContext
 from cubeplex.agents.actions.types import ActionNotFound, AgentCapability, AgentOperation
-from cubeplex.models import Conversation, Membership, Role
+from cubeplex.models import Conversation, Membership
 from cubeplex.models.agent_role import AgentInstance
 from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.repositories import ConversationRepository
@@ -217,9 +217,14 @@ async def authorized_instance(
         or instance.revision_id != attempt.intent.get("revision_id")
     ):
         raise PermissionError("Instance unavailable")
-    await _visible_conversation(
-        ScopeContext(org, ws, user_id, Role(membership.role)), session, attempt.conversation_id
+    repo = ConversationRepository(
+        session, org_id=org, workspace_id=ws, user_id=user_id, execution=True
     )
+    conversation = await repo.get_by_id(attempt.conversation_id)
+    if not conversation or conversation.attributes.get("trial_id") != attempt.intent.get(
+        "trial_id"
+    ):
+        raise PermissionError("Conversation unavailable")
     roles = RoleRepository(session, org_id=org, workspace_id=ws)
     if assistant := attempt.intent.get("superagent_id"):
         if not (await roles.policy(assistant)).permits(user_id):

@@ -247,6 +247,7 @@ class RoleRepository(ScopedRepository[AgentDefinition]):
                     col(AgentRevision.workspace_id) == self.workspace_id,
                     col(AgentRevision.agent_id) == agent_id,
                 )
+                .where(col(AgentRevision.version) > 0)
                 .order_by(col(AgentRevision.version).desc())
             )
         )

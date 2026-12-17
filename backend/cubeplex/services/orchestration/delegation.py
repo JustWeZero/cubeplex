@@ -59,6 +59,7 @@ async def handoff(
             intent=UserMessageIntent(content=body.content),
             snapshot=snapshot,
             external=channel == "external",
+            trial_id=source.intent.get("trial_id"),
             profile_revision_id=source.intent.get("profile_revision_id"),
             worker_revisions=source.intent.get("worker_revisions"),
             connection_revisions=source.intent.get("connection_revisions"),

@@ -48,7 +48,11 @@ class ConversationView:
         if current.org_id != self.ctx.org_id or current.role != self.ctx.role:
             raise HTTPException(403)
         repo = ConversationRepository(
-            session, org_id=current.org_id, workspace_id=current.workspace_id, user_id=user.id
+            session,
+            org_id=current.org_id,
+            workspace_id=current.workspace_id,
+            user_id=user.id,
+            execution=True,
         )
         conv = await repo.get_by_id(self.conversation_id)
         if not conv or not conv.multi_agent:

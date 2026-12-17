@@ -1,0 +1,99 @@
+import pytest
+import respx
+
+from cubeplex.workers.step import execute_step
+from tests.e2e.test_superagents import Pair
+from tests.e2e.test_superagents import chat_endpoint as chat_endpoint
+from tests.e2e.test_superagents import model as model
+from tests.e2e.test_supervisor_delivery import Sessions, claim
+
+
+async def test_isolated_trial(
+    four_layer_admin_and_member: Pair, model: dict[str, str], session_factory: Sessions
+) -> None:
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    base = f"/api/v1/ws/{ws}"
+    path = base + "/superagents"
+    draft = {"name": "Test", "system_prompt": "first", "model": model}
+    profile = (await admin.post(path, json=draft)).json()
+    root = path + "/" + profile["id"]
+    trials = root + "/trials"
+    body = {"draft_version": 1, "client_message_id": "test1", "content": "hello"}
+    started = await admin.post(trials, json=body)
+    assert started.status_code == 200, started.text
+    data = started.json()
+    assert data["attempt_id"]
+    assert (await admin.post(trials, json=body)).json() == data
+    record = trials + "/" + data["trial_id"]
+    assert (await member.get(record)).status_code in (403, 404)
+    conv = base + "/conversations/" + data["conversation_id"]
+    assert data["conversation_id"] not in (await admin.get(base + "/conversations")).text
+    assert (await admin.get(conv)).status_code == 404
+    assert (
+        await admin.post(conv + "/messages", json={"content": "bypass", "client_message_id": "x"})
+    ).status_code == 404
+    await execute_step(await claim(session_factory, data["attempt_id"]))
+    history = (await admin.get(record)).json()
+    assert history["tasks"][0]["status"] == "completed", history
+    assert "OK" in str(history["messages"])
+    share = await admin.post("/api/v1/shares", json={"conversation_id": data["conversation_id"]})
+    assert share.status_code == 404
+    search = await admin.get(base + "/conversations/search", params={"q": "hello"})
+    assert search.is_success and data["conversation_id"] not in search.text
+    later = await admin.post(record + "/messages", json={**body, "client_message_id": "test2"})
+    assert later.is_success, later.text
+    assert later.json()["trial_id"] == data["trial_id"]
+    assert (await admin.put(root + "/draft", json={**draft, "system_prompt": "second"})).is_success
+    assert (await admin.post(record + "/messages", json=body)).status_code == 409
+    assert (await admin.get(record)).json()["snapshot"]["system_prompt"] == "first"
+    fresh = await admin.post(
+        trials, json={**body, "draft_version": 2, "client_message_id": "test3"}
+    )
+    assert fresh.json()["conversation_id"] != data["conversation_id"]
+    assert len((await admin.get(trials)).json()) == 2
+    assert (await admin.post(root + "/publish")).json()["revisions"][0]["version"] == 1
+
+
+async def test_summary_trial_requires_consent_even_when_live_rules_allow(
+    four_layer_admin_and_member: Pair,
+    model: dict[str, str],
+    session_factory: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.e2e.external_fixtures import claim_external, connected_worker
+    from tests.e2e.test_supervisor_delivery import call, tools_for
+
+    (admin, ws, _), _ = four_layer_admin_and_member
+    worker, *_ = await connected_worker(
+        four_layer_admin_and_member, monkeypatch, "a2a", "https://10.2.3.5"
+    )
+    base = f"/api/v1/ws/{ws}"
+    path = base + "/superagents"
+    draft = {
+        "name": "Invoice",
+        "system_prompt": "Send invoice",
+        "model": model,
+        "dispatch_mode": "summary_only",
+        "worker_ids": [worker],
+        "risk_rules": {worker: "allow"},
+    }
+    profile = (await admin.post(path, json=draft)).json()
+    path += "/" + profile["id"] + "/trials"
+    started = await admin.post(
+        path, json={"draft_version": 1, "content": "send", "client_message_id": "one"}
+    )
+    assert started.is_success, started.text
+    parent = started.json()
+    tools = await tools_for(
+        session_factory, admin, await claim(session_factory, parent["attempt_id"])
+    )
+    receipt = await call(tools["delegate_task"], agent_id=worker, content="Send invoice 109")
+    child = (await admin.get(f"{base}/tasks/{receipt['task_id']}")).json()
+    lease = await claim_external(session_factory, child)
+    with respx.mock(assert_all_called=False) as network:
+        network.get("https://10.2.3.5/.well-known/agent-card.json").respond(403)
+        await execute_step(lease)
+        assert not network.calls
+    view = (await admin.get(path + "/" + parent["trial_id"])).json()
+    (approval,) = view["pending_approvals"]
+    assert "Send invoice 109" in approval["payload"]["questions"][0]["prompt"]

@@ -28,6 +28,8 @@ from cubeplex.services.agent_profiles import (
     draft_of,
 )
 from cubeplex.services.profile_distribution import Confirm, Target, distribution
+from cubeplex.services.supervisor_trials import TrialMessage, Trials, describe
+from cubeplex.streams.conversation_view import ConversationView
 
 router = APIRouter(tags=["superagents"])
 Session = Annotated[AsyncSession, Depends(get_session)]
@@ -348,3 +350,44 @@ async def workers(ctx: Member, s: Local, agent_id: str) -> list[Data]:
             )
     await s.db.commit()
     return result
+
+
+async def private_trials(agent_id: str, ctx: Admin, s: Local) -> Trials:
+    row = await s.definition(agent_id, ("supervisor",))
+    if (
+        not isinstance(row, AgentDefinition)
+        or row.source_agent_id
+        or not (await s.roles.policy(row.id)).permits(s.actor)
+    ):
+        raise HTTPException(404)
+    return Trials(s, row)
+
+
+TrialAccess = Annotated[Trials, Depends(private_trials)]
+TRIALS = W + "/{agent_id}/trials"
+
+
+@router.post(TRIALS)
+async def start_trial(access: TrialAccess, body: TrialMessage) -> Data:
+    return await access.send(body)
+
+
+@router.get(TRIALS)
+async def trial_history(access: TrialAccess, before: str | None = None) -> list[Data]:
+    return await access.history(before)
+
+
+@router.get(TRIALS + "/{trial_id}")
+async def trial_details(access: TrialAccess, trial_id: str, ctx: Admin) -> Data:
+    item = await access.get(trial_id)
+    revision = await access.s.roles.revision(item.agent_id, item.revision_id)
+    snapshot = draft_of(revision.snapshot).model_dump()
+    info = describe(item)
+    await access.s.db.commit()
+    state = await ConversationView(info["conversation_id"], ctx).snapshot()
+    return {**info, "snapshot": snapshot, **state}
+
+
+@router.post(TRIALS + "/{trial_id}/messages")
+async def continue_trial(access: TrialAccess, trial_id: str, body: TrialMessage) -> Data:
+    return await access.send(body, trial_id)
