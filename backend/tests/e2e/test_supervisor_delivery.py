@@ -168,6 +168,13 @@ async def test_read_only_delivered_results_with_live_permissions(
     revised = {**draft, "output_schema": {"title": "changed_schema"}}
     assert (await admin.put(path + "/draft", json=revised)).is_success
     assert (await admin.post(path + "/publish", json={"name": "v2"})).is_success
+    history = f"{base}/tasks/{owner}/replay"
+    before = (await member.get(history)).json()["as_of"]
+    candidates = history + "?at=1&include_candidates=true"
+    recorded = (await member.get(candidates)).json()
+    assert {"agent_id": role, "version": 1, "name": "audit", "candidate": True} in recorded["nodes"]
+    assert "internal-only" not in str(recorded)
+
     assert (await call(tools["list_agents"]))["agents"] == [published]
     _, fresh = await supervisor()
     assert (await call(fresh["list_agents"]))["agents"][0]["version"] == 2
@@ -175,6 +182,9 @@ async def test_read_only_delivered_results_with_live_permissions(
     current = (await member.get(source)).json()
     assert current["status"] == "completed" and current["result"] is None
     reference = current["result_ref"]
+    assert reference not in (await member.get(history, params={"at": before})).text
+    latest = await member.get(history)
+    assert reference in latest.text and "禁止自动执行" not in latest.text
     api = f"{base}/results/{reference}"
     envelope = (await member.get(api)).json()
     assert envelope["data"] == payload
@@ -239,6 +249,9 @@ async def test_read_only_delivered_results_with_live_permissions(
 
     revoked = {"enabled": False, "allowed_user_ids": [], "allowed_tools": []}
     assert (await admin.put(path + "/policy", json=revoked)).is_success
+    assert role not in (await member.get(candidates)).text
+    hidden = await member.get(history)
+    assert reference not in hidden.text and producer["task_id"] not in hidden.text
     assert (await member.get(api)).status_code == 404
     with pytest.raises(PermissionError):
         await call(read, result_ref=reference, offset=2048)
@@ -516,3 +529,119 @@ async def test_only_opted_in_results_wake_the_supervisor_once(
     assert manual.is_success, manual.text
     delegated = await client.post(f"{base}/tasks/{manual.json()['task_id']}/delegate", json=body)
     assert delegated.is_success, delegated.text
+
+
+async def test_history_window(
+    four_layer_admin_and_member: Clients,
+    session_factory: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cubeplex.models import AgentTask
+    from cubeplex.services.orchestration.inbox import publish
+
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    role = await publish_test_worker(ws)
+    cid = (await create_worker_conversation(member, base + "/conversations")).json()["id"]
+    root = (
+        await member.post(
+            f"{base}/conversations/{cid}/messages",
+            json={"content": "report", "client_message_id": cid},
+        )
+    ).json()
+    url = f"{base}/tasks/{root['task_id']}"
+    child = (
+        await member.post(
+            url + "/delegate",
+            json={"agent_id": role, "client_message_id": "one", "content": "audit"},
+        )
+    ).json()
+    async with session_factory.begin() as session:
+        task = await session.get(AgentTask, child["task_id"])
+        attempt = await session.get(ExecutionAttempt, child["attempt_id"])
+        assert task and attempt
+        for i in range(101):
+            await publish(
+                session,
+                task,
+                attempt,
+                kind="request",
+                key=str(i),
+                content="private",
+                recipient=root["task_id"],
+            )
+    first = await member.get(url + "/timeline")
+    assert first.status_code == 200
+    assert (await admin.get(url + "/timeline")).status_code == 404
+    page = first.json()
+    assert page["has_more"] and page["history_complete"]
+    through = page["through"]
+    later = await member.post(
+        f"{base}/tasks/{child['task_id']}/request",
+        json={
+            "recipient_task_id": root["task_id"],
+            "client_message_id": "later",
+            "content": "late",
+        },
+    )
+    assert later.is_success
+    items = page["items"]
+    while page["has_more"]:
+        page = (
+            await member.get(
+                url + "/timeline", params={"through": through, "after": page["next_cursor"]}
+            )
+        ).json()
+        items.extend(page["items"])
+    assert len({x["data"]["delivery_id"] for x in items if x["type"] == "inbox_updated"}) == 101
+    assert "private" not in str(items)
+    assert int(items[-1]["sequence"]) == int(through)
+    old = (await member.get(url + "/replay", params={"at": items[0]["sequence"]})).json()
+    assert len(old["nodes"]) == 1 and not old["edges"]
+    assert child["task_id"] not in str(old)
+    assert (await member.get(url + "/timeline?through=999999")).status_code == 409
+
+    from sqlalchemy import delete
+
+    from cubeplex.models.conversation_event import ConversationEvent
+
+    async with session_factory.begin() as session:
+        await session.execute(
+            delete(ConversationEvent).where(ConversationEvent.id == items[0]["event_id"])
+        )
+    assert not (await member.get(url + "/replay")).json()["history_complete"]
+
+
+async def test_history_shares_only_completed_root_answers(
+    four_layer_admin_and_member: Clients,
+    session_factory: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cubeloop.providers.faux import FauxProvider, faux_assistant_message
+
+    from cubeplex.workers.step import execute_step
+
+    (_, ws, _), (member, _, _) = four_layer_admin_and_member
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}/conversations"
+    cid = (await create_worker_conversation(member, base)).json()["id"]
+    root = (
+        await member.post(
+            f"{base}/{cid}/messages", json={"content": "private input", "client_message_id": cid}
+        )
+    ).json()
+
+    def provider(*args: Any, **kwargs: Any) -> FauxProvider:
+        model = FauxProvider(provider_id="review")
+        model.set_responses([faux_assistant_message("final answer")])
+        return model
+
+    monkeypatch.setattr("cubeplex.llm.builder.build_provider", provider)
+    await execute_step(await claim(session_factory, root["attempt_id"]))
+    share = await member.post("/api/v1/shares", json={"conversation_id": cid})
+    assert share.is_success, share.text
+    public = (await member.get("/api/v1/shares/" + share.json()["id"])).json()
+    assert "final answer" in str(public["messages"])
+    for private in ("private input", root["run_id"], root["task_id"], "result_ref", "tool_call"):
+        assert private not in str(public["messages"])

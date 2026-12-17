@@ -259,6 +259,8 @@ class ConversationView:
         return conv.event_cursor
 
     async def stream(self, cursor: int) -> AsyncGenerator[str]:
+        from cubeplex.streams.task_history import live_fields
+
         offsets: dict[str, int] = {}
         while True:
             attempts: list[ExecutionAttempt] = []
@@ -298,6 +300,7 @@ class ConversationView:
                                 ),
                             )
                         )
+                    data = await live_fields(session, self, event) if event else {}
                     # Flush cached text before the durable terminal event. While caught up,
                     # only poll attempts still running and visible to this subscriber.
                     if event is None:
@@ -361,7 +364,7 @@ class ConversationView:
                 "occurred_at": utc_isoformat(event.created_at),
                 "root_task_id": root_id,
                 "type": event.event_type,
-                "data": event.data,
+                "data": data,
             }
             yield f"id: {cursor}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
