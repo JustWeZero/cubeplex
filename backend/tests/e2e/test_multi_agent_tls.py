@@ -320,3 +320,54 @@ async def test_external_worker_uses_vault_and_private_ca_for_probe_and_submissio
     finally:
         async with session_factory() as db:
             await CredentialRepository(db, org_id=root.org_id).delete(reference)
+
+
+async def test_connection_checks(endpoint: Endpoint, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ipaddress import ip_network
+
+    from cubeplex.services.agent_adapters import network
+    from cubeplex.services.agent_adapters.checks import check_connection
+
+    # Permit the test socket only, with a CA trusted by one connection.
+    monkeypatch.setattr(network, "_NETWORKS", (ip_network("127.0.0.1/32"),))
+    settings = {"endpoint": endpoint.url, "kind": "chatflow", "timeout_seconds": 3, "ca_pem": None}
+    assert (await check_connection(settings, "synthetic", 1, 1))["error"] == "connection_failed"
+    trusted = {**settings, "ca_pem": endpoint.ca.read_text()}
+    for kind, base in (
+        ("chatflow", endpoint.url),
+        ("a2a", endpoint.url),
+        ("hermes", endpoint.url.removesuffix("/v1")),
+    ):
+        result = await check_connection(
+            {**trusted, "kind": kind, "endpoint": base}, "synthetic", 2, 1
+        )
+        assert result["error"] is None and result["capabilities"]
+    redirect = {**trusted, "endpoint": endpoint.url.replace("/v1", "/redirect")}
+    assert (await check_connection(redirect, "synthetic", 3, 1))["error"] == "redirect_refused"
+    assert (await check_connection(settings, "synthetic", 4, 1))["error"] == "connection_failed"
+    assert endpoint.paths == [
+        "/v1/info",
+        "/v1/.well-known/agent-card.json",
+        "/v1/capabilities",
+        "/redirect/info",
+    ]
+
+
+async def test_forbidden_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    from cubeplex.services.agent_adapters.checks import check_connection
+    from cubeplex.services.agent_adapters.network import checked_url
+
+    for host in ("127.0.0.1", "169.254.169.254", "[::1]", "8.8.8.8", "user:pass@10.1.1.1"):
+        with pytest.raises(ValueError):
+            checked_url("https://" + host)
+    records = [(2, 1, 6, "", (host, 443)) for host in ("10.1.1.1", "127.0.0.1")]
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", AsyncMock(return_value=records))
+    settings = {
+        "endpoint": "https://example.invalid",
+        "kind": "agent",
+        "timeout_seconds": 3,
+        "ca_pem": None,
+    }
+    assert (await check_connection(settings, "synthetic", 1, 1))["error"] == "forbidden_address"
