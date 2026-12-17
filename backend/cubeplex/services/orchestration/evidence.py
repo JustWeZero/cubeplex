@@ -13,6 +13,7 @@ from cubeplex.models import (
     ConversationExecutionAdmission,
     ExecutionAttempt,
 )
+from cubeplex.repositories.agent_access import policy_permits
 
 
 async def remember(db: AsyncSession, reader: AgentTask, message_ids: list[str]) -> None:
@@ -43,7 +44,7 @@ async def permitted(
             return False
     # Recheck the original publication without loading its body or result envelope.
     query = (
-        select(AgentMessage.id, ExecutionAttempt.agent_id, AgentPolicy)
+        select(AgentMessage.id, ExecutionAttempt.agent_id, policy_permits(org, ws, actor))
         .select_from(AgentMessage)
         .join(AgentDelivery, col(AgentDelivery.message_id) == col(AgentMessage.id))
         .join(AgentTask, col(AgentMessage.source_task_id) == col(AgentTask.id))
@@ -88,7 +89,6 @@ async def permitted(
     allowed = {
         message_id
         for message_id, role, policy in await db.execute(query)
-        if role == "supervisor"
-        or (policy and policy.workspace_id == ws and policy.org_id == org and policy.permits(actor))
+        if role == "supervisor" or policy
     }
     return allowed == set(ids)

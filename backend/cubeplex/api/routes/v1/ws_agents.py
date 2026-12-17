@@ -24,6 +24,7 @@ from cubeplex.models.agent_role import AgentDefinition, AgentPolicy, AgentRevisi
 from cubeplex.prompts.system import BASE_SYSTEM_PROMPT
 from cubeplex.repositories.agent_role import RoleRepository
 from cubeplex.services.agent_capabilities import role_prompt
+from cubeplex.services.agent_distribution import AgentDistribution
 from cubeplex.services.conversation_execution import ConversationExecutionService
 from cubeplex.services.llm_oneshot import OneshotProviderError, run_oneshot_llm
 from cubeplex.streams.conversation_events import append_event
@@ -111,8 +112,10 @@ Roles = Annotated[RoleRepository, Depends(repo)]
 async def present(
     ctx: RequestContext, roles: RoleRepository, role: AgentDefinition
 ) -> dict[str, Any] | None:
+    if role.kind != "native":
+        return None
     policy = await roles.policy(role.id)
-    admin = ctx.role == Role.ADMIN
+    admin = ctx.role == Role.ADMIN and role.source_agent_id is None
     if not admin and (not role.active_revision_id or not policy.permits(ctx.user.id)):
         return None
     revisions = await roles.revisions(role.id)
@@ -120,7 +123,7 @@ async def present(
     result: dict[str, Any] = {
         "id": role.id,
         "name": data["name"],
-        "description": data["description"],
+        "description": data.get("description", ""),
         "enabled": policy.enabled,
         "active_revision_id": role.active_revision_id,
     }
@@ -145,6 +148,10 @@ async def present(
 
 @router.get("", response_model=list[ManagedAgent | PublishedAgent], responses=READ_ERRORS)
 async def list_agents(ctx: Member, roles: Roles) -> list[dict[str, Any]]:
+    await AgentDistribution(roles.session, ctx.org_id, ctx.workspace_id).refresh_catalog(
+        ctx.user.id
+    )
+    await roles.session.commit()
     return [
         item for role in await roles.list(limit=10000) if (item := await present(ctx, roles, role))
     ]
@@ -153,6 +160,9 @@ async def list_agents(ctx: Member, roles: Roles) -> list[dict[str, Any]]:
 @router.get("/{agent_id}", response_model=ManagedAgent | PublishedAgent, responses=READ_ERRORS)
 async def get_agent(agent_id: str, ctx: Member, roles: Roles) -> dict[str, Any]:
     role = await roles.get(agent_id)
+    if role and role.source_agent_id:
+        role = await roles.for_use(role.id, ctx.user.id)
+        await roles.session.commit()
     if role and (result := await present(ctx, roles, role)):
         return result
     raise HTTPException(404, "Agent unavailable")
@@ -160,7 +170,7 @@ async def get_agent(agent_id: str, ctx: Member, roles: Roles) -> dict[str, Any]:
 
 async def locked(agent_id: str, roles: Roles, ctx: Admin) -> AgentDefinition:
     role = await roles.locked(agent_id)
-    if not role:
+    if not role or role.source_agent_id:
         raise HTTPException(404, "Agent unavailable")
     return role
 
@@ -303,7 +313,7 @@ async def preview(
     agent_id: str, body: Preview, ctx: Admin, roles: Roles, request: Request
 ) -> dict[str, str]:
     role = await roles.get(agent_id)
-    if not role:
+    if not role or role.source_agent_id:
         raise HTTPException(404, "Agent unavailable")
     try:
         async with AsyncExitStack() as stack:

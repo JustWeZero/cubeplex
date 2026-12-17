@@ -79,9 +79,10 @@ async def bind_instance(
         roles = RoleRepository(
             instances.session, org_id=instances.org_id, workspace_id=instances.workspace_id
         )
-        role = await roles.locked(agent_id)
+        role = await roles.for_use(agent_id, user_id)
         if (
             not role
+            or role.kind != "native"
             or not role.active_revision_id
             or not (await roles.policy(agent_id)).permits(user_id)
         ):
