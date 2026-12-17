@@ -91,7 +91,7 @@ async def deliver(
         db,
         source.conversation_id,
         event_type="inbox_updated",
-        data={},
+        data={"delivery_id": delivery.id, "message_id": message.id},
         actor_user_id=source.actor_user_id,
         attempt_id=target.id,
         task_id=recipient,
@@ -341,7 +341,7 @@ async def links(db: AsyncSession, tasks: list[dict[str, Any]]) -> list[dict[str,
         )
         .order_by(col(AgentSubscription.id))
     )
-    edges = [
+    edges: list[dict[str, Any]] = [
         {
             "source_task_id": row.source_task_id,
             "recipient_task_id": row.recipient_task_id,
@@ -368,7 +368,9 @@ async def links(db: AsyncSession, tasks: list[dict[str, Any]]) -> list[dict[str,
         .order_by(col(AgentMessage.sequence).desc(), col(AgentDelivery.id))
         .limit(100)
     )
+    attempts = {task["task_id"]: task["attempt_id"] for task in tasks}
     for msg, delivery in messages:
+        producer = attempts[msg.source_task_id]
         edges.append(
             {
                 "source_task_id": msg.source_task_id,
@@ -378,6 +380,10 @@ async def links(db: AsyncSession, tasks: list[dict[str, Any]]) -> list[dict[str,
                 "created_at": utc_isoformat(msg.created_at),
                 "id": delivery.id,
                 "message_id": msg.id,
+                "sequence": str(msg.sequence),
+                "result_attempt_id": (
+                    producer if msg.client_message_id == f"result:{producer}" else None
+                ),
             }
         )
     return edges

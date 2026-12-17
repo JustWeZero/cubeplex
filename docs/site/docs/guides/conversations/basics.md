@@ -22,8 +22,7 @@ You can also click **New Chat** in the sidebar to start fresh at any time.
 
 If your administrator has enabled multi-agent conversations for this workspace, open
 `/w/<workspace-id>?multi_agent=true`. Check for **Multi-agent conversation** above
-the input, then send your message. The queue count shows how many runs are waiting
-for a worker. You can refresh or reopen the conversation while you wait. After a
+the input, then send your message. A queued task is waiting for a worker. You can refresh or reopen the conversation while you wait. After a
 disconnect, the page resumes from the last applied event. If access is revoked,
 the page clears the affected conversation and reloads what you can still see.
 
@@ -34,7 +33,9 @@ Choose **Submit** to queue your reply for the same run or **Cancel** to stop it.
 
 ### Manage tasks in a conversation
 
-Each task above the message box shows its goal, role, status and available result. You can keep chatting while tasks run. When several tasks ask for input, reply inside the matching task. You can reopen the conversation and answer them in any order.
+The card under your message groups the original task, delegated work and any summary. **Result delivered** means the parent task received that attempt’s result. A summary can still be queued or running after the original task completes. The final reply appears with the original request.
+
+The card opens while work is active. Select its heading to collapse it. Your choice survives updates and a refresh in the same tab. Questions stay available even when the card is collapsed. Use **Open side panel** for task controls, files and full results.
 
 - **Follow up** sends a separate task to the same instance. It keeps the original task running.
 - **Delegate** creates a child task for a specialist in a new instance. Under **Dependencies**, choose tasks from the same branch of work. **Wait before starting** delays execution until the selected result is ready. **Wait before submitting** allows preparation but holds the final result.
@@ -216,7 +217,7 @@ This access is read-only: the agent cannot delete artifacts through it.
 
 ## Reconnecting to a conversation
 
-With multi-agent execution enabled, the conversation shows the number of active runs and pending approvals above the input. Use `?task_id=…` or `?instance_id=…` on a conversation link to narrow the counts. Removing the filter reloads all runs and approvals you can see. Reopening the page loads the current state. After a connection drops, the page resumes from the last update it applied. If that position has expired or your access changes, it reloads the state you can still see. Live text may skip fragments during a disconnect. The saved reply appears when it is available.
+With multi-agent execution enabled, each card shows progress and pending requests. Use `?task_id=…` or `?instance_id=…` on a conversation link to filter the tasks. Removing the filter reloads all runs and approvals you can see. Reopening the page loads the current state. After a connection drops, the page resumes from the last update it applied. If that position has expired or your access changes, it reloads the state you can still see. Live text may skip fragments during a disconnect. The saved reply appears when it is available.
 
 When retrying a message after an upgrade, use the same account, conversation, `client_message_id` and request body. The server reuses the original admission. Changed requests with that ID return 409. Under the workspace prefix, `GET /conversations/{id}/admitted-run?client_message_id=…` returns your run ID or null if there is no matching admission.
 
@@ -228,7 +229,7 @@ Each workspace runs its own instances. Using the same agent in two workspaces do
 
 ## Explore task and agent activity
 
-Use **Open side panel** to expand the list above the message box. Choose a root task, task or role. The selection stays in place when you switch views. The same controls work with the keyboard and on narrow screens.
+Use **Open side panel** on a card to inspect that group of tasks. Choose a root task, task or role. The selection stays in place when you switch views. The same controls work with the keyboard and on narrow screens.
 
 - **Tasks** shows parent tasks and explicit dependencies. Expand **Attempts** to see earlier runs. Stopping a reply targets its run. Cancelling a task also affects its unfinished children. **Checking outcome** means the final outcome is still unknown. Check any external effects, then choose **Cancel task and children** and confirm to release the instance. This does not repeat the action. A dependency can still succeed after an explicit retry. Waiting ends if its deadline passes or the required goal is cancelled or revised.
 - **Agents** shows instances and delegation. Filter subscriptions and the latest 100 visible deliveries by type or start time. Arrows point from source to recipient. A message does not create a task dependency.

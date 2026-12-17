@@ -1,6 +1,14 @@
 'use client'
 
-import { Fragment, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react'
+import {
+  type ReactNode,
+  Fragment,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useCallback,
+  useMemo,
+} from 'react'
 import { useTranslations } from 'next-intl'
 import {
   useMessageStore,
@@ -17,12 +25,15 @@ import {
 } from '@cubeplex/core'
 import type {
   AssistantMessage as AssistantMessageType,
+  ExecutionSnapshot,
+  ExecutionTask,
   Message,
   SubagentSummary,
   TurnUsage,
 } from '@cubeplex/core'
 import { toast } from 'sonner'
 import { Loader2 } from 'lucide-react'
+import { ExecutionCard, executionHistory } from './ExecutionCard'
 import { UserMessage } from './UserMessage'
 import { SenderBadge } from './SenderBadge'
 import { AssistantMessage, HistoryAssistantMessage } from './AssistantMessage'
@@ -53,6 +64,9 @@ import {
 import { cn } from '@/lib/utils'
 
 interface MessageListProps {
+  execution?: ExecutionSnapshot
+  onDetails?: (root: string) => void
+  renderApproval?: (approval: ExecutionSnapshot['pending_approvals'][number]) => ReactNode
   conversationId: string
 }
 
@@ -260,11 +274,16 @@ async function handlePendingSubmitError(
   throw err
 }
 
-export function MessageList({ conversationId }: MessageListProps) {
+export function MessageList({
+  conversationId,
+  execution,
+  onDetails,
+  renderApproval,
+}: MessageListProps) {
   const t = useTranslations('chat')
   const tAskUser = useTranslations('askUser')
   const {
-    messages,
+    messages: history,
     isStreaming,
     statusPhase,
     mainStream,
@@ -274,6 +293,33 @@ export function MessageList({ conversationId }: MessageListProps) {
     contextWindow,
     contextTokens,
   } = useMessages(conversationId)
+  const hasMoreOlder = useMessageStore((s) => s.hasMoreByConv[conversationId] ?? false)
+  const { messages, cards, detached, receipts } = useMemo(
+    () => executionHistory(history, execution, hasMoreOlder),
+    [history, execution, hasMoreOlder],
+  )
+  function renderCard(tasks?: ExecutionTask[]) {
+    if (!tasks || !onDetails) return null
+    return (
+      <ExecutionCard
+        key={JSON.stringify([conversationId, tasks[0].root_task_id ?? tasks[0].task_id])}
+        conversationId={conversationId}
+        tasks={tasks}
+        receipts={receipts}
+        onDetails={onDetails}
+      >
+        {renderApproval &&
+          execution?.pending_approvals
+            .filter((approval) =>
+              tasks.some(
+                (task) =>
+                  task.task_id === approval.task_id && task.attempt_id === approval.attempt_id,
+              ),
+            )
+            .map(renderApproval)}
+      </ExecutionCard>
+    )
+  }
   const compactingThisConversation = useCompactionPendingStore(
     (s) => s.compactingConversationIds[conversationId] === true,
   )
@@ -285,7 +331,6 @@ export function MessageList({ conversationId }: MessageListProps) {
   const loadOlderMessages = useMessageStore((s) => s.loadOlderMessages)
   const loadOlderUntilSeq = useMessageStore((s) => s.loadOlderUntilSeq)
   const messagesLoadingState = useMessageStore((s) => s.loadingMessagesByConv[conversationId])
-  const hasMoreOlder = useMessageStore((s) => s.hasMoreByConv[conversationId] ?? false)
   const isLoadingOlder = useMessageStore((s) => s.loadingOlderByConv[conversationId] ?? false)
   const oldestSeq = useMessageStore((s) => s.oldestSeqByConv[conversationId] ?? null)
   const pendingConfirmMap = useMessageStore((s) => s.pendingConfirmMap)
@@ -692,15 +737,15 @@ export function MessageList({ conversationId }: MessageListProps) {
     }
   }, [])
 
-  // When a new streaming turn starts, force stick to bottom and scroll immediately
+  const multiAgent = !!execution
   useEffect(() => {
-    if (isStreaming) {
+    if (isStreaming && (!multiAgent || stickToBottom.current)) {
       stickToBottom.current = true
       if (scrollRef.current) {
         scrollRef.current.scrollTop = scrollRef.current.scrollHeight
       }
     }
-  }, [isStreaming])
+  }, [isStreaming, multiAgent])
 
   // Scroll-anchor snapshot taken right before a backscroll request. After the
   // older slice renders we shift scrollTop by exactly (newHeight - oldHeight),
@@ -834,6 +879,7 @@ export function MessageList({ conversationId }: MessageListProps) {
                 const rowFailoverEvents = failoverEventsByHistoryKey.get(row.messages[0].id)
                 return (
                   <Fragment key={row.messages[0].id}>
+                    {renderCard(cards.get(row.messages[0].id))}
                     {rowFailoverEvents && rowFailoverEvents.length > 0 && (
                       <ModelChainBanners
                         retryEvent={null}
@@ -945,9 +991,17 @@ export function MessageList({ conversationId }: MessageListProps) {
                         </>
                       )}
                   </div>
+                  {renderCard(cards.get(msg.id))}
                 </Fragment>
               )
             })}
+            {detached.map(renderCard)}
+            {renderApproval &&
+              execution?.pending_approvals
+                .filter(
+                  (approval) => !execution.tasks?.some((task) => task.task_id === approval.task_id),
+                )
+                .map(renderApproval)}
 
             {showPendingCompact && <CompactionMarker pending />}
 

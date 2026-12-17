@@ -315,6 +315,37 @@ async def test_summary_batch_leaves_time_to_claim(
         assert await repo.finish(owned, "completed")
     snapshot = (await client.get(path + "/bootstrap")).json()
     (follow,) = [row for row in snapshot["tasks"] if row["follows"]]
+    assert follow["root_task_id"] == root["task_id"]
+    assert follow["inbox_summary"] and "read_task_inbox" not in follow["goal"]
+    assert follow["status"] == "queued"
+    (receipt,) = [link for link in snapshot["links"] if link.get("result_attempt_id")]
+    assert receipt["result_attempt_id"] == current["attempt_id"]
+    assert receipt["recipient_task_id"] == root["task_id"]
+    assert int(receipt["sequence"]) <= int(snapshot["cursor"])
+
+    from cubeplex.auth.dependencies import request_context
+    from cubeplex.models import Conversation, User
+    from cubeplex.streams.conversation_view import ConversationView
+
+    async with session_factory() as db:
+        conversation = await db.get(Conversation, cid)
+        assert conversation
+        actor = await db.get(User, conversation.creator_user_id)
+        assert actor
+        view = ConversationView(cid, await request_context(ws, actor, db))
+    stream = view.stream(int(receipt["sequence"]) - 1)
+    try:
+        published = json.loads((await anext(stream)).split("data: ")[1])
+        delivered = json.loads((await anext(stream)).split("data: ")[1])
+        assert published["root_task_id"] == delivered["root_task_id"] == root["task_id"]
+        assert published["attempt_id"] == receipt["result_attempt_id"]
+        assert delivered["data"]["delivery_id"] == receipt["id"]
+        assert delivered["data"]["message_id"] == receipt["message_id"]
+        assert datetime.fromisoformat(delivered["occurred_at"]).tzinfo
+        assert delivered["event_id"] != published["event_id"]
+    finally:
+        await stream.aclose()
+
     async with session_factory.begin() as db:
         attempt = await db.get(ExecutionAttempt, follow["attempt_id"])
         assert attempt

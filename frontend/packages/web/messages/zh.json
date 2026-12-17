@@ -2167,6 +2167,8 @@
     "title": "工作区"
   },
   "executionTasks": {
+    "summary": "汇总",
+    "received": "已收到成果",
     "delivery": {
       "destination": "连接地址或证书",
       "credential": "凭据",

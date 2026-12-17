@@ -36,7 +36,8 @@ def describe(task: AgentTask, attempt: ExecutionAttempt) -> dict[str, Any]:
         "external": "external_operation" in attempt.intent,
         "status": "cancelled" if task.cancelled else attempt.status,
         "queue_wait": None,
-        "goal": attempt.intent["content"],
+        "inbox_summary": bool(attempt.intent.get("inbox_for")),
+        "goal": "" if attempt.intent.get("inbox_for") else attempt.intent["content"],
         "result_ref": task.result_ref if attempt.status == "completed" else None,
         "result": (
             task.result

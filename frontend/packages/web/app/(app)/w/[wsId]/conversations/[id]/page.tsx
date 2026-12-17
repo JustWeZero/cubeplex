@@ -55,7 +55,7 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
   const [syncedConvId, setSyncedConvId] = useState<string | null>(null)
   const execution = useMessageStore((s) => s.executions[conversationId])
   const [host, setHost] = useState<HTMLDivElement | null>(null)
-  const queued = execution?.active_runs.filter((run) => run.status === 'queued').length ?? 0
+  const [selectedRoot, setSelectedRoot] = useState('')
   const [metadata, setMetadata] = useState<Conversation>()
   const bound = metadata?.id === conversationId ? metadata : undefined
   const { assistants } = useSuperagents(bound?.multi_agent ? wsId : undefined)
@@ -237,63 +237,56 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
       executionHost={execution ? setHost : undefined}
     >
       <ArtifactGallery conversationId={conversationId} />
-      <MessageList conversationId={conversationId} />
+      <MessageList
+        conversationId={conversationId}
+        execution={execution}
+        onDetails={(root) => {
+          setSelectedRoot(root)
+          usePanelStore.setState({ view: { type: 'execution', conversationId } })
+        }}
+        renderApproval={(approval) =>
+          approval.payload?.kind === 'ask' ? (
+            <AskUserCard
+              key={approval.approval_id}
+              pending={{
+                question_id: approval.question_id,
+                questions: approval.payload.questions,
+                run_id: approval.run_id,
+                timeout_seconds: null,
+                requestedAt: 0,
+              }}
+              onSubmit={(answers) =>
+                resolveQuestion(() =>
+                  answerWorkerQuestion(
+                    client,
+                    conversationId,
+                    approval,
+                    answers,
+                    `web:${approval.approval_id}`,
+                  ),
+                )
+              }
+              onCancel={() =>
+                resolveQuestion(() => cancelActiveRun(client, conversationId, approval.run_id))
+              }
+            />
+          ) : null
+        }
+      />
       <div className="relative z-10 bg-background px-4">
-        {execution &&
-          (!!execution.tasks?.length ||
-            execution.active_runs.length > 0 ||
-            execution.pending_approvals.length > 0) && (
-            <div className="max-h-[40dvh] overflow-auto py-1 text-sm text-muted-foreground">
-              <p role="status">
-                {t('executionSummary', {
-                  queued,
-                  active: execution.active_runs.filter(
-                    (run) => run.status !== 'waiting' && run.status !== 'queued',
-                  ).length,
-                  waiting: execution.pending_approvals.length,
-                })}
-              </p>
-              <ExecutionTasks
-                assistant={assistant}
-                key={conversationId}
-                host={host}
-                execution={execution}
-                workspaceId={wsId}
-                client={client}
-                conversationId={conversationId}
-                renderApproval={(approval) =>
-                  approval.payload?.kind === 'ask' ? (
-                    <AskUserCard
-                      key={approval.approval_id}
-                      pending={{
-                        question_id: approval.question_id,
-                        questions: approval.payload.questions,
-                        run_id: approval.run_id,
-                        timeout_seconds: null,
-                        requestedAt: 0,
-                      }}
-                      onSubmit={(answers) =>
-                        resolveQuestion(() =>
-                          answerWorkerQuestion(
-                            client,
-                            conversationId,
-                            approval,
-                            answers,
-                            `web:${approval.approval_id}`,
-                          ),
-                        )
-                      }
-                      onCancel={() =>
-                        resolveQuestion(() =>
-                          cancelActiveRun(client, conversationId, approval.run_id),
-                        )
-                      }
-                    />
-                  ) : null
-                }
-              />
-            </div>
-          )}
+        {execution && host && (
+          <ExecutionTasks
+            assistant={assistant}
+            key={JSON.stringify([conversationId, selectedRoot])}
+            initialRoot={selectedRoot}
+            host={host}
+            execution={execution}
+            workspaceId={wsId}
+            client={client}
+            conversationId={conversationId}
+            renderApproval={() => null}
+          />
+        )}
         <ConversationTaskProgress conversationId={conversationId} />
         <div className="py-3">
           <InputBar

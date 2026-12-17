@@ -41,6 +41,8 @@ export interface HistoryWindowPage {
 }
 
 export interface ExecutionLink {
+  result_attempt_id?: string | null
+  sequence?: string
   id: string
   source_task_id: string
   recipient_task_id: string
@@ -64,6 +66,7 @@ export interface ExecutionRun {
 }
 
 export interface ExecutionTask {
+  inbox_summary?: boolean
   external?: boolean
   queue_wait?: 'dispatcher' | 'broker' | 'worker' | null
   task_id: string

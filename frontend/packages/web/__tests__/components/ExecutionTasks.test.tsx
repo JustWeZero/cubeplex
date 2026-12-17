@@ -1,3 +1,4 @@
+import { ExecutionCard, executionHistory } from '@/components/chat/ExecutionCard'
 import { createApiClient, type ExecutionTask, type ExecutionSnapshot } from '@cubeplex/core'
 import { fireEvent, render, screen, within, waitFor } from '@testing-library/react'
 import { NextIntlClientProvider } from 'next-intl'
@@ -193,4 +194,89 @@ it('navigates an explicit prerequisite and retains that node when opening files'
     ),
   )
   expect(load).toHaveBeenCalledTimes(1)
+})
+
+it('keeps collapsed work and its approval attached to the root on refresh', () => {
+  const root = task('R')
+  const child = { ...task('C'), parent_task_id: 'R', root_task_id: 'R' }
+  const view = (current: ExecutionTask) => (
+    <NextIntlClientProvider locale="en" messages={en}>
+      <ExecutionCard
+        conversationId="conv"
+        tasks={[root, current]}
+        receipts={new Set(['attempt-C'])}
+        onDetails={vi.fn()}
+      >
+        <button>Approve C</button>
+      </ExecutionCard>
+    </NextIntlClientProvider>
+  )
+  const first = render(view(child))
+  expect(screen.getByText('Result delivered')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { expanded: true }))
+  first.unmount()
+  render(view({ ...child, status: 'completed', result: 'actual result' }))
+  expect(screen.queryByText('actual result')).toBeNull()
+  expect(screen.getByText('Approve C')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { expanded: false }))
+  expect(screen.getByText('actual result')).toBeTruthy()
+})
+
+it('returns an inbox answer to its own turn without repeating worker output or instructions', () => {
+  const root = task('R')
+  const child = { ...task('C'), parent_task_id: 'R', root_task_id: 'R', result: '17' }
+  const summary = {
+    ...task('S'),
+    inbox_summary: true,
+    goal: 'read_task_inbox',
+    root_task_id: 'R',
+    follows: 'R',
+  }
+  const user = (id: string) => ({ id, run_id: 'run-' + id, role: 'user' as const, content: [] })
+  const answer = (id: string) => ({
+    ...user(id),
+    role: 'assistant' as const,
+    content: [{ type: 'text' as const, text: '17' }],
+  })
+  const { messages, cards, receipts } = executionHistory(
+    [user('R'), user('C'), answer('C'), user('B'), user('S'), answer('S')],
+    {
+      cursor: '8',
+      roots: [],
+      active_runs: [],
+      pending_approvals: [],
+      tasks: [root, child, summary, task('B')],
+      links: [
+        {
+          id: 'old',
+          kind: 'publish',
+          topic: 'result',
+          source_task_id: 'C',
+          recipient_task_id: 'R',
+          created_at: '',
+          result_attempt_id: 'old-C',
+        },
+      ],
+    },
+  )
+  expect(messages).toEqual([user('R'), answer('S'), user('B')])
+  expect(cards.get('R')).toEqual([root, child, summary])
+  expect(receipts.has(child.attempt_id)).toBe(false)
+})
+
+it('keeps completed cards out of later pages until the original turn is loaded', () => {
+  const old = { ...task('old'), status: 'completed' as const }
+  const current = task('waiting')
+  const snapshot = {
+    cursor: '2',
+    tasks: [old, current],
+    roots: [],
+    active_runs: [],
+    pending_approvals: [],
+  }
+  expect(executionHistory([], snapshot, true).detached).toEqual([[current]])
+  const earlier = { id: 'earlier', role: 'user' as const, run_id: old.run_id, content: [] }
+  const page = executionHistory([earlier], snapshot, false)
+  expect(page.cards.get('earlier')).toEqual([old])
+  expect(page.detached).toEqual([[current]])
 })

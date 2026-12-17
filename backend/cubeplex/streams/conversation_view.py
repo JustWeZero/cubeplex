@@ -16,6 +16,7 @@ from cubeplex import db
 from cubeplex.auth.context import RequestContext
 from cubeplex.auth.dependencies import request_context, require_member
 from cubeplex.models import ApiKey, Conversation, User
+from cubeplex.models.agent_task import AgentTask
 from cubeplex.models.conversation_event import ConversationEvent
 from cubeplex.models.conversation_execution import ConversationExecutionAdmission
 from cubeplex.models.execution_attempt import ExecutionAttempt
@@ -285,6 +286,18 @@ class ConversationView:
                         else None
                     )
                     frame = ""
+                    root_id = None
+                    if event and event.task_id:
+                        # Resolve after admission. Delegation can reparent a new task
+                        # in the same transaction that emitted its first event.
+                        root_id = await session.scalar(
+                            select(AgentTask.root_task_id).where(
+                                AgentTask.id == event.task_id,
+                                col(AgentTask.root_task_id).in_(
+                                    self.attempts().with_only_columns(col(ExecutionAttempt.task_id))
+                                ),
+                            )
+                        )
                     # Flush cached text before the durable terminal event. While caught up,
                     # only poll attempts still running and visible to this subscriber.
                     if event is None:
@@ -344,6 +357,9 @@ class ConversationView:
                 **_identity(event),
                 "sequence": str(cursor),
                 "event_id": event.id,
+                "schema_version": 1,
+                "occurred_at": utc_isoformat(event.created_at),
+                "root_task_id": root_id,
                 "type": event.event_type,
                 "data": event.data,
             }

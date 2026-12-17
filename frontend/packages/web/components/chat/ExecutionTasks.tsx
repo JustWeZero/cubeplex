@@ -18,6 +18,7 @@ import type { Assistant, WorkerChoice } from '@/hooks/useSuperagents'
 import { Button } from '@/components/ui/button'
 
 interface Props {
+  initialRoot?: string
   assistant?: Assistant
   host?: HTMLDivElement | null
   client: ApiClient
@@ -33,13 +34,15 @@ export function ExecutionTasks(props: Props) {
   const t = useTranslations('executionTasks')
   const roles = useTranslations('specialists')
   const [view, setView] = useState<'tasks' | 'agents' | 'tools' | 'files' | 'results'>('tasks')
-  const [root, setRoot] = useState('')
+  const [root, setRoot] = useState(props.initialRoot ?? '')
   const [node, setNode] = useState('')
   const [fileTask, setFileTask] = useState('')
   const [role, setRole] = useState('')
   const [kind, setKind] = useState('')
   const [since, setSince] = useState('')
-  const all = execution.tasks ?? []
+  const all = (execution.tasks ?? []).map((task) =>
+    task.inbox_summary ? { ...task, goal: t('summary') } : task,
+  )
   const scope = all.filter((task) => !root || task.root_task_id === root)
   const tasks = scope.filter(
     (task) => (!node || node === task.task_id) && (!role || role === task.agent_id),

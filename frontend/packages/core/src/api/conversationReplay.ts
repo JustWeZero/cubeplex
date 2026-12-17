@@ -13,6 +13,9 @@ export function executionQuery(filter?: ExecutionFilter): string {
 }
 
 export interface ConversationEvent {
+  schema_version?: number
+  occurred_at?: string
+  root_task_id?: string | null
   event_id: string
   sequence: string
   conversation_id: string

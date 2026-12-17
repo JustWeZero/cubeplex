@@ -1,0 +1,159 @@
+import { useState, type ReactNode } from 'react'
+import { ChevronRight } from 'lucide-react'
+import { useTranslations } from 'next-intl'
+import type { ExecutionTask, ExecutionSnapshot, Message } from '@cubeplex/core'
+import { Button } from '@/components/ui/button'
+
+// A summary can arrive after the user has already started another goal.
+function inProgress(task: ExecutionTask) {
+  return !['completed', 'cancelled', 'failed'].includes(task.status)
+}
+
+export function executionHistory(
+  history: Message[],
+  execution?: ExecutionSnapshot,
+  hasMore = false,
+) {
+  const groups = new Map<string, ExecutionTask[]>()
+  const byTask = new Map<string, ExecutionTask>()
+  for (const task of execution?.tasks ?? []) {
+    const root = task.root_task_id ?? task.task_id
+    const group = groups.get(root) ?? []
+    group.push(task)
+    groups.set(root, group)
+    byTask.set(task.task_id, task)
+  }
+  const runs = new Map<string, ExecutionTask>()
+  for (const run of execution?.roots ?? []) {
+    const task = run.task_id && byTask.get(run.task_id)
+    if (task) runs.set(run.run_id, task)
+  }
+  for (const task of byTask.values()) runs.set(task.run_id, task)
+
+  const anchors = new Map<string, string>()
+  const lastByRoot = new Map<string, string>()
+  const summaries = new Map<string, Message[]>()
+  const visible = history.filter((message) => {
+    const task = message.run_id && runs.get(message.run_id)
+    if (!task) return true
+    const root = task.root_task_id ?? task.task_id
+    if (task.inbox_summary) {
+      if (message.role === 'assistant' && task.agent_id === 'supervisor') {
+        const batch = summaries.get(root) ?? []
+        batch.push(message)
+        summaries.set(root, batch)
+      }
+      return false
+    }
+    if (task.parent_task_id) return false
+    if (message.role !== 'tool_result') {
+      if (!anchors.has(root)) anchors.set(root, message.id)
+      lastByRoot.set(root, message.id)
+    }
+    return true
+  })
+  const cards = new Map<string, ExecutionTask[]>()
+  const detached: ExecutionTask[][] = []
+  const replies = new Map<string, Message[]>()
+  for (const [root, tasks] of groups) {
+    const batch = summaries.get(root)
+    const anchor = anchors.get(root) ?? batch?.[0].id
+    if (anchor) cards.set(anchor, tasks)
+    else if (!hasMore || tasks.some(inProgress)) detached.push(tasks)
+    if (!batch) continue
+    const last = lastByRoot.get(root)
+    if (last) replies.set(last, batch)
+    else visible.push(...batch)
+  }
+  const messages = groups.size ? visible.flatMap((m) => [m, ...(replies.get(m.id) ?? [])]) : history
+  const receipts = new Set<string>()
+  for (const link of execution?.links ?? []) {
+    const task = byTask.get(link.source_task_id)
+    if (task?.parent_task_id === link.recipient_task_id && link.result_attempt_id) {
+      receipts.add(link.result_attempt_id)
+    }
+  }
+  return { messages, cards, detached, receipts }
+}
+
+interface Props {
+  conversationId: string
+  tasks: ExecutionTask[]
+  receipts: Set<string>
+  onDetails: (root: string) => void
+  children?: ReactNode
+}
+
+export function ExecutionCard({ conversationId, tasks, receipts, onDetails, children }: Props) {
+  const t = useTranslations('executionTasks')
+  const root = tasks.find((task) => task.task_id === task.root_task_id) ?? tasks[0]
+  const storageKey = JSON.stringify(['execution', conversationId, root.task_id])
+  const [manual, setManual] = useState<boolean | null>(() => {
+    try {
+      const value = sessionStorage.getItem(storageKey)
+      return value === null ? null : value === 'open'
+    } catch {
+      return null
+    }
+  })
+  const active = tasks.find(inProgress)
+  const issue = tasks.find((task) => task.status === 'failed' || task.status === 'cancelled')
+  const expanded = manual ?? !!active
+  const toggle = () => {
+    setManual(!expanded)
+    try {
+      sessionStorage.setItem(storageKey, expanded ? 'closed' : 'open')
+    } catch {
+      /* Storage can be disabled in private browsing. */
+    }
+  }
+  return (
+    <section className="my-3 rounded-lg border bg-background p-3 text-sm">
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+          aria-expanded={expanded}
+          onClick={toggle}
+        >
+          <ChevronRight
+            aria-hidden
+            className={expanded ? 'size-4 shrink-0 rotate-90' : 'size-4 shrink-0'}
+          />
+          <span className="truncate font-medium">{root.goal || t('summary')}</span>
+          <span className="shrink-0 text-xs text-muted-foreground" role="status">
+            {active?.inbox_summary && t('summary') + ' · '}
+            {t((active ?? issue ?? root).status)}
+          </span>
+        </button>
+        <Button size="xs" variant="outline" onClick={() => onDetails(root.root_task_id ?? '')}>
+          {t('expand')}
+        </Button>
+      </div>
+      {expanded &&
+        tasks
+          .filter((task) => task !== root || tasks.length > 1)
+          .map((task) => (
+            <div key={task.task_id} className="mt-2 border-t pt-2 break-words">
+              <span>
+                {task === root ? t('root') : task.inbox_summary ? t('summary') : task.goal}
+              </span>
+              <span className="text-muted-foreground">
+                {' '}
+                · {t(task.status)}
+                {receipts.has(task.attempt_id) && (
+                  <>
+                    {' '}
+                    · <span>{t('received')}</span>
+                  </>
+                )}
+              </span>
+              {task.parent_task_id && task.result && (
+                <p className="whitespace-pre-wrap">{task.result}</p>
+              )}
+            </div>
+          ))}
+      {children}
+    </section>
+  )
+}
