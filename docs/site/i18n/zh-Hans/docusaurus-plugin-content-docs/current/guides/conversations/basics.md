@@ -193,12 +193,11 @@ Worker 提问时，刷新后仍可看到问题表单。点击**提交**将答复
 
 在智能体中心创建连接，填写 API 密钥并授权。使用内网地址，优先选用 HTTPS。私有 CA 仅对当前连接生效。发布引用该连接的 Worker，并将它加入助手。测试连接只检查能力，不启动任务。停用后阻止新请求，删除仍被引用的连接返回 409 和引用清单。
 
-
 在 `/api/v1/ws/{workspace_id}` 下调用 `POST /tasks/{parent_id}/external`，提交 `agent_id`、`client_message_id`、`content` 和可选的 `inputs`。目标由 Worker 决定。同一根任务下，传入 `continue_task_id` 可续聊同一连接上已成功的会话。在对话中追问会复用已授权的实例。
 
 每次请求前均核对实时权限、目标、协议、身份和凭据修订。提交前目标变化会暂停任务，请在任务卡片核对变更或补充缺失字段。仅改名或修改无关成员无需确认。
 
-发起人可读取 `GET /tasks/{id}/external`，将其中的 `target_revision`、唯一的 `client_message_id` 和要求补充的 `inputs` 提交到 `POST /tasks/{id}/confirm-target`。修订过期返回 409。同一次确认重试时复用消息 ID。已发出的操作保留原关联，结果不明时切勿用新密钥重发。
+发起人可读取 `GET /tasks/{id}/external`，将其中的 `target_revision`、唯一的 `client_message_id` 和要求补充的 `inputs` 提交到 `POST /tasks/{id}/confirm-target`。修订过期返回 409。重试同一次确认时，复用相同的消息 ID（`client_message_id`）和输入。已发出的操作保留原目标和凭据修订。结果不明时，再次发送前请先与服务方核实。更换消息 ID 或轮换 API 密钥都无法排除重复执行的风险。
 
 A2A 入站默认关闭。工作空间管理员可为私有原生 Worker 调用 `PUT /agents/{agent_id}/a2a-inbound`，传入 `{"user_ids":["user-example"]}`。空列表关闭授权。出站分发不会开启入站权限。
 
@@ -228,7 +227,7 @@ JSON-RPC 适配器仅接受文本。使用 `HTTP+JSON` 时，若 `allow_attachme
 
 查看外部任务状态中的可选字段 `reason`。遇到 `dify_credentials` 时检查应用密钥和 Dify 访问限制，遇到 `dify_binding` 时检查 API 地址、应用模式、输入名称、必填字段及长度。遇到 `dify_quota` 时检查 Dify 和模型供应商的配额，遇到 `dify_concurrency` 时检查当前负载。遇到 `dify_provider`、`dify_model` 或 `dify_completion` 时检查已发布应用的模型设置。API 仅返回可识别的 [Dify 错误](https://docs.dify.ai/en/api-reference/guides/errors)类别，详细原因请查阅服务方的运行记录。
 
-使用独立 Worker 验证接入时，准备三个专用只读测试应用，其中 Workflow 接收名为 `url` 的文本字段，两种对话应用均无必填表单字段。选用运行时间足够长、来得及取消的 Chatflow。将应用密钥放在仓库外的私有 UTF-8 文件中，每行以 `dify workflow`、`dify chatflow` 或 `dify agent` 开头，后接冒号和密钥。在 `multi_agent.broker_url` 中配置独立的 Redis 消息代理，然后选择一种测试环境。
+使用独立 Worker 验证接入时，准备三个专用只读测试应用，其中 Workflow 接收名为 `url` 的文本字段，两种对话应用均无必填表单字段。选用运行时间足够长、来得及取消的 Chatflow。将应用密钥放在仓库外的私有 UTF-8 文件中，每行以 `dify workflow`、`dify chatflow` 或 `dify agent` 开头，后接冒号和密钥。在 `multi_agent.broker_url` 中为测试环境配置独立的 Redis 消息代理。
 
 将 `CUBEPLEX_TEST_DIFY_ENDPOINT` 设为以 `/v1` 结尾的内网 API 地址，将 `CUBEPLEX_TEST_DIFY_KEY_FILE` 设为测试密钥文件路径。Workflow 接收 `offline-test`。
 

@@ -251,12 +251,11 @@ Use `GET /managed-files/{file_id}/versions/{version}` to download an authorized 
 
 In Agent Center, create a connection, enter its API key and grant access. Use a private network address and prefer HTTPS. A private CA applies only to this connection. Publish a Worker that uses the connection and include it in the assistant. Test Connection checks capabilities without starting work. Disabling the connection blocks new requests. Deleting a referenced connection returns 409 with references.
 
-
 Under `/api/v1/ws/{workspace_id}`, send `POST /tasks/{parent_id}/external` with `agent_id`, `client_message_id`, `content` and optional `inputs`. The Worker determines the destination. To continue a successful session on the same connection under the same root, pass `continue_task_id`. Following up in the conversation reuses the authorized instance.
 
 Before each request the worker checks current permissions, destination, protocol, identity and credential revision. A change before submission pauses the task. Review the changes or fill in missing fields in the task card. A rename or an unrelated membership edit needs no confirmation.
 
-The initiator can read `GET /tasks/{id}/external` and send its `target_revision`, a unique `client_message_id` and any requested `inputs` to `POST /tasks/{id}/confirm-target`. A stale revision returns 409. Reuse the same message ID for the same confirmation. Already submitted operations keep their original association. Never replay an uncertain request with a new key.
+The initiator can read `GET /tasks/{id}/external` and send its `target_revision`, a unique `client_message_id` and any requested `inputs` to `POST /tasks/{id}/confirm-target`. A stale revision returns 409. When retrying a confirmation, reuse the same message ID (`client_message_id`) and inputs. Submitted operations stay associated with their original destination and credential revision. If the outcome is unknown, check with the provider before sending again. Changing the message ID or rotating the API key cannot rule out duplicate execution.
 
 Inbound A2A is disabled by default. A workspace administrator can use `PUT /agents/{agent_id}/a2a-inbound` with `{"user_ids":["user-example"]}` for a private native Worker. An empty list disables access. Outbound grants never enable inbound access.
 
@@ -286,7 +285,7 @@ For either chat binding, use `continue_task_id` after a successful reply. The wo
 
 Check the optional `reason` in the external task status. For `dify_credentials`, check the app key and Dify's access restrictions. For `dify_binding`, check the API base, app mode, input name, required fields and length. For `dify_quota`, check Dify and its model provider's quota. For `dify_concurrency`, check current load. For `dify_provider`, `dify_model` or `dify_completion`, check the published app's model settings. The API returns only recognized categories from [Dify errors](https://docs.dify.ai/en/api-reference/guides/errors). Inspect the provider's run history for details.
 
-To test with an independent worker, use three dedicated read-only apps, a Workflow accepting a text field named `url` and two chat apps without required fields. Use a Chatflow that runs long enough to cancel. Store the app keys in a private UTF-8 file outside the repository. Start each line with `dify workflow`, `dify chatflow` or `dify agent`, followed by a colon and the key. Configure a separate Redis broker in `multi_agent.broker_url` and choose one test environment.
+To test with an independent worker, use three dedicated read-only apps, a Workflow accepting a text field named `url` and two chat apps without required fields. Use a Chatflow that runs long enough to cancel. Store the app keys in a private UTF-8 file outside the repository. Start each line with `dify workflow`, `dify chatflow` or `dify agent`, followed by a colon and the key. Configure a separate Redis broker in `multi_agent.broker_url` for the test environment.
 
 Set `CUBEPLEX_TEST_DIFY_ENDPOINT` to the private API URL ending in `/v1` and `CUBEPLEX_TEST_DIFY_KEY_FILE` to the test key file. The Workflow receives `offline-test`.
 
