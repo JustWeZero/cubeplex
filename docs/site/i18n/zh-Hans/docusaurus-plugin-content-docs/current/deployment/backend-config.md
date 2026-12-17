@@ -126,6 +126,12 @@ frontend_base_url: "https://cubeplex.example.com"
 选择工作空间侧边栏中的**开发者文档**，或在 Web 站点打开 `/docs/guide`，即可在浏览器直接阅读。
 按 `/` 搜索路径或字段，选择接口可查看参数和响应。
 
+在指南的**接入多智能体会话**中，从 `GET /api/v1/ws/{workspace_id}/superagents` 选择可用助手。查看助手的 `/{agent_id}/workers`，用空间前缀下的 `/superagent-models` 查询兼容模型。在受信任的主机设置 `CUBEPLEX_API_URL`（含代理前缀的站点地址）、`CUBEPLEX_WORKSPACE_ID`、`CUBEPLEX_SUPERAGENT_ID` 和 `CUBEPLEX_TOKEN`。复制 Python 3、JavaScript（Node.js 22+）或 cURL（7.82+，PowerShell 7.3+）示例。每次运行都会提交真实的订单复核测试，可能产生费用。请使用有权委派复核 Worker 的测试助手。
+
+示例绑定会话，用唯一消息键提交，读取 `bootstrap` 后用 `Last-Event-ID` 接续会话流。示例会主动断开连接并按 `root_task_id` 刷新任务图。核对所有可见任务，包括 Supervisor 结束后才完成的子任务。用同一成员身份读取各项 `result_ref`，权限变化后清除失效结果。人工审批、取消、重试和远端连接检查见指南中的任务和外部服务章节。
+
+在隔离测试环境中装好三种客户端后，从 `backend/` 运行 `uv run pytest tests/e2e/test_agent_api_contracts.py --no-cov` 即可复验。用例使用 HTTP、成员密钥和固定的检查点输出。重连后应同时收到 “Supervisor finished” 和 “Specialist evidence”，撤权后读取旧结果应返回 HTTP 404。该测试不会调用真实模型或外部 Worker 服务。
+
 服务端集成时，以目标工作空间的成员登录，向 `/api/v1/me/api-keys` POST `{"label":"integration"}`。可选的 `expires_at` 须为带时区的 ISO 8601 未来时间。已有密钥和未传此字段的新密钥不会自动到期。设有到期时间的密钥不能签发其他密钥。将仅显示一次的 `token` 存入密钥库，调用时发送 `Authorization: Bearer <token>`。密钥继承持有人的全部成员权限，请使用仅能访问目标空间的账号。调用 DELETE `/api/v1/me/api-keys/{key_id}` 撤销。过期密钥在删除前仍占用十个名额中的一个。
 
 从指南打开 `/docs` 可使用 Swagger UI，打开 `/redoc` 可查阅接口说明，

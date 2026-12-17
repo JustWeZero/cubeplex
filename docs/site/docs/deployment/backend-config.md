@@ -136,6 +136,12 @@ Choose **Developer docs** in the workspace sidebar or open `/docs/guide` on the
 Web host. Press `/` and search for a path or field. Select an operation to read
 its inputs and responses. The guide opens directly in your browser.
 
+Open **Start a multi-agent conversation** in the guide. Choose an available assistant from `GET /api/v1/ws/{workspace_id}/superagents`. Inspect its `/{agent_id}/workers` and query `/superagent-models` under the workspace prefix. On a trusted host set `CUBEPLEX_API_URL` (site URL including any proxy prefix), `CUBEPLEX_WORKSPACE_ID`, `CUBEPLEX_SUPERAGENT_ID` and `CUBEPLEX_TOKEN`. Copy the Python 3, JavaScript (Node.js 22+) or cURL (7.82+, PowerShell 7.3+) example. Each run submits a real trial order review and can incur charges. Use a test assistant with an authorized review Worker.
+
+The example binds a conversation, sends a unique message key, reads `bootstrap` and resumes the conversation stream with `Last-Event-ID`. It deliberately disconnects and refreshes the task graph by `root_task_id`. Check every visible task, including child results after the Supervisor finishes. Read each `result_ref` under the same membership. Discard results if access changes. For human approvals, cancellation, retries and remote connection checks see the guide’s task and external service sections.
+
+To reproduce on isolated test services, from `backend/` run `uv run pytest tests/e2e/test_agent_api_contracts.py --no-cov` with all three clients installed. The test uses HTTP, a member key and deterministic checkpoint output. Expect both “Supervisor finished” and “Specialist evidence” after reconnection, and HTTP 404 on an old result after withdrawal. This test does not contact live model or Worker providers.
+
 For a server integration, sign in as a member of the target workspace and POST to `/api/v1/me/api-keys` with `{"label":"integration"}`. Optionally include `expires_at`, a future ISO 8601 timestamp with a time zone. Existing keys and keys issued without this field have no scheduled expiry. An expiring key cannot issue new keys. Save the returned `token` once in a secret store and send `Authorization: Bearer <token>`. It inherits all of the owner's memberships. Use an account with access only to the intended workspace. Revoke with DELETE `/api/v1/me/api-keys/{key_id}`. Expired keys still count toward the ten-key limit until deleted.
 
 From the guide, open `/docs` for Swagger UI, `/redoc` for the reference or

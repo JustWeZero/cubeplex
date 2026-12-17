@@ -2,6 +2,13 @@
 
 import asyncio
 import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from html import unescape
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -10,6 +17,7 @@ import uvicorn
 from cubeloop.providers.base import AssistantMessage, TextContent
 from jsonschema import Draft202012Validator
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.types import Receive, Scope, Send
 
 from cubeplex.agents.checkpointer import shared_checkpointer
 from cubeplex.config import config
@@ -18,6 +26,9 @@ from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
 from cubeplex.streams import worker_fragments
 from tests.e2e.conftest import create_worker_conversation
 from tests.e2e.external_fixtures import Clients, prepare_external
+from tests.e2e.test_superagents import chat_endpoint as chat_endpoint
+from tests.e2e.test_superagents import model as model
+from tests.e2e.test_superagents import publish
 
 WS = "/api/v1/ws/{workspace_id}"
 CONVERSATION = "/conversations/{conversation_id}"
@@ -219,6 +230,18 @@ async def test_restore_supervisor_and_specialist_results_from_http(
             ) as live:
                 first = await _resume(live, path, baseline["cursor"], after_child["cursor"])
                 second = await _resume(live, path, first[-1]["sequence"], final["cursor"])
+
+                # A revoked Bearer must also stop a stream that is already open.
+                keys = "/api/v1/me/api-keys"
+                key = (await member.post(keys, json={"label": "stream"})).json()
+                headers = {
+                    "Authorization": "Bearer " + key["token"],
+                    "Last-Event-ID": final["cursor"],
+                }
+                async with live.stream("GET", path + "/stream", headers=headers) as stream:
+                    assert stream.status_code == 200
+                    assert (await member.delete(keys + "/" + key["id"])).status_code == 204
+                    assert b"access_revoked" in await stream.aread()
     finally:
         server.should_exit = True
         await serving
@@ -318,3 +341,187 @@ async def test_expired_bearer_cannot_reopen_a_workspace(
     assert (await member.post(keys, json=body)).status_code == 422
     body["expires_at"] = "2099-01-01T10:00:00"
     assert (await member.post(keys, json=body)).status_code == 422
+
+
+@pytest.mark.parametrize("language", ["python", "javascript", "curl"])
+async def test_guide_clients_resume_after_supervisor_finishes(
+    language: str,
+    four_layer_admin_and_member: Clients,
+    session_factory: async_sessionmaker[AsyncSession],
+    model: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    """Run the published clients, disconnecting while a specialist is still working."""
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    key = (await member.post("/api/v1/me/api-keys", json={"label": "guide"})).json()
+    base = f"/api/v1/ws/{ws}"
+    transport = member._transport
+    assert isinstance(transport, httpx.ASGITransport)
+    auth = {"Authorization": "Bearer " + key["token"]}
+    async with httpx.AsyncClient(
+        transport=transport, base_url=member.base_url, headers=auth
+    ) as api:
+        spec = (await api.get("/openapi.json")).json()
+        profile = {"name": "Review", "model": model, "system_prompt": "Review orders"}
+        worker = await publish(admin, "/api/v1/admin/agents", profile)
+        assistant = await publish(
+            admin, "/api/v1/admin/superagents", {**profile, "worker_ids": [worker["id"]]}
+        )
+        assert (await api.get(base + "/superagents")).json() == []
+        assert (await api.get("/api/v1/ws/default-ws/superagents")).status_code == 403
+        creation = spec["paths"][WS + "/conversations"]["post"]
+        params = {p["name"] for p in creation["parameters"] if p["in"] == "query"}
+        assert {"multi_agent", "superagent_id"} <= params
+        denied = await api.post(
+            base + "/conversations",
+            params={"multi_agent": True, "superagent_id": assistant["id"]},
+        )
+        assert denied.status_code == 409
+        contract(spec, "/conversations", "post", 409).validate(denied.json())
+        path = f"/api/v1/admin/superagents/{assistant['id']}/distribution"
+        plan = {
+            "scope": "selected",
+            "workspace_ids": [ws],
+            "revision_id": assistant["active_revision_id"],
+        }
+        token = (await admin.post(path + "/preview", json=plan)).json()["token"]
+        grant = {**plan, "token": token, "confirmed_ids": [worker["id"]]}
+        assert (await admin.put(path, json=grant)).is_success
+        catalog = (await api.get(base + "/superagents")).json()
+        contract(spec, "/superagents").validate(catalog)
+        agent = catalog[0]["id"]
+        assert catalog[0]["available"]
+        choices = (await api.get(base + "/superagent-models")).json()
+        contract(spec, "/superagent-models").validate(choices)
+        assert choices[0]["model_id"] == model["model_id"]
+        roles = (await api.get(base + f"/superagents/{agent}/workers")).json()
+        role = roles[0]["id"]
+        guide = (await api.get("/docs/guide")).text
+        samples = re.findall(r'<pre data-client="(\w+)"[^>]*>(.*?)</pre>', guide, re.S)
+        assert {name for name, _ in samples} == {"python", "javascript", "curl"}
+        assert samples[:3] == samples[3:]
+        messages = spec["paths"][WS + CONVERSATION + "/messages"]["post"]
+        schema = messages["requestBody"]["content"]["application/json"]["schema"]
+        requests = Draft202012Validator({**schema, "components": spec["components"]})
+        response = await api.post(
+            base + "/conversations", params={"multi_agent": True, "superagent_id": agent}
+        )
+        contract(spec, "/conversations", "post", 201).validate(response.json())
+        assert response.json()["superagent_id"] == agent
+        url = base + f"/conversations/{response.json()['id']}/messages"
+        payload = {"content": "Review", "client_message_id": "order", "model": model}
+        requests.validate(payload)
+        receipt = (await api.post(url, json=payload)).json()
+        contract(spec, CONVERSATION + "/messages", "post").validate(receipt)
+        replay = await api.post(url, json=payload)
+        assert replay.json()["task_id"] == receipt["task_id"]
+        conflict = await api.post(url, json={**payload, "content": "Another"})
+        assert conflict.status_code == 409
+        contract(spec, CONVERSATION + "/messages", "post", 409).validate(conflict.json())
+        streams: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
+
+        async def observe(scope: Scope, receive: Receive, send: Send) -> None:
+            if scope["path"].endswith("/stream"):
+                cursor = dict(scope["headers"])[b"last-event-id"].decode()
+                streams.put_nowait((scope["path"].removesuffix("/stream"), cursor))
+            await transport.app(scope, receive, send)
+
+        server = uvicorn.Server(
+            uvicorn.Config(observe, host="127.0.0.1", port=0, lifespan="off", log_level="warning")
+        )
+        serving = asyncio.create_task(server.serve())
+        try:
+            async with asyncio.timeout(10):
+                while not server.started:
+                    await asyncio.sleep(0.01)
+            port = server.servers[0].sockets[0].getsockname()[1]
+            await _run_example(
+                language,
+                unescape(dict(samples)[language]),
+                port,
+                ws,
+                agent,
+                key["token"],
+                tmp_path,
+                streams,
+                api,
+                role,
+                session_factory,
+            )
+        finally:
+            server.should_exit = True
+            await serving
+        await _complete(session_factory, receipt, "Private")
+        task_url = base + f"/tasks/{receipt['task_id']}"
+        result = base + "/results/" + (await api.get(task_url)).json()["result_ref"]
+        assert (await api.get(result)).json()["data"] == "Private"
+        disable = await admin.put(base + f"/superagents/{agent}/policy", json={"enabled": False})
+        assert disable.is_success
+        assert (await api.get(result)).status_code == 404
+        assert (await api.get(task_url)).status_code == 404
+
+
+async def _run_example(
+    name: str,
+    script: str,
+    port: int,
+    ws: str,
+    agent: str,
+    token: str,
+    tmp_path: Path,
+    streams: asyncio.Queue[tuple[str, str]],
+    api: httpx.AsyncClient,
+    role: str,
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    commands = {
+        "python": [sys.executable, "sample.py"],
+        "javascript": ["node", "sample.mjs"],
+        "curl": ["pwsh", "-NoProfile", "-File", "sample.ps1"],
+    }
+    command = commands[name]
+    if not shutil.which(command[0]) or (name == "curl" and not shutil.which("curl")):
+        pytest.skip(f"Guide example needs {command[0]} and curl installed")
+    (tmp_path / command[-1]).write_text(script, encoding="utf-8")
+    env = {
+        **os.environ,
+        "CUBEPLEX_API_URL": f"http://127.0.0.1:{port}",
+        "CUBEPLEX_WORKSPACE_ID": ws,
+        "CUBEPLEX_SUPERAGENT_ID": agent,
+        "CUBEPLEX_TOKEN": token,
+        "NO_PROXY": "127.0.0.1",
+    }
+    process = subprocess.Popen(
+        command, cwd=tmp_path, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    try:
+        async with asyncio.timeout(30):
+            while streams.empty() and process.poll() is None:
+                await asyncio.sleep(0.05)
+            if streams.empty():
+                _, err = process.communicate()
+                pytest.fail(err.decode(errors="replace").replace(token, "***"))
+            conversation, start = await streams.get()
+            snap = (await api.get(conversation + "/bootstrap")).json()
+            assert start == snap["cursor"]
+            (root,) = snap["tasks"]
+            task_id = root["task_id"]
+            base = f"/api/v1/ws/{ws}"
+            child = await api.post(
+                f"{base}/tasks/{task_id}/delegate",
+                json={"agent_id": role, "client_message_id": "audit", "content": "audit"},
+            )
+            assert child.is_success, child.text
+            await _complete(sessions, root, "Supervisor finished")
+            path, resumed = await streams.get()
+            while resumed == start:
+                path, resumed = await streams.get()
+            assert path == conversation and int(resumed) > int(start)
+            await _complete(sessions, child.json(), "Specialist evidence")
+            stdout, stderr = await asyncio.to_thread(process.communicate, timeout=15)
+            assert process.returncode == 0, stderr.decode(errors="replace").replace(token, "***")
+            assert b"Supervisor finished" in stdout and b"Specialist evidence" in stdout
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()

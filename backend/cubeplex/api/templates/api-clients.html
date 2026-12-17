@@ -1,0 +1,129 @@
+<details>
+  <summary>Python 3</summary>
+  <pre data-client="python" data-label="python">import json, os, uuid
+from urllib.request import Request, urlopen
+
+env = os.environ
+ws = env["CUBEPLEX_API_URL"].rstrip("/") + "/api/v1/ws/" + env["CUBEPLEX_WORKSPACE_ID"]
+headers = {"Authorization": "Bearer " + env["CUBEPLEX_TOKEN"], "Content-Type": "application/json"}
+
+def call(path, method="GET", body=None):
+    data = json.dumps(body).encode() if body else None
+    with urlopen(Request(ws + path, data, headers, method=method), timeout=30) as r:
+        return json.load(r)
+
+agent = next(a["id"] for a in call("/superagents")
+             if a["available"] and a["id"] == env["CUBEPLEX_SUPERAGENT_ID"])
+cid = call("/conversations?multi_agent=true&amp;superagent_id=" + agent, "POST")["id"]
+path = "/conversations/" + cid
+body = {"client_message_id": str(uuid.uuid4()), "content": "Delegate a review of order A."}
+root = call(path + "/messages", "POST", body)["task_id"]
+snap = call(path + "/bootstrap")
+while True:
+    tasks = [t for t in snap["tasks"] if t["root_task_id"] == root]
+    if not tasks:
+        raise RuntimeError("No visible tasks")
+    if all(t["status"] in ("completed", "failed", "cancelled") for t in tasks):
+        for t in tasks:
+            print(t["task_id"], t["status"])
+            if t["result_ref"]:
+                print(json.dumps(call("/results/" + t["result_ref"])))
+        break
+    stream = Request(ws + path + "/stream", headers={**headers, "Last-Event-ID": snap["cursor"]})
+    with urlopen(stream, timeout=30) as r:
+        for line in r:
+            if line.startswith(b"data:") and json.loads(line[5:]).get("sequence"):
+                break
+    snap = call(path + "/graph?root_task_id=" + root)</pre>
+</details>
+<details>
+  <summary>JavaScript · Node.js 22+</summary>
+  <pre data-client="javascript" data-label="javascript">import { randomUUID } from "node:crypto";
+import { createInterface } from "node:readline";
+import { Readable } from "node:stream";
+
+const env = process.env;
+const ws = env.CUBEPLEX_API_URL.replace(/\/$/, "") + "/api/v1/ws/" + env.CUBEPLEX_WORKSPACE_ID;
+const headers = { Authorization: "Bearer " + env.CUBEPLEX_TOKEN };
+async function call(path, method = "GET", body) {
+  const res = await fetch(ws + path, {
+    method, headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(30000)
+  });
+  if (!res.ok) throw Error(String(res.status));
+  return res.json();
+}
+
+const agent = (await call("/superagents")).find(
+  a =&gt; a.available &amp;&amp; a.id === env.CUBEPLEX_SUPERAGENT_ID
+);
+if (!agent) throw Error("Unavailable assistant");
+const cid = (await call("/conversations?multi_agent=true&amp;superagent_id=" + agent.id, "POST")).id;
+const path = "/conversations/" + cid;
+const body = { client_message_id: randomUUID(), content: "Delegate a review of order A." };
+const root = (await call(path + "/messages", "POST", body)).task_id;
+let snap = await call(path + "/bootstrap");
+for (;;) {
+  const tasks = snap.tasks.filter(t =&gt; t.root_task_id === root);
+  if (!tasks.length) throw Error("No visible tasks");
+  if (tasks.every(t =&gt; ["completed", "failed", "cancelled"].includes(t.status))) {
+    for (const t of tasks) {
+      console.log(t.task_id, t.status);
+      if (t.result_ref) console.log(JSON.stringify(await call("/results/" + t.result_ref)));
+    }
+    break;
+  }
+  const stop = new AbortController();
+  const res = await fetch(ws + path + "/stream", {
+    headers: { ...headers, "Last-Event-ID": snap.cursor }, signal: stop.signal
+  });
+  if (!res.ok) throw Error(String(res.status));
+  const input = Readable.fromWeb(res.body);
+  for await (const line of createInterface({ input })) {
+    if (line.startsWith("data:") &amp;&amp; JSON.parse(line.slice(5)).sequence) break;
+  }
+  input.destroy();
+  stop.abort();
+  snap = await call(path + "/graph?root_task_id=" + root);
+}</pre>
+</details>
+<details>
+  <summary>cURL 7.82+ · PowerShell 7.3+</summary>
+  <pre data-client="curl" data-label="curl">$ErrorActionPreference = "Stop"
+$ws = $env:CUBEPLEX_API_URL.TrimEnd("/") + "/api/v1/ws/" + $env:CUBEPLEX_WORKSPACE_ID
+$auth = "Authorization: Bearer " + $env:CUBEPLEX_TOKEN
+function Invoke-GuideJson($path) {
+    $json = $auth | curl -fsS --max-time 30 -H "@-" "$ws$path" @args
+    if ($LASTEXITCODE) { throw "Request failed" }
+    $json | ConvertFrom-Json
+}
+$agent = Invoke-GuideJson "/superagents" | Where-Object {
+    $_.available -and $_.id -eq $env:CUBEPLEX_SUPERAGENT_ID
+}
+if (!$agent) { throw "Unavailable assistant" }
+$cid = (Invoke-GuideJson "/conversations?multi_agent=true&amp;superagent_id=$($agent.id)" -X POST).id
+$path = "/conversations/$cid"
+$body = @{
+    client_message_id = [guid]::NewGuid().ToString()
+    content = "Delegate a review of order A."
+} | ConvertTo-Json -Compress
+$root = (Invoke-GuideJson "$path/messages" --json $body).task_id
+$snap = Invoke-GuideJson "$path/bootstrap"
+while ($true) {
+    $tasks = @($snap.tasks | Where-Object root_task_id -eq $root)
+    if (!$tasks) { throw "No visible tasks" }
+    if (!($tasks | Where-Object { $_.status -notin "completed","failed","cancelled" })) {
+        foreach ($task in $tasks) {
+            Write-Output "$($task.task_id) $($task.status)"
+            if ($task.result_ref) {
+                Invoke-GuideJson "/results/$($task.result_ref)" | ConvertTo-Json -Depth 100
+            }
+        }
+        break
+    }
+    $auth | curl -fsN -H "@-" -H "Last-Event-ID: $($snap.cursor)" --max-time 2 "$ws$path/stream" |
+        Out-Null
+    if ($LASTEXITCODE -notin 0,28) { throw "Stream failed" }
+    $snap = Invoke-GuideJson "$path/graph?root_task_id=$root"
+}</pre>
+</details>

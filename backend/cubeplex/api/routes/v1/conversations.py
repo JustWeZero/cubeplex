@@ -414,7 +414,7 @@ async def _maybe_install_from_user_message(
 
 
 @router.post(
-    "", status_code=status.HTTP_201_CREATED, response_model=ConversationOut, responses=READ_ERRORS
+    "", status_code=status.HTTP_201_CREATED, response_model=ConversationOut, responses=WRITE_ERRORS
 )
 async def create_conversation(
     session: Annotated[AsyncSession, Depends(get_session)],

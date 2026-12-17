@@ -64,14 +64,48 @@
   <p class="lead">{{ t("外部任务同时有本地任务状态与远端操作状态。保留两组信息，让用户知道哪些结果还需要核实。",
                       "Show the local task status and the external operation state separately, "
                       "so users can see what still needs verification.") }}</p>
+  <h2>{{ t("连接 Worker 与只读检查", "Connect a Worker and check access") }}</h2>
+  {{ api("POST", "/external-agents") }}
+  {{ api("POST", "/external-agents/{key}/check") }}
+  {{ api("POST", "/api/v1/admin/external-agents/{key}/check") }}
+  <p>{{ t(
+    "管理员在智能体中心保存连接，启用并授权成员，发布绑定连接的 Worker，再将其加入助手。组织资源还要分发到目标空间。"
+    "检查只读取远端元数据。记录检查前后的业务执行次数，应保持不变。检查成功后另用获准的测试任务验证结果。",
+    "In Agent center an admin saves the connection, enables member access, publishes a Worker bound to it "
+    "and selects it in the assistant. Distribute organization resources to the target workspace. "
+    "Checks only read remote metadata. Verify that the remote run count stays unchanged, then verify "
+    "the output separately with an authorized test task.") }}</p>
+  <table>
+    <thead><tr><th>kind</th><th>{{ t("只读检查", "Read-only check") }}</th>
+      <th>{{ t("正式调用", "Business request") }}</th></tr></thead>
+    <tbody>
+      <tr><td>Dify Workflow · workflow</td><td>/info (workflow), /parameters</td>
+          <td>POST /workflows/run · inputs</td></tr>
+      <tr><td>Dify Chatflow · chatflow</td><td>/info (advanced-chat)</td>
+          <td>POST /chat-messages · query</td></tr>
+      <tr><td>Dify Agent · agent</td><td>/info (agent)</td>
+          <td>POST /chat-messages · query</td></tr>
+      <tr><td>Hermes Gateway · hermes</td><td>/v1/capabilities</td><td>POST /v1/runs</td></tr>
+      <tr><td>{{ t("出站", "Outbound") }} A2A · a2a</td><td>/.well-known/agent-card.json</td>
+          <td>SendMessage / POST /message:send</td></tr>
+    </tbody>
+  </table>
+  <p>{{ t(
+    "Workflow 的 input_mapping 从远端字段名映射到本地输入名，例如",
+    "Workflow input_mapping maps remote field names to local inputs, for example ") }}
+    <code>{"order_no":"order","priority":"level"}</code>{{ t(
+    "。按远端要求提交文本、数字、布尔值或选项，遵守必填、长度和取值约束。query 来自任务正文。不支持 Workflow 文件输入。"
+    "Hermes 的 remote_profile 指向独立 Runs 服务上的 Profile。出站 A2A 需匹配 Agent Card 中的接口。",
+    ". Supply text, numbers, booleans or choices according to required fields, lengths and options. "
+    "query comes from task content. Workflow file inputs are unsupported. Hermes remote_profile refers "
+    "to the separate Runs service. Outbound A2A requires a matching interface in the Agent Card.") }}</p>
   <h2>{{ t("发起外部任务", "Start an external task") }}</h2>
   {{ api("POST", task + "/external") }}
-  <p>{{ t("路径填父任务 ID。target 来自管理员为工作空间、角色和用户配置的连接。Dify、Hermes 和出站 A2A 默认关闭，远端凭据留在服务端。",
-          "Use the parent task ID. target names a binding configured for this workspace, "
-          "agent and user. Dify, Hermes and outbound A2A are off by default. Keep remote "
-          "credentials on the server.") }}</p>
+  <p>{{ t("路径填可委派的父任务 ID。agent_id 用该助手已授权的外部 Worker ID。服务端解析目标与密钥。以下 Workflow 示例会正式执行。",
+          "Use an eligible parent task ID and the authorized external Worker’s agent_id. The server "
+          "resolves the target and credentials. This Workflow example starts a real operation.") }}</p>
   <pre data-label="{{ t('外部委派', 'External delegation') }}">{
-  "target": "writer",
+  "inputs": {"order":"A","level":2},
   "agent_id": "adef-00000000000001",
   "client_message_id": "orders-export-001",
   "content": "{{ t('把已复核的摘要整理成简报。', 'Turn the reviewed summary into a brief.') }}"
@@ -101,6 +135,11 @@
              "confirms remote cancellation. Unknown or a missing remote ID can still mean "
              "work ran. Verify before delegating again.") }}</li>
   </ul>
+  {{ api("POST", task + "/confirm-target") }}
+  <p>{{ t(
+    "若收到 target_changed 或 needs_input，向用户展示 changes 或 missing。用户确认后才提交当前 target_revision、新的 client_message_id 和补齐的 inputs。",
+    "For target_changed or needs_input, show changes or missing to the user. Only after confirmation "
+    "send the current target_revision, a fresh client_message_id and completed inputs.") }}</p>
   <h2>{{ t("等待慢模型", "Wait for a slow model") }}</h2>
   <p>{{ t("受理后保持会话可用，显示排队、等待或运行状态。没有文本时也要处理心跳和审批。断线后按游标恢复，切勿自动再发一条新消息。",
           "Keep the conversation usable and show its current state. Handle heartbeats and "

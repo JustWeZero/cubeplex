@@ -26,6 +26,15 @@
     </p>
     {% endif %}
     <h2>{{ t("1. 选定工作空间", "1. Choose a workspace") }}</h2>
+    {{ api("POST", "/api/v1/me/api-keys") }}
+    <p>{{ t("用仅加入目标空间的普通成员登录，提交", "Sign in as a member of just the target workspace and send") }}
+      <code>{"label":"integration"}</code>{{ t(
+        "。可指定带时区的未来时间 expires_at。默认不会到期。设有期限的密钥不能再签发密钥。"
+        "token 仅显示一次，存入密钥库。它继承账号在所有空间的权限，单个密钥不能限制空间。离职或泄露时立即撤销。",
+        ". Optionally set expires_at to a future time with a time zone. Keys have no expiry by default. "
+        "Time-limited keys cannot issue keys. Store the one-time token in a secret store. Keys inherit "
+        "all account memberships. Revoke a key immediately on departure or exposure.") }}</p>
+    {{ api("DELETE", "/api/v1/me/api-keys/{key_id}") }}
     {{ api("GET", "/api/v1/workspaces") }}
     <p>{{ t("从返回列表选取工作空间的 id。以下简写路径都以",
             "Pick an id from the response. Short paths in this guide start with") }}
@@ -38,11 +47,20 @@
         "For writes, copy the current CSRF cookie value into") }}
       <code>X-CSRF-Token</code>{{ t("。不要把密钥写进前端或手册。",
                                     ". Keep keys out of client bundles and this file.") }}</p>
-    <h2>{{ t("2. 新建会话", "2. Create a conversation") }}</h2>
-    {{ api("POST", "/conversations", "?multi_agent=true") }}
-    <p>{{ t("用查询参数开启多智能体模式，无需请求体。已有会话保持原模式。管理员需启用该工作空间，并运行派发器与执行 Worker。",
-            "Use the query parameter with no request body. Existing conversations keep their mode. "
-            "Ask an admin to enable this workspace and run the dispatcher and workers.") }}</p>
+    <h2>{{ t("2. 查询助手与模型，绑定新会话", "2. Select an assistant and model for a new conversation") }}</h2>
+    {{ api("GET", "/superagents") }}
+    {{ api("GET", "/superagents/{agent_id}/workers") }}
+    {{ api("GET", "/superagent-models") }}
+    <p>{{ t(
+      "从 available 为 true 的助手中选取空间内的 id。检查该助手的 Worker。列表为空时请管理员检查发布、分发与成员授权。"
+      "省略 model 即使用助手默认模型。切换时，在消息体的 model 对象内传兼容模型的 provider_id 和 model_id，"
+      "两项来自同一行，无需预设。主智能体的模型选择不影响 Worker。",
+      "Choose a workspace-local assistant id from the list (available=true). Inspect its Workers. "
+      "For an empty list, check publication, distribution and member access with an admin. "
+      "Omit model for the assistant default. To override it, pass provider_id and model_id from "
+      "one compatible entry in the message’s model object. No preset is required. Workers keep their own models.") }}</p>
+    {{ api("POST", "/conversations", "?multi_agent=true&superagent_id=…") }}
+    <p>{{ t("用查询参数绑定助手，无需请求体。换助手时另建会话。", "Bind the assistant via query parameters with no body. Start a new conversation to switch assistants.") }}</p>
     <pre data-label="{{ t('201 · 响应节选', '201 · Response excerpt') }}">{
   "id": "conv-00000000000001",
   "multi_agent": true
@@ -76,36 +94,39 @@
       <a href="#guide/events">{{ t("会话流续传", "the conversation stream") }}</a>
       {{ t("接收更新。按各已完成任务的 result_ref", "for updates. Use each completed task’s result_ref to") }}
       <a href="#guide/results">{{ t("读取成果", "retrieve results") }}</a>{{ t("。", ".") }}</p>
-    <details>
-      <summary>{{ t("完整示例 · Python 标准库", "Complete example · Python standard library") }}</summary>
-      <p>{{ t("在受信任的服务端配置 API 根地址、工作空间 ID 和密钥环境变量，再运行此示例。程序会新建会话并发送一条消息。",
-              "Set the API origin, workspace ID and token in the server environment. "
-              "This example creates a conversation and submits one message.") }}</p>
-      <pre data-label="Python 3">import json
-import os
-import uuid
-from urllib.request import Request, urlopen
-
-base = os.environ["CUBEPLEX_API_URL"].rstrip("/")
-ws = base + "/api/v1/ws/" + os.environ["CUBEPLEX_WORKSPACE_ID"]
-token = os.environ["CUBEPLEX_TOKEN"]
-
-def call(method, path, body=None):
-    data = json.dumps(body).encode() if body is not None else None
-    headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
-    with urlopen(Request(ws + path, data, headers, method=method), timeout=30) as r:
-        return json.load(r)
-
-cid = call("POST", "/conversations?multi_agent=true")["id"]
-path = "/conversations/" + cid
-body = {
-    "client_message_id": str(uuid.uuid4()),
-    "content": "{{ t('请概述你的职责。','Describe your role.') }}"
-}
-job = call("POST", path + "/messages", body)
-print(cid, job["task_id"], job["status"])
-print(call("GET", path + "/bootstrap")["cursor"])</pre>
-    </details>
+    <p>{{ t(
+      "用快照的 cursor 作为 Last-Event-ID。首次 Supervisor 完成时，子任务与汇总可能仍在运行。"
+      "以下示例主动断开会话流，再用最新任务图的 cursor 重连。只处理当前授权可见的整棵树。"
+      "审批、取消和重试见",
+      "Send snapshot cursor as Last-Event-ID. Children and summaries may outlive the first Supervisor turn. "
+      "The examples deliberately close the stream and reconnect using the refreshed graph cursor. "
+      "They read the whole visible tree. For approvals, cancellation and retries see ") }}
+      <a href="#guide/controls">{{ t("任务状态与审批", "Task states and approvals") }}</a>{{ t("。", ".") }}</p>
+    <h2>{{ t("5. 运行示例", "5. Run an example") }}</h2>
+    <p>{{ t(
+      "在受信任的服务端设置以下环境变量。按顺序填入站点地址（含部署前缀，不含 /api/v1）、工作空间 ID、助手 ID 和个人密钥。"
+      "请选用能委派订单复核的测试助手。每次运行都会提交真实任务，可能调用外部服务并产生费用。",
+      "Set these environment variables on a trusted server, in order, to the site URL (include any prefix, omit /api/v1), "
+      "workspace ID, assistant ID and personal key. Choose a test assistant with an order review Worker. "
+      "Each execution creates a real task and may contact external services and incur charges.") }}</p>
+    <pre>CUBEPLEX_API_URL
+CUBEPLEX_WORKSPACE_ID
+CUBEPLEX_SUPERAGENT_ID
+CUBEPLEX_TOKEN</pre>
+    <p>{{ t(
+      "分别保存为 sample.py、sample.mjs 或 sample.ps1，运行下列对应命令。cURL 示例以 2 秒为一段接收流，允许超时码 28。"
+      "示例只用流触发刷新，不拼接增量。生产环境可保持长连接，按事件续传章节处理断网与权限变化。"
+      "服务端 401 时更换过期或撤销的密钥，403 时检查空间权限，404 时停止使用失效引用。"
+      "409 时复查助手、版本和消息键，503 时退避后用原消息键重试。",
+      "Save as sample.py, sample.mjs or sample.ps1 and run the matching command. cURL reads two-second windows "
+      "and accepts timeout code 28. These examples refresh on stream activity. For continuous updates, "
+      "follow the event replay guide for disconnects and permission changes. On 401 replace an expired or "
+      "revoked key. On 403 check membership. On 404 discard unavailable references. On 409 review the "
+      "assistant, revision and message key. On 503 back off and retry the original message key.") }}</p>
+    <pre>python sample.py
+node sample.mjs
+pwsh -NoProfile -File sample.ps1</pre>
+    {% include "api-clients.html" %}
   </article>
 
   <article id="roles" data-keywords="专业智能体 子智能体 角色 发布 委派 子任务 Supervisor 任务依赖">
