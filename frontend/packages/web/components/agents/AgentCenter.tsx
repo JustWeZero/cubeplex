@@ -1,0 +1,392 @@
+'use client'
+
+import Link from 'next/link'
+import { useRouter } from 'next/navigation'
+import { useTranslations } from 'next-intl'
+import { useState } from 'react'
+import useSWR from 'swr'
+import { toast } from 'sonner'
+import { useAuthStore, useWorkspaceStore, type SuperagentModel } from '@cubeplex/core'
+import { profileRequest, type ProfileRecord, type ProfileKind } from '@/lib/api/agents'
+import { fetchWorkspaceModelPresets } from '@/lib/api/presets'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { ListDetailLayout } from '@/components/shared/ListDetailLayout'
+import { RailCard } from '@/components/shared/RailCard'
+import { SectionHeader } from '@/components/shared/SectionHeader'
+import { Distribution } from './Distribution'
+import { AudienceFields, audience, ProfileEditor, selectClass, type Option } from './ProfileEditor'
+
+type Selection = { id?: string; edit?: boolean }
+type CatalogProps = Selection & { wsId?: string; manage: boolean; root: string; base: string }
+export function WorkspaceAgents({ wsId, ...selection }: Selection & { wsId: string }) {
+  const admin = useWorkspaceStore((s) => s.workspaces.find((w) => w.id === wsId)?.role === 'admin')
+  const user = useAuthStore((s) => s.user?.id)
+  return (
+    <Catalog
+      key={[wsId, user, admin].join('/')}
+      wsId={wsId}
+      manage={admin}
+      base={'/w/' + wsId + '/agents'}
+      root={'/api/v1/ws/' + encodeURIComponent(wsId)}
+      {...selection}
+    />
+  )
+}
+export function OrganizationAgents(selection: Selection) {
+  const user = useAuthStore((s) => s.user?.id)
+  return <Catalog key={user} manage base="/admin/agents" root="/api/v1/admin" {...selection} />
+}
+
+async function loadCatalog({ root, wsId, manage }: CatalogProps) {
+  const get = (path: string) => profileRequest<ProfileRecord[]>(root + path)
+  const suffix = wsId && manage ? '/manage' : ''
+  const [supervisors, native, external, sources, models, spaces, connections, access] =
+    await Promise.all([
+      get('/superagents' + suffix),
+      get('/agents'),
+      wsId ? get('/external-workers' + suffix) : [],
+      wsId && manage ? get('/distributed-workers') : [],
+      profileRequest<SuperagentModel[]>(root + '/superagent-models'),
+      wsId ? [] : profileRequest<Option[]>(root + '/agent-workspaces'),
+      manage ? profileRequest<Option[]>(root + '/external-agents') : [],
+      wsId ? profileRequest<{ is_admin: boolean }>('/api/v1/admin/me') : { is_admin: true },
+    ])
+  const local = wsId
+    ? native.filter((r) => !manage || r.draft).map((r) => ({ ...r, kind: 'native' as const }))
+    : native
+  return {
+    rows: [...supervisors, ...local, ...external, ...sources],
+    models,
+    spaces,
+    connections,
+    orgAdmin: access.is_admin,
+  }
+}
+
+function Catalog(props: CatalogProps) {
+  const { id, edit, manage, base, root, wsId } = props
+  const t = useTranslations('agentCenter')
+  const router = useRouter()
+  const user = useAuthStore((s) => s.user?.id)
+  const { data, error, mutate } = useSWR(
+    ['agentCenter', root, user, manage],
+    () => loadCatalog(props),
+    { dedupingInterval: 0 },
+  )
+  const [busy, setBusy] = useState(false)
+  const [generation, setGeneration] = useState(0)
+  const [failure, setFailure] = useState('')
+  if (error)
+    return (
+      <div className="p-6" role="alert">
+        {t('failed')} <Button onClick={() => void mutate()}>{t('retry')}</Button>
+      </div>
+    )
+  if (!data) return <p className="p-6">{t('loading')}</p>
+  const { rows, models, connections, spaces } = data
+  const row = rows.find((r) => r.id === id)
+  const create =
+    edit &&
+    manage &&
+    (['supervisor', 'external', 'native'] as const).find(
+      (k) => id === 'new-' + k && (!wsId || k !== 'native'),
+    )
+  const kind = create || row?.kind
+  const endpoint =
+    kind === 'supervisor'
+      ? '/superagents'
+      : wsId && kind === 'external'
+        ? '/external-workers'
+        : '/agents'
+  const path = root + endpoint + (row ? '/' + row.id : '')
+  const settings = wsId && '/w/' + wsId + '/settings?tab=agents'
+  const native = settings && kind === 'native'
+  const workers = rows.filter((r) => r.kind !== 'supervisor' && r.active_revision_id)
+  const open = (id: string) => router.push(base + '/' + id)
+  async function run(action: () => Promise<void>, refresh = true) {
+    setBusy(true)
+    setFailure('')
+    try {
+      await action()
+      if (refresh) {
+        await mutate()
+        setGeneration((n) => n + 1)
+        toast.success(t('saved'))
+      }
+    } catch (e) {
+      setFailure(e instanceof Error ? e.message : t('failed'))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const status = (r: ProfileRecord) =>
+    [
+      r.source_agent_id ? t('organization') : wsId && manage ? t('private') : null,
+      !r.active_revision_id
+        ? t('draft')
+        : wsId && r.available !== undefined
+          ? t(r.available ? 'available' : 'unavailable')
+          : t('published'),
+      r.is_default ? t('default') : null,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  const list = (
+    <div className="grid gap-4 text-sm">
+      {(['supervisor', 'native', 'external'] as const).map((k) => {
+        const entries = rows.filter((r) => r.kind === k)
+        if (!entries.length && !manage) return null
+        return (
+          <section key={k} className="grid gap-2">
+            <div className="flex items-center justify-between">
+              <h3 className="font-medium">{t(k)}</h3>
+              {manage && (
+                <Link
+                  className="text-primary hover:underline"
+                  href={k === 'native' && settings ? settings : base + '/new-' + k + '/edit'}
+                >
+                  {t('new')}
+                </Link>
+              )}
+            </div>
+            {entries.map((r) => (
+              <RailCard
+                key={r.id}
+                title={r.name}
+                secondary={status(r)}
+                selected={id === r.id}
+                onSelect={() =>
+                  r.kind === 'native' && settings && manage && !r.source_agent_id
+                    ? router.push(settings + '&agent=' + r.id)
+                    : open(r.id)
+                }
+              />
+            ))}
+          </section>
+        )
+      })}
+      {!rows.length && <p>{t('empty')}</p>}
+      {data.orgAdmin ? (
+        <Link className="hover:underline" href="/admin/models">
+          {t('models')}
+        </Link>
+      ) : (
+        <details>
+          <summary>{t('models')}</summary>
+          {models.map((m) => (
+            <p key={m.model_id}>
+              {m.provider_name} · {m.display_name}
+            </p>
+          ))}
+        </details>
+      )}
+      <a className="hover:underline" href="/docs/guide">
+        {t('docs')}
+      </a>
+    </div>
+  )
+  const detail = (
+    <fieldset
+      key={[id, generation].join('/')}
+      disabled={busy}
+      className="grid h-fit w-full min-w-0 max-w-3xl gap-4 break-words p-6 text-sm"
+    >
+      {failure && (
+        <p role="alert" className="text-destructive">
+          {failure}
+        </p>
+      )}
+      {kind && edit && manage && !native && (create || row?.draft) ? (
+        <ProfileEditor
+          kind={kind}
+          draft={row?.draft}
+          models={models}
+          workers={workers}
+          connections={connections}
+          save={(body) =>
+            void run(async () => {
+              const saved = await profileRequest<ProfileRecord>(
+                path + (row ? '/draft' : ''),
+                row ? 'PUT' : 'POST',
+                body,
+              )
+              open(saved.id)
+            })
+          }
+        />
+      ) : row ? (
+        <>
+          <h2 className="text-lg font-semibold">{row.name}</h2>
+          <p className="text-muted-foreground">{status(row)}</p>
+          <p>{row.draft?.description ?? row.description}</p>
+          {manage && wsId && row.available && kind === 'supervisor' && !row.is_default && (
+            <Button
+              variant="outline"
+              onClick={() =>
+                void run(async () => {
+                  await profileRequest(path + '/default', 'PUT')
+                })
+              }
+            >
+              {t('makeDefault')}
+            </Button>
+          )}
+          {manage && row.draft && !native && (
+            <>
+              <Link className="text-primary" href={base + '/' + row.id + '/edit'}>
+                {t('edit')}
+              </Link>
+              {row.scope && (
+                <p>
+                  {t('impact')} ·{' '}
+                  {row.scope === 'all'
+                    ? t('every')
+                    : spaces
+                        .filter((s) => row.workspace_ids?.includes(s.id))
+                        .map((s) => s.name)
+                        .join(', ') || t('none')}
+                </p>
+              )}
+              <form
+                className="grid gap-3"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  const notes = new FormData(e.currentTarget).get('notes')
+                  void run(async () => {
+                    await profileRequest(path + '/publish', 'POST', { notes })
+                  })
+                }}
+              >
+                <label>
+                  {t('notes')}
+                  <Input name="notes" maxLength={2000} />
+                </label>
+                <Button>{t('publish')}</Button>
+              </form>
+              {row.revisions?.map((r) => (
+                <div className="grid gap-2 border-t pt-3" key={r.id}>
+                  <strong>
+                    v{r.version} · {r.name} {r.id === row.active_revision_id && t('live')}
+                  </strong>
+                  <p>{r.notes}</p>
+                  <Button
+                    variant="outline"
+                    onClick={() =>
+                      void run(async () => {
+                        await profileRequest(path + '/revisions/' + r.id + '/restore', 'POST')
+                        open(row.id + '/edit')
+                      })
+                    }
+                  >
+                    {t('restore')}
+                  </Button>
+                </div>
+              ))}
+              {!wsId && row.active_revision_id && (
+                <Distribution row={row} url={path + '/distribution'} spaces={spaces} run={run} />
+              )}
+            </>
+          )}
+          {manage && wsId && row.source_agent_id && (
+            <>
+              <p>{t('readonly')}</p>
+              <form
+                className="grid gap-3"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  const body = audience(new FormData(e.currentTarget))
+                  void run(async () => {
+                    await profileRequest(path + (native ? '/restriction' : '/policy'), 'PUT', body)
+                  })
+                }}
+              >
+                <AudienceFields policy={row.policy} />
+                <Button variant="outline">{t('restrict')}</Button>
+              </form>
+              <CopyWorker
+                wsId={wsId}
+                kind={row.kind}
+                connections={connections}
+                copy={(query) =>
+                  void run(async () => {
+                    const saved = await profileRequest<ProfileRecord>(
+                      path + '/copy' + query,
+                      'POST',
+                    )
+                    if (native && settings) router.push(settings + '&agent=' + saved.id)
+                    else open(saved.id + '/edit')
+                  })
+                }
+              />
+            </>
+          )}
+        </>
+      ) : (
+        <p>{t('unavailable')}</p>
+      )}
+    </fieldset>
+  )
+  return (
+    <div className="flex h-full min-h-0 flex-1 flex-col">
+      <SectionHeader title={t('title')} />
+      <ListDetailLayout
+        list={list}
+        selected={!!id}
+        detail={id ? detail : null}
+        placeholder={t('choose')}
+        backLabel={t('title')}
+        onBack={() => router.push(base)}
+      />
+    </div>
+  )
+}
+
+function CopyWorker({
+  wsId,
+  kind,
+  connections,
+  copy,
+}: {
+  wsId: string
+  kind: ProfileKind
+  connections: Option[]
+  copy: (query: string) => void
+}) {
+  const t = useTranslations('agentCenter')
+  const { data } = useSWR(kind === 'native' ? ['copyPresets', wsId] : null, () =>
+    fetchWorkspaceModelPresets(wsId),
+  )
+  const options =
+    kind === 'external' ? connections : data?.map((m) => ({ id: m.key, name: m.primary }))
+  return (
+    <form
+      className="grid gap-3"
+      onSubmit={(e) => {
+        e.preventDefault()
+        const query = new URLSearchParams()
+        new FormData(e.currentTarget).forEach((v, k) => query.set(k, String(v)))
+        copy(query.size ? '?' + query.toString() : '')
+      }}
+    >
+      {kind !== 'supervisor' && (
+        <label>
+          {kind === 'external' ? t('connection') : t('model')}
+          <select
+            className={selectClass}
+            required
+            name={kind === 'external' ? 'connection_id' : 'model_id'}
+          >
+            <option value="">{t('choose')}</option>
+            {options?.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <Button>{t('copy')}</Button>
+    </form>
+  )
+}

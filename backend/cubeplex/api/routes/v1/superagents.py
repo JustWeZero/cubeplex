@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
@@ -16,7 +16,7 @@ from cubeplex.auth.dependencies import (
 from cubeplex.credentials.dependencies import get_encryption_backend
 from cubeplex.credentials.encryption import EncryptionBackend
 from cubeplex.db import get_session
-from cubeplex.models import User
+from cubeplex.models import User, Workspace
 from cubeplex.models.agent_role import AgentDefinition, OrganizationAgent
 from cubeplex.repositories.agent_access import distributed
 from cubeplex.services.agent_profiles import (
@@ -53,6 +53,23 @@ Org = Annotated[Profiles, Depends(organization)]
 Local = Annotated[Profiles, Depends(workspace)]
 
 
+@router.get("/admin/agent-workspaces")
+async def targets(s: Org) -> list[Data]:
+    rows = await s.db.scalars(
+        select(Workspace)
+        .where(
+            Workspace.org_id == s.org,
+            col(Workspace.archived_at).is_(None),
+            col(Workspace.deletion_pending_at).is_(None),
+        )
+        .order_by(col(Workspace.name))
+    )
+    return [{"id": row.id, "name": row.name} for row in rows]
+
+
+Notes = Annotated[str, Body(embed=True, max_length=2000)]
+
+
 def organization_routes(path: str, kinds: tuple[str, ...]) -> None:
     async def lookup(agent_id: str, s: Org) -> OrganizationAgent:
         row = await s.definition(agent_id, kinds)
@@ -86,8 +103,8 @@ def organization_routes(path: str, kinds: tuple[str, ...]) -> None:
         return await s.checked(row, draft_of(row.draft))
 
     @router.post(path + "/{agent_id}/publish")
-    async def publish(s: Org, row: Source) -> Data:
-        return await s.publish(row)
+    async def publish(s: Org, row: Source, notes: Notes = "") -> Data:
+        return await s.publish(row, notes)
 
     @router.post(path + "/{agent_id}/revisions/{revision_id}/restore")
     async def restore(s: Org, row: Source, revision_id: str) -> Data:
@@ -155,6 +172,28 @@ restriction(E + "/{agent_id}/policy", "external")
 restriction("/ws/{workspace_id}/agents/{agent_id}/restriction", "native")
 
 
+@router.get("/ws/{workspace_id}/distributed-workers")
+async def distributed_workers(ctx: Admin, s: Local) -> list[Data]:
+    await s.dist.refresh_catalog(s.actor, "native")
+    await s.db.commit()
+    sources = set(
+        await s.db.scalars(
+            select(OrganizationAgent.id).where(
+                OrganizationAgent.org_id == s.org,
+                OrganizationAgent.kind == "native",
+                distributed(s.org, ctx.workspace_id),
+            )
+        )
+    )
+    result = []
+    for row in await s.roles.list(limit=10000):
+        if row.source_agent_id in sources:
+            info = await s.public(row, admin=True)
+            if info:
+                result.append(info)
+    return result
+
+
 def workspace_routes(path: str, kind: str) -> None:
     async def lookup(agent_id: str, s: Local) -> AgentDefinition:
         row = await s.definition(agent_id, (kind,))
@@ -197,7 +236,11 @@ def workspace_routes(path: str, kind: str) -> None:
             if row.kind != kind:
                 continue
             if not row.source_agent_id:
-                result.append(await s.managed(row))
+                item = await s.managed(row)
+                live = await s.public(row, admin=True)
+                if live:
+                    item.update(available=live["available"], is_default=live["is_default"])
+                result.append(item)
             elif await s.db.scalar(
                 select(OrganizationAgent.id).where(
                     OrganizationAgent.id == row.source_agent_id,
@@ -255,8 +298,8 @@ def workspace_routes(path: str, kind: str) -> None:
         return await s.save(row)
 
     @router.post(path + "/{agent_id}/publish")
-    async def publish(s: Local, row: Private) -> Data:
-        return await s.publish(row)
+    async def publish(s: Local, row: Private, notes: Notes = "") -> Data:
+        return await s.publish(row, notes)
 
     @router.post(path + "/{agent_id}/preview")
     async def preview(s: Local, row: Private) -> Data:
