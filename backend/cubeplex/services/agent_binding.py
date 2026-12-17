@@ -1,6 +1,7 @@
 """Bind an actor's worker message under the admission conversation lock."""
 
 from dataclasses import dataclass
+from typing import Any
 
 from sqlmodel import col, select
 
@@ -19,6 +20,8 @@ class Binding:
     profile: AgentRevision | None
     previous_instance_id: str | None
     kind: str
+    worker_revisions: dict[str, str]
+    connection_revisions: dict[str, dict[str, Any]]
 
     def preset(self) -> ModelPreset | None:
         if not self.revision:
@@ -44,6 +47,8 @@ async def bind_instance(
     profiles: Profiles | None = None,
     superagent_id: str | None = None,
     profile_revision_id: str | None = None,
+    worker_revisions: dict[str, str] | None = None,
+    connection_revisions: dict[str, dict[str, Any]] | None = None,
 ) -> Binding:
     if route.task_id is not None or route.goal_revision is not None:
         from cubeplex.models.agent_task import AgentTask
@@ -87,12 +92,24 @@ async def bind_instance(
             role.id, profile_revision_id or role.active_revision_id
         )
         try:
-            if agent_id == "supervisor":
-                await profiles.require_supervisor(role, profile)
-            else:
-                workers = await profiles.authorized_workers(role, profile)
-                if not any(w.id == agent_id for w in workers):
-                    raise LookupError("Worker unavailable")
+            workers = await profiles.authorized_workers(role, profile, worker_revisions)
+            if worker_revisions is None:
+                # Immutable revisions include prompts, schemas, tools, skills and model chains.
+                worker_revisions = {
+                    w.id: w.active_revision_id for w in workers if w.active_revision_id
+                }
+                connection_revisions = {}
+                for worker in workers:
+                    if worker.kind == "external":
+                        from cubeplex.services.agent_adapters.registry import connection_binding
+
+                        rev = await profiles.roles.revision(worker.id, worker_revisions[worker.id])
+                        item = await connection_binding(
+                            instances.session, worker, user_id, rev.snapshot["connection_id"]
+                        )
+                        connection_revisions[worker.id] = item.revisions()
+            if agent_id != "supervisor" and not any(w.id == agent_id for w in workers):
+                raise LookupError("Worker unavailable")
         except ValueError as exc:
             raise LookupError("Assistant or worker unavailable") from exc
     if agent_id == "supervisor" and profile:
@@ -116,7 +133,10 @@ async def bind_instance(
         ):
             raise LookupError("unknown role")
         kind = role.kind
-        revision = await roles.revision(agent_id, role.active_revision_id)
+        worker_revision_id = (
+            worker_revisions[agent_id] if worker_revisions is not None else role.active_revision_id
+        )
+        revision = await roles.revision(agent_id, worker_revision_id)
         prompt = revision.snapshot.get("system_prompt", "")
     revision_id = revision.id if revision else None
     if chosen and chosen.revision_id != revision_id:
@@ -138,4 +158,13 @@ async def bind_instance(
             revision_id=revision_id,
         )
         instances.session.add(chosen)
-    return Binding(chosen, revision, prompt, profile, previous, kind)
+    return Binding(
+        chosen,
+        revision,
+        prompt,
+        profile,
+        previous,
+        kind,
+        worker_revisions or {},
+        connection_revisions or {},
+    )

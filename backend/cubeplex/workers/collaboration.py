@@ -104,7 +104,13 @@ def collaboration_tools(lease: ExecutionLease, snapshot: LLMSnapshot) -> list[Ag
             _, source = await scope.load(task.id)
             allowed = await scope.workers(source)
             roles = RoleRepository(db, org_id=task.org_id, workspace_id=task.workspace_id)
-            rows = await roles.published(task.actor_user_id, args.after, 6, [r.id for r in allowed])
+            rows = await roles.published(
+                task.actor_user_id,
+                args.after,
+                6,
+                [r.id for r in allowed],
+                source.intent.get("worker_revisions"),
+            )
         page = {"agents": rows[:5], "next_after": rows[4]["agent_id"] if len(rows) > 5 else None}
         return AgentToolResult(content=[TextContent(text=json.dumps(page, ensure_ascii=False))])
 

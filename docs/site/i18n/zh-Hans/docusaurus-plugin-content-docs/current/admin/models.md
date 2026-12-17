@@ -175,6 +175,8 @@ CLIProxyAPI 的模型列表会与 CubePlex 自带的 models.dev 供应商快照�
 
 新建 SuperAgent 默认选择**自主调度**（`dispatch_mode: autonomous`）。执行服务支持自主任务前，新的自主请求返回 409。选择**委派后汇总**（`summary_only`）可保留只读汇总。已有草稿、复制或恢复的版本缺少模式时沿用只读汇总。发布影响新任务，执行中的任务保留原版本。
 
+新目标使用当时的发布版和你选择的主模型，在首次委派前锁定所有可用的本地 Worker 版本，包括工具清单、技能版本和模型设置。切换主模型只影响后续目标。原生 Worker 使用自己的模型或工作空间预设。权限实时校验。连接目标、协议、身份或凭据变化后，发送前须重新确认。任务仅保存连接指纹和修订号，不保存密钥。远端服务自行管理其配置。
+
 保存、发布和恢复时在 `If-Match` 请求头传入当前 `draft_version`。每次操作都会递增版本。遇到 412 时，复制修改内容并刷新，再与最新草稿核对。旧客户端可省略请求头，但无法识别过期修改。发布可选填 `version_name` 和 `notes`。试运行可选，试运行失败或继续编辑后仍可发布。开始任务前可在版本历史中核对生效标记。
 
 组织定义使用 `/api/v1/admin`，私有定义使用 `/api/v1/ws/{workspace_id}`。向 `/superagents` 发送 POST，填写 `name`、`system_prompt` 和含上述两个 ID 的已验证 `model`。可选字段包括 `description`、`avatar`、`worker_ids`、内置 `tools`、`mcp_tools`（每项含 `connector_id` 和 `name`）、`skill_version_ids`、`env_ids` 和 `policy`。生成参数放在 `model` 内。策略支持 `enabled`、`member_access`（`all`、`none` 或 `selected`），选择指定成员时填写 `allowed_user_ids`。

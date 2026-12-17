@@ -520,6 +520,69 @@ async def test_pinned_conversation(
             await load_snapshot_and_release(db, retried.org_id, backend, selected=selected)
 
 
+async def test_direct_supervisor_delegates_to_workspace_preset(
+    four_layer_admin_and_member: Pair,
+    model: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from typing import Any
+
+    from cubeloop.providers.faux import FauxProvider, faux_assistant_message, faux_tool_call
+
+    from cubeplex.config import config
+    from cubeplex.workers.step import execute_step
+    from tests.e2e.test_supervisor_delivery import claim
+
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    path = f"/api/v1/ws/{ws}"
+    draft = {"name": "Warehouse", "model_id": "pro", "system_prompt": "Check inventory"}
+    worker = (await admin.post(path + "/agents", json=draft)).json()["id"]
+    assert (await admin.post(f"{path}/agents/{worker}/publish", json={"name": "v1"})).is_success
+    agent = await publish(
+        admin,
+        path + "/superagents",
+        {"name": "Dispatcher", "system_prompt": "Dispatch", "model": model, "worker_ids": [worker]},
+    )
+    conv = await member.post(path + f"/conversations?multi_agent=true&superagent_id={agent['id']}")
+    url = path + f"/conversations/{conv.json()['id']}"
+    root = (
+        await member.post(url + "/messages", json={"content": "check", "client_message_id": "main"})
+    ).json()
+    role_path = f"{path}/agents/{worker}"
+    updated = {**draft, "system_prompt": "New instructions"}
+    assert (await admin.put(role_path + "/draft", json=updated)).is_success
+    assert (await admin.post(role_path + "/publish", json={"name": "v2"})).is_success
+    calls: list[str] = []
+
+    def respond(messages: Any, model: Any, prompt: str, tools: Any) -> Any:
+        if len(calls) == 2:
+            assert "Check inventory" in prompt and "New instructions" not in prompt
+        calls.append(model.id)
+        if len(calls) == 1:
+            return faux_assistant_message(
+                faux_tool_call("delegate_task", {"agent_id": worker, "content": "count stock"}),
+                stop_reason="tool_use",
+            )
+        return faux_assistant_message("done")
+
+    def provider(*args: Any, **kwargs: Any) -> FauxProvider:
+        faux = FauxProvider(provider_id="test")
+        faux.set_responses([respond, respond])
+        return faux
+
+    monkeypatch.setattr("cubeplex.llm.builder.build_provider", provider)
+    await execute_step(await claim(session_factory, root["attempt_id"]))
+    graph = (await member.get(url + "/bootstrap")).json()
+    (child,) = [t for t in graph["tasks"] if t["parent_task_id"] == root["task_id"]]
+    await execute_step(await claim(session_factory, child["attempt_id"]))
+    assert calls[:2] == ["same", "same"]
+    import os
+
+    assert calls[2:] == [os.environ["CUBEPLEX_E2E_LLM_MODEL_ID"]]
+
+
 async def test_external_dispatch_routes(
     four_layer_admin_and_member: Pair,
     model: dict[str, str],
@@ -703,7 +766,17 @@ async def test_external_target_confirmation(
     connection_path, url, task, root, body = await external_task(
         four_layer_admin_and_member, model, monkeypatch, "workflow"
     )
+    main = (
+        await member.post(url, json={"content": "dispatch", "client_message_id": "main"})
+    ).json()
     assert (await admin.patch(connection_path, json={"api_key": "second"})).is_success
+    tasks = task.rsplit("/", 1)[0]
+    child = (await member.post(f"{tasks}/{main['task_id']}/delegate", json=body)).json()
+    with respx.mock as network:
+        await execute_step(await claim(session_factory, child["attempt_id"]))
+        assert not network.calls
+    notice = (await member.get(f"{tasks}/{child['task_id']}/external")).json()
+    assert notice["state"] == "target_changed" and notice["changes"] == ["credential"]
     with respx.mock as network:
         await execute_step(await claim(session_factory, root["attempt_id"]))
         assert not network.calls

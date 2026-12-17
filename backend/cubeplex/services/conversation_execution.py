@@ -1083,6 +1083,8 @@ class ConversationExecutionService:
         route: MessageRoute | None = None,
         backend: EncryptionBackend | None = None,
         profile_revision_id: str | None = None,
+        worker_revisions: dict[str, str] | None = None,
+        connection_revisions: dict[str, dict[str, Any]] | None = None,
         external: bool = False,
     ) -> AdmittedExecution:
         require_aware(now)
@@ -1186,12 +1188,19 @@ class ConversationExecutionService:
                 Profiles(self.session, backend, self.org_id, actor_user_id, self.workspace_id),
                 conversation.superagent_id,
                 profile_revision_id,
+                worker_revisions,
+                connection_revisions,
             )
             supervisor = binding.kind == "supervisor"
             external = external or binding.kind == "external"
             if route.model and not supervisor:
                 raise ValueError("Workers use their own model")
             default = binding.revision.snapshot.get("model") if binding.revision else None
+            if not external and not supervisor and not default and profile_revision_id:
+                # A direct supervisor snapshot only contains its own provider.
+                from cubeplex.llm.snapshot import load_llm_snapshot
+
+                snapshot = await load_llm_snapshot(self.session, self.org_id, backend)
             if not external and (default or route.model):
                 if intent.model_key or intent.reasoning:
                     raise ValueError("Choose a direct model instead of a preset")
@@ -1289,6 +1298,8 @@ class ConversationExecutionService:
                 "superagent_id": conversation.superagent_id,
                 "profile_revision_id": binding.profile.id if binding.profile else None,
                 "previous_instance_id": binding.previous_instance_id,
+                "worker_revisions": binding.worker_revisions,
+                "connection_revisions": binding.connection_revisions,
                 "model": selection.model_dump(exclude_none=True) if selection else None,
             },
             deadline=now + timedelta(seconds=worker_timeout_seconds("attempt")),

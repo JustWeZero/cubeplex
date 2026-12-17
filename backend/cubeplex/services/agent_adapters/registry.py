@@ -12,6 +12,7 @@ from sqlmodel import col
 
 from cubeplex.llm.snapshot import LLMSnapshot
 from cubeplex.models import AgentTask, ExecutionAttempt, ExternalOperation
+from cubeplex.models.agent_role import AgentDefinition
 from cubeplex.repositories.agent_role import RoleRepository
 from cubeplex.repositories.base import ScopedRepository
 from cubeplex.repositories.credential import CredentialRepository
@@ -48,8 +49,10 @@ class Binding(BaseModel):
             "inputs": fingerprint([settings.get("input_mapping"), self.allow_attachment]),
         }
 
-    def digest(self) -> str:
-        return fingerprint([self.workspace_id, self.agent_id, self.user_ids, self.revisions()])
+    def digest(self, revisions: dict[str, Any] | None = None) -> str:
+        return fingerprint(
+            [self.workspace_id, self.agent_id, self.user_ids, revisions or self.revisions()]
+        )
 
     def permits(self, url: httpx.URL) -> bool:
         base = httpx.URL(self.endpoint)
@@ -182,6 +185,13 @@ async def resolve_operation(
     worker_key = role.source_agent_id if supervisor.source_agent_id else role.id
     if worker_key not in profile.snapshot["worker_ids"]:
         raise HTTPException(404)
+    return await connection_binding(db, role, actor, target)
+
+
+async def connection_binding(
+    db: AsyncSession, role: AgentDefinition, actor: str, target: str
+) -> Binding:
+    org, ws = role.org_id, role.workspace_id
     try:
         row = await Connections(db, org, None if role.source_agent_id else ws).authorized(
             target, actor
@@ -214,14 +224,15 @@ def register(
     item: Binding,
     previous: ExternalOperation | None = None,
 ) -> None:
+    revisions = attempt.intent.get("connection_revisions", {}).get(item.agent_id, item.revisions())
     op = ExternalOperation(
         org_id=task.org_id,
         workspace_id=task.workspace_id,
         task_id=task.id,
         attempt_id=attempt.id,
         target=target,
-        binding_hash=item.digest(),
-        delivery={"revisions": item.revisions()},
+        binding_hash=item.digest(revisions),
+        delivery={"revisions": revisions},
         previous_id=previous.id if previous else None,
         remote_user=previous.remote_user if previous else attempt.id,
         remote_session=previous.remote_session if previous else None,
