@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from hashlib import sha256
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 from cubeloop.providers.base import ReasoningControl
@@ -15,6 +15,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
 from cubeplex.config import config, multi_agent_enabled, worker_timeout_seconds
+from cubeplex.credentials.encryption import EncryptionBackend, FernetBackend
+from cubeplex.credentials.keys import parse_vault_keys
+from cubeplex.llm.direct import DirectModel, direct_snapshot
 from cubeplex.llm.errors import UnknownPresetError
 from cubeplex.llm.resolver import parse_model_ref, resolve_model_preset
 from cubeplex.llm.snapshot import LLMSnapshot, ModelPreset
@@ -63,6 +66,8 @@ RUN_TERMINAL_STATUSES = frozenset[RunTerminalStatus](
 
 
 class MessageRoute(BaseModel):
+    model: DirectModel | None = None
+    inputs: dict[str, Any] | None = None
     agent_id: str | None = Field(default=None, min_length=1, max_length=20)
     instance_policy: Literal["auto", "reuse", "new"] | None = None
     recipient_instance_id: str | None = Field(default=None, min_length=1, max_length=20)
@@ -665,7 +670,13 @@ class ConversationExecutionService:
     def _fingerprint(intent: UserMessageIntent, route: MessageRoute | None = None) -> str:
         payload = intent.model_dump(mode="json")
         if route is not None:
-            payload.update(version=2, route=route.model_dump(mode="json"))
+            payload.update(
+                version=2,
+                route=route.model_dump(
+                    mode="json",
+                    exclude={k for k in ("model", "inputs") if getattr(route, k) is None},
+                ),
+            )
         return sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
@@ -1069,6 +1080,9 @@ class ConversationExecutionService:
         snapshot: LLMSnapshot,
         now: datetime,
         route: MessageRoute | None = None,
+        backend: EncryptionBackend | None = None,
+        profile_revision_id: str | None = None,
+        external: bool = False,
     ) -> AdmittedExecution:
         require_aware(now)
         if namespace not in ("web", "steer", "im") or not 0 < len(source_id) <= 200:
@@ -1082,13 +1096,14 @@ class ConversationExecutionService:
             route = route or MessageRoute()
         elif route is not None:
             raise ExecutionConflictError("routing requires a multi-agent conversation")
+        source_key = f"{namespace}:{source_id}"
+        if route and conversation.superagent_id:
+            source_key = f"{namespace}:{conversation_id}:{actor_user_id}:{source_id}"
         fingerprint = self._fingerprint(intent, route)
         repository = ConversationExecutionAdmissionRepository(
             self.session, org_id=self.org_id, workspace_id=self.workspace_id
         )
-        previous = await repository.get_source(
-            source_kind="user_message", source_id=f"{namespace}:{source_id}"
-        )
+        previous = await repository.get_source(source_kind="user_message", source_id=source_key)
         if previous is not None:
             if (
                 previous.conversation_id != conversation_id
@@ -1118,13 +1133,18 @@ class ConversationExecutionService:
                         )
                     )
                 ).scalar_one()
-                if attempt.agent_id != "supervisor":
+                if attempt.agent_id != "supervisor" or conversation.superagent_id:
                     from cubeplex.repositories.agent_role import RoleRepository
 
                     roles = RoleRepository(
                         self.session, org_id=self.org_id, workspace_id=self.workspace_id
                     )
-                    if not (await roles.policy(attempt.agent_id)).permits(actor_user_id):
+                    role_id = (
+                        conversation.superagent_id
+                        if attempt.agent_id == "supervisor"
+                        else attempt.agent_id
+                    )
+                    if not role_id or not (await roles.policy(role_id)).permits(actor_user_id):
                         raise LookupError("unknown role")
                 return AdmittedExecution(previous, execution, False, attempt)
             if self._needs_run_start(previous):
@@ -1135,7 +1155,12 @@ class ConversationExecutionService:
         from cubeplex.services.agent_binding import bind_instance
 
         binding = None
+        selection = None
+        reasoning = intent.reasoning
         if route is not None:
+            from cubeplex.services.agent_profiles import Profiles
+
+            backend = backend or FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
             await self.check_worker_capacity()
             binding = await bind_instance(
                 InstanceRepository(
@@ -1144,23 +1169,52 @@ class ConversationExecutionService:
                 conversation_id,
                 actor_user_id,
                 route,
+                Profiles(self.session, backend, self.org_id, actor_user_id, self.workspace_id),
+                conversation.superagent_id,
+                profile_revision_id,
             )
-        pinned = binding.preset() if binding else None
-        preset = pinned or resolve_model_preset(snapshot, intent.model_key)
-        from cubeplex.llm.controls import validate_reasoning_for_chain
+            supervisor = binding.instance.agent_id == "supervisor"
+            if route.model and not supervisor:
+                raise ValueError("Workers use their own model")
+            default = binding.revision.snapshot.get("model") if binding.revision else None
+            if not external and (default or route.model):
+                if intent.model_key or intent.reasoning:
+                    raise ValueError("Choose a direct model instead of a preset")
+                saved = (
+                    (conversation.member_models or {}).get(actor_user_id) if supervisor else None
+                )
+                selection = route.model or DirectModel.model_validate(saved or default)
+                snapshot = await direct_snapshot(self.session, self.org_id, backend, selection)
+                if route.model:
+                    conversation.member_models = {
+                        **(conversation.member_models or {}),
+                        actor_user_id: selection.model_dump(),
+                    }
+                reasoning = (
+                    ReasoningControl(mode=selection.reasoning_mode)
+                    if selection.reasoning_mode
+                    else None
+                )
+        if external:
+            # Outbound operations carry a remote target, never a local inference chain.
+            execution = ResolvedExecution(model_key="", primary="")
+        else:
+            pinned = (
+                snapshot.model_presets[0] if selection else binding.preset() if binding else None
+            )
+            preset = pinned or resolve_model_preset(snapshot, intent.model_key)
+            from cubeplex.llm.controls import validate_reasoning_for_chain
 
-        validate_reasoning_for_chain(snapshot, preset, intent.reasoning)
-        execution = ResolvedExecution(
-            model_key=preset.key,
-            primary=preset.primary,
-            fallbacks=preset.fallbacks,
-            reasoning=intent.reasoning.model_copy(deep=True)
-            if intent.reasoning is not None
-            else None,
-            trigger="im" if namespace == "im" else "interactive",
-        )
-        if pinned:
-            self._validate_models(execution, snapshot)
+            validate_reasoning_for_chain(snapshot, preset, reasoning)
+            execution = ResolvedExecution(
+                model_key=preset.key,
+                primary=preset.primary,
+                fallbacks=preset.fallbacks,
+                reasoning=reasoning.model_copy(deep=True) if reasoning is not None else None,
+                trigger="im" if namespace == "im" else "interactive",
+            )
+            if pinned:
+                self._validate_models(execution, snapshot)
         await self._attach_files(
             conversation_id,
             actor_user_id,
@@ -1178,7 +1232,7 @@ class ConversationExecutionService:
             conversation_id=conversation_id,
             actor_user_id=actor_user_id,
             source_kind="user_message",
-            source_id=f"{namespace}:{source_id}",
+            source_id=source_key,
             execution_generation=conversation.execution_generation,
             execution_kind="run",
             request_fingerprint=fingerprint,
@@ -1188,10 +1242,9 @@ class ConversationExecutionService:
             updated_at=now,
         )
         conversation.has_messages = True
-        conversation.model_key = intent.model_key
-        conversation.reasoning = (
-            execution.reasoning.model_dump(mode="json") if execution.reasoning is not None else None
-        )
+        if route is None:
+            conversation.model_key = intent.model_key
+            conversation.reasoning = reasoning.model_dump(mode="json") if reasoning else None
         conversation.updated_at = now
         self.session.add(admission)
         await self.session.flush()
@@ -1216,6 +1269,10 @@ class ConversationExecutionService:
                 "route": route.model_dump(mode="json"),
                 "revision_id": binding.instance.revision_id,
                 "system_prompt": binding.prompt,
+                "superagent_id": conversation.superagent_id,
+                "profile_revision_id": binding.profile.id if binding.profile else None,
+                "previous_instance_id": binding.previous_instance_id,
+                "model": selection.model_dump(exclude_none=True) if selection else None,
             },
             deadline=now + timedelta(seconds=worker_timeout_seconds("attempt")),
             created_at=now,

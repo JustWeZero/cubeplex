@@ -92,6 +92,7 @@ class SendMessageResponse(BaseModel):
 class WorkerMessageResponse(SendMessageResponse):
     """Multi-agent admission. Follow task_id and attempt_id for progress and results."""
 
+    conversation_id: str
     task_id: str | None
     status: AttemptStatus
     instance_id: str
@@ -277,6 +278,7 @@ MESSAGE_RESPONSES = {
             "application/json": {
                 "example": {
                     "run_id": "7508e03f-4920-4604-a1be-f131cc62a2a5",
+                    "conversation_id": "conv-00000000000001",
                     "status": "queued",
                     "task_id": "tsk-00000000000001",
                     "agent_id": "supervisor",

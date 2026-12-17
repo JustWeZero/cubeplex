@@ -13,6 +13,7 @@ from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, 
 from cubeplex.services.orchestration.files import record_transfer
 from cubeplex.workers.collaboration import owned
 from cubeplex.workers.files import Delete, Publish, mutate
+from tests.e2e.conftest import create_worker_conversation
 
 
 async def test_concurrent_publication(
@@ -23,7 +24,7 @@ async def test_concurrent_publication(
     client, ws, other = member_client_two_workspaces
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws, other])
     base = f"/api/v1/ws/{ws}"
-    cid = (await client.post(f"{base}/conversations", params={"multi_agent": True})).json()["id"]
+    cid = (await create_worker_conversation(client, f"{base}/conversations")).json()["id"]
     root = (
         await client.post(
             f"{base}/conversations/{cid}/messages",

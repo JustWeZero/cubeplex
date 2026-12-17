@@ -20,6 +20,7 @@ from cubeplex.config import config
 from cubeplex.models import ConversationEvent, ConversationExecutionAdmission
 from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
+from tests.e2e.conftest import create_worker_conversation
 
 
 @pytest.mark.parametrize(
@@ -38,7 +39,7 @@ async def test_worker_checkpoint(
     client, workspace = member_client
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [workspace])
     base = f"/api/v1/ws/{workspace}/conversations"
-    cid = (await client.post(base, params={"multi_agent": True})).json()["id"]
+    cid = (await create_worker_conversation(client, base)).json()["id"]
     path = f"{base}/{cid}"
     response = await client.post(
         f"{path}/messages",
@@ -305,7 +306,7 @@ async def test_reverse_approvals_after_worker_restart(
     client, workspace = member_client
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [workspace])
     base = f"/api/v1/ws/{workspace}/conversations"
-    cid = (await client.post(base, params={"multi_agent": True})).json()["id"]
+    cid = (await create_worker_conversation(client, base)).json()["id"]
     path = f"{base}/{cid}"
     queue = uuid4().hex
     ids = []

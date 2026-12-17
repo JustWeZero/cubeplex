@@ -2225,3 +2225,43 @@ async def persisted_admission_models(db_session: AsyncSession, org_id: str) -> A
 async def admitted_provider(db_session: AsyncSession) -> AsyncIterator[None]:
     async with persisted_admission_models(db_session, DEFAULT_ORG_ID):
         yield
+
+
+async def create_worker_conversation(client: httpx.AsyncClient, path: str) -> httpx.Response:
+    """Install a published supervisor over the test workspace's preset-based roles."""
+    from sqlalchemy import String
+    from sqlmodel import col, select
+
+    from cubeplex.db.engine import async_session_maker
+    from cubeplex.models import Workspace
+    from cubeplex.models.agent_role import AgentDefinition, AgentPolicy, AgentRevision
+
+    async with async_session_maker.begin() as db:
+        ws = await db.get(Workspace, path.split("/")[-2])
+        assert ws
+        workers = list(
+            await db.scalars(
+                select(AgentDefinition.id)
+                .join(AgentPolicy)
+                .where(
+                    AgentDefinition.org_id == ws.org_id,
+                    AgentDefinition.workspace_id == ws.id,
+                    AgentDefinition.kind == "native",
+                    col(AgentDefinition.active_revision_id).is_not(None),
+                    col(AgentPolicy.enabled),
+                    col(AgentPolicy.allowed_user_ids).cast(String) == "[]",
+                )
+            )
+        )
+        scope = {"org_id": ws.org_id, "workspace_id": ws.id}
+        data = {"name": "Supervisor", "system_prompt": "", "worker_ids": workers}
+        agent = AgentDefinition(**scope, kind="supervisor", draft=data)
+        db.add(agent)
+        await db.flush()
+        rev = AgentRevision(
+            **scope, agent_id=agent.id, version=1, name="v1", notes="", snapshot=data
+        )
+        db.add_all([rev, AgentPolicy(**scope, agent_id=agent.id)])
+        agent.active_revision_id = rev.id
+        ws.default_superagent_id = agent.id
+    return await client.post(path, params={"multi_agent": True})

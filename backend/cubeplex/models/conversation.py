@@ -63,6 +63,8 @@ class Conversation(CubeplexBase, OrgScopedMixin, table=True):
     event_cursor: int = Field(
         default=0, sa_column=Column(BigInteger, nullable=False, server_default="0")
     )
+    superagent_id: str | None = Field(default=None, max_length=20)
+    member_models: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     multi_agent: bool = Field(default=False, sa_column_kwargs={"server_default": "false"})
     execution_generation: int = Field(
         default=0, sa_column=Column(BigInteger, nullable=False, server_default="0")

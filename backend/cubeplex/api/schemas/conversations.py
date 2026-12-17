@@ -21,6 +21,7 @@ from cubeplex.services.usage import UsageSummary
 class ConversationOut(BaseModel):
     id: str
     title: str
+    superagent_id: str | None = None
     multi_agent: bool
     topic_id: str | None
     is_pinned: bool

@@ -30,7 +30,6 @@ from cubeplex.credentials.keys import parse_vault_keys
 from cubeplex.db.engine import async_session_maker
 from cubeplex.llm.cache_markers import CubeplexCacheMarkerPolicy
 from cubeplex.llm.resolver import resolve_task_preset
-from cubeplex.llm.snapshot import load_llm_snapshot
 from cubeplex.middleware.execution_authority import ExecutionAuthorityMiddleware
 from cubeplex.models import ConversationExecutionAdmission
 from cubeplex.models.execution_attempt import ExecutionAttempt
@@ -156,11 +155,19 @@ async def _prompt(
 
             if not await pending_messages(db, attempt):
                 raise PermissionError("Inbox delivery expired or revoked")
-        snap = await load_llm_snapshot(db, attempt.org_id, backend)
+        from cubeplex.workers.context import turn_content
+        from cubeplex.workers.model import load_snapshot_and_release
+
+        content = await turn_content(db, attempt, actor)
+        selected = attempt.intent.get("model")
+        snap = await load_snapshot_and_release(db, attempt.org_id, backend, selected=selected)
+        if selected and snap.model_presets[0].chain != execution.model_preset().chain:
+            raise PermissionError("Pinned model changed")
     async with shared_checkpointer() as shared, AsyncExitStack() as stack:
         model = build_worker_model(
             snap,
             execution.model_preset(),
+            selected=selected,
             stack=stack,
             cache_policy_factory=lambda slug: (
                 CubeplexCacheMarkerPolicy()
@@ -184,7 +191,10 @@ async def _prompt(
         if window <= 0:
             window = model.spec.context_window or 128000
         compaction = InstanceCompaction(
-            build_worker_model(snap, resolve_task_preset(snap, "compaction"), stack=stack), window
+            build_worker_model(
+                snap, resolve_task_preset(snap, "compaction"), stack=stack, selected=selected
+            ),
+            window,
         )
         if attempt.task_id and attempt.agent_id == "supervisor":
             from cubeplex.workers.collaboration import collaboration_tools, summary_tools
@@ -236,7 +246,7 @@ async def _prompt(
             request = PromptExecutionRequest(
                 run_id=attempt.run_id,
                 attempt_id=attempt.id,
-                message=attempt.intent["content"],
+                message=content,
             )
         async with asyncio.TaskGroup() as tasks:
             client = await stack.enter_async_context(worker_fragments.cache())

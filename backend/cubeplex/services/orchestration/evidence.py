@@ -31,6 +31,12 @@ async def remember(db: AsyncSession, reader: AgentTask, message_ids: list[str]) 
 async def permitted(
     db: AsyncSession, attempt: ExecutionAttempt, admission: ConversationExecutionAdmission
 ) -> bool:
+    if assistant := attempt.intent.get("superagent_id"):
+        from cubeplex.repositories.agent_role import RoleRepository
+
+        roles = RoleRepository(db, org_id=attempt.org_id, workspace_id=attempt.workspace_id)
+        if not (await roles.policy(assistant)).permits(admission.actor_user_id):
+            return False
     ids = attempt.intent.get("read_messages")
     if not ids:
         return True

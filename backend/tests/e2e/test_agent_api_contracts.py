@@ -16,6 +16,7 @@ from cubeplex.config import config
 from cubeplex.models import ExecutionAttempt
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
 from cubeplex.streams import worker_fragments
+from tests.e2e.conftest import create_worker_conversation
 from tests.e2e.external_fixtures import Clients, prepare_external
 
 WS = "/api/v1/ws/{workspace_id}"
@@ -45,7 +46,7 @@ async def test_admission_keeps_single_run_and_worker_receipts_distinct(
     single = (await client.get(f"{path}/{legacy['id']}/bootstrap")).json()
     contract(spec, CONVERSATION + "/bootstrap").validate(single)
     assert "active_run" in single and "active_runs" not in single and "cursor" not in single
-    created = await client.post(path, params={"multi_agent": True})
+    created = await create_worker_conversation(client, path)
     assert created.status_code == 201
     conversation = created.json()
     assert conversation["multi_agent"] is True
@@ -82,11 +83,14 @@ async def test_admission_keeps_single_run_and_worker_receipts_distinct(
 
     instances = (await client.get(path + "/instances")).json()
     contract(spec, CONVERSATION + "/instances").validate(instances)
+    profile = (
+        await client.get(f"/api/v1/ws/{ws}/superagents/{conversation['superagent_id']}")
+    ).json()
     assert instances == [
         {
             "id": receipt["instance_id"],
             "agent_id": "supervisor",
-            "revision_id": None,
+            "revision_id": profile["active_revision_id"],
             "reusable": True,
         }
     ]

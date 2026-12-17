@@ -7,7 +7,15 @@ title: Model Selection
 
 CubePlex lets you choose which AI model powers each message. Different models have different strengths — cost, speed, reasoning depth, vision support, and more. You pick the model from the input bar before sending a message.
 
-## Presets
+## Models in SuperAgent conversations
+
+Create a conversation with `POST /api/v1/ws/{workspace_id}/conversations?multi_agent=true&superagent_id=…`. If you omit the ID, you need access to a published default assistant. Otherwise the API returns 409 and asks you to choose one. Start a new conversation to switch assistants.
+
+When sending a message, set `model` to an object with `provider_id` and `model_id` from the workspace’s verified model list. You can also include supported `temperature`, `max_tokens` and `reasoning_mode` settings. No preset is required. Your choice applies to your subsequent supervisor tasks in that conversation. Other participants and Workers keep their own settings. To address a Worker, use `agent_id` and optional `inputs` without a model override.
+
+New tasks use the latest published version. Retries keep the original version and model, subject to current permissions and model availability. If a model is disabled, choose another for a new task. Reuse `client_message_id` only for an identical submission. Changing the model, inputs or target under the same key returns 409.
+
+## Presets in ordinary conversations
 
 Models are exposed to workspace members through **presets**. A preset is a named configuration that your org admin creates, mapping a friendly label (e.g., "Claude Sonnet", "GPT-4o") to a specific model on a specific provider.
 

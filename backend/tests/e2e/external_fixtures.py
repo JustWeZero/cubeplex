@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from cubeplex.config import config
 from cubeplex.models import ExecutionAttempt
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
+from tests.e2e.conftest import create_worker_conversation
 
 Clients = tuple[tuple[httpx.AsyncClient, str, str], tuple[httpx.AsyncClient, str, str]]
 
@@ -65,7 +66,7 @@ async def prepare_external(
         },
     )
     assert policy.is_success, policy.text
-    cid = (await member.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    cid = (await create_worker_conversation(member, base + "/conversations")).json()["id"]
     parent = (
         await member.post(
             f"{base}/conversations/{cid}/messages",

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from cubeplex.config import config
 from cubeplex.models import ExecutionAttempt
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
+from tests.e2e.conftest import create_worker_conversation
 
 
 async def test_cancel_branch(
@@ -18,7 +19,7 @@ async def test_cancel_branch(
     client, ws = member_client
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     base = f"/api/v1/ws/{ws}"
-    cid = (await client.post(f"{base}/conversations", params={"multi_agent": True})).json()["id"]
+    cid = (await create_worker_conversation(client, f"{base}/conversations")).json()["id"]
     path = f"{base}/conversations/{cid}"
     goal = {"client_message_id": cid, "content": "report"}
     root = (await client.post(f"{path}/messages", json=goal)).json()
@@ -55,7 +56,7 @@ async def test_dependencies_and_retry(
     client, ws = member_client
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     base = f"/api/v1/ws/{ws}"
-    cid = (await client.post(f"{base}/conversations", params={"multi_agent": True})).json()["id"]
+    cid = (await create_worker_conversation(client, f"{base}/conversations")).json()["id"]
     root = (
         await client.post(
             f"{base}/conversations/{cid}/messages",
@@ -186,7 +187,7 @@ async def test_authorized_inbox(
     client, ws = member_client
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     base = f"/api/v1/ws/{ws}"
-    cid = (await client.post(f"{base}/conversations", params={"multi_agent": True})).json()["id"]
+    cid = (await create_worker_conversation(client, f"{base}/conversations")).json()["id"]
 
     async def create(key: str) -> str:
         row = (
@@ -294,7 +295,7 @@ async def test_goal_revision_fences_old_controls(
     client, ws = member_client
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     base = f"/api/v1/ws/{ws}"
-    cid = (await client.post(f"{base}/conversations", params={"multi_agent": True})).json()["id"]
+    cid = (await create_worker_conversation(client, f"{base}/conversations")).json()["id"]
     path = f"{base}/conversations/{cid}"
     original = (
         await client.post(f"{path}/messages", json={"client_message_id": cid, "content": "old"})
@@ -324,7 +325,7 @@ async def test_wake_completed_inbox_once(
     client, ws = member_client
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     base = f"/api/v1/ws/{ws}"
-    cid = (await client.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    cid = (await create_worker_conversation(client, base + "/conversations")).json()["id"]
     path = f"{base}/conversations/{cid}"
 
     async def submit(label: str) -> dict[str, Any]:
@@ -429,7 +430,7 @@ async def test_reconcile_unknown_run(
     client, ws = member_client
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     base = f"/api/v1/ws/{ws}"
-    cid = (await client.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    cid = (await create_worker_conversation(client, base + "/conversations")).json()["id"]
     url = f"{base}/conversations/{cid}/messages"
     task = (await client.post(url, json={"content": "one", "client_message_id": "one"})).json()
     async with session_factory.begin() as db:

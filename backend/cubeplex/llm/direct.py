@@ -97,3 +97,13 @@ async def resolve_direct_model(
             choice.validate_selection(selected)
             return entry
     raise ValueError("Model unavailable. Select another verified model.")
+
+
+async def direct_snapshot(
+    db: AsyncSession, org_id: str, backend: EncryptionBackend, selected: DirectModel
+) -> LLMSnapshot:
+    entry = await resolve_direct_model(db, org_id, backend, selected)
+    preset = ModelPreset(
+        selected.model_id, f"{selected.provider_id}/{entry.model.id}", (), "custom", True
+    )
+    return LLMSnapshot({selected.provider_id: entry.provider}, (preset,), {})

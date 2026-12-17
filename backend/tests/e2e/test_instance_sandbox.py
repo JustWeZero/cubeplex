@@ -21,6 +21,7 @@ from cubeplex.repositories.user_sandbox import UserSandboxRepository
 from cubeplex.sandbox.manager import SandboxManager
 from cubeplex.workers.files import Publish, Read, mutate
 from cubeplex.workers.role_tools import role_inputs
+from tests.e2e.conftest import create_worker_conversation
 
 Clients = tuple[tuple[httpx.AsyncClient, str, str], tuple[httpx.AsyncClient, str, str]]
 
@@ -34,7 +35,6 @@ async def test_instance_shell_isolation(
     (admin, ws, _), (member, _, _) = four_layer_admin_and_member
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     base = f"/api/v1/ws/{ws}"
-    cid = (await member.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
     draft = {
         "name": "writer",
         "model_id": "pro",
@@ -51,6 +51,7 @@ async def test_instance_shell_isolation(
     await admin.put(path + "/policy", json=policy)
     published = await admin.post(path + "/publish", json={"name": "v1"})
     assert published.status_code == 200, published.text
+    cid = (await create_worker_conversation(member, base + "/conversations")).json()["id"]
     backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
     manager = SandboxManager(session_factory, backend)
 
@@ -161,7 +162,6 @@ async def test_instance_environment(
     (admin, ws, _), (member, _, _) = four_layer_admin_and_member
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     base = f"/api/v1/ws/{ws}"
-    cid = (await member.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
     secret = {
         "env_name": "API_KEY",
         "secret_value": "workspace-secret",
@@ -198,6 +198,7 @@ async def test_instance_environment(
         assert saved.status_code == 200, saved.text
         published = await admin.post(path + "/publish", json={"name": "first"})
         assert published.status_code == 200, published.text
+        cid = (await create_worker_conversation(member, base + "/conversations")).json()["id"]
         sent = await member.post(
             base + f"/conversations/{cid}/messages",
             json={

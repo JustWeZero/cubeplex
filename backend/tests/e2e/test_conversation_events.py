@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from cubeplex.streams.conversation_events import append_event
+from tests.e2e.conftest import create_worker_conversation
 
 
 @pytest.mark.asyncio
@@ -54,7 +55,7 @@ async def test_snapshot_resumes_only_visible_events_and_stops_when_revoked(
     original = config.get("multi_agent.workspace_ids", [])
     config.set("multi_agent.workspace_ids", [workspace])
     try:
-        cid = (await client.post(base, params={"multi_agent": True})).json()["id"]
+        cid = (await create_worker_conversation(client, base)).json()["id"]
         async with session_factory() as db:
             conv = await db.get(Conversation, cid)
             assert conv
@@ -137,7 +138,7 @@ async def test_bootstrap_and_history_expose_only_actor_runs(
     client, workspace = member_client
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [workspace])
     base = f"/api/v1/ws/{workspace}/conversations"
-    cid = (await client.post(base, params={"multi_agent": True})).json()["id"]
+    cid = (await create_worker_conversation(client, base)).json()["id"]
     path = f"{base}/{cid}"
     response = await client.post(
         f"{path}/messages",

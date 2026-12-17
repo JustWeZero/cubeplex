@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from cubeplex.config import config
+from tests.e2e.conftest import create_worker_conversation
 
 
 async def test_worker_message_binds_once(
@@ -14,7 +15,7 @@ async def test_worker_message_binds_once(
     client, ws = member_client
     base = f"/api/v1/ws/{ws}/conversations"
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
-    created = await client.post(base, params={"multi_agent": True})
+    created = await create_worker_conversation(client, base)
     assert created.status_code == 201
     path = f"{base}/{created.json()['id']}/messages"
     body = {"client_message_id": created.json()["id"], "content": "hello", "agent_id": "supervisor"}
@@ -42,7 +43,7 @@ async def test_worker_outage_bounds_new_work_but_allows_retries_and_reads(
     base = f"/api/v1/ws/{workspace}/conversations"
     paths = []
     for _ in range(2):
-        created = await client.post(base, params={"multi_agent": True})
+        created = await create_worker_conversation(client, base)
         paths.append(f"{base}/{created.json()['id']}")
     bodies = [{"client_message_id": str(i), "content": "hello"} for i in range(2)]
     responses = await asyncio.gather(

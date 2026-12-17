@@ -136,6 +136,7 @@ class ConversationView:
             relations = await links(session, tasks)
             roots = [
                 {
+                    "conversation_id": row.conversation_id,
                     "session_id": row.session_id,
                     "attempt_id": row.id,
                     "task_id": row.task_id,

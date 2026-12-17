@@ -17,7 +17,7 @@ from sqlmodel import select
 from cubeplex.config import config
 from cubeplex.models import ExecutionAttempt, Provider, Workspace
 from tests.e2e.celery_process import start_worker, stop_worker
-from tests.e2e.conftest import persisted_admission_models
+from tests.e2e.conftest import create_worker_conversation, persisted_admission_models
 
 Clients = tuple[tuple[httpx.AsyncClient, str, str], tuple[httpx.AsyncClient, str, str]]
 
@@ -180,9 +180,7 @@ async def test_supervisor_model_protocol(
     queue = uuid4().hex
 
     async def run(caller: httpx.AsyncClient, worker: subprocess.Popen[bytes]) -> None:
-        cid = (await caller.post(base + "/conversations", params={"multi_agent": True})).json()[
-            "id"
-        ]
+        cid = (await create_worker_conversation(caller, base + "/conversations")).json()["id"]
         path = f"{base}/conversations/{cid}"
         request = {"content": "Check stock for HX-9 and summarize", "client_message_id": cid}
         root = (await caller.post(path + "/messages", json=request)).json()

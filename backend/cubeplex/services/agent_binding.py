@@ -8,6 +8,7 @@ from cubeplex.llm.snapshot import ModelPreset
 from cubeplex.models import AgentConfig
 from cubeplex.models.agent_role import AgentInstance, AgentRevision
 from cubeplex.repositories.agent_role import InstanceRepository, RoleRepository
+from cubeplex.services.agent_profiles import Profiles
 from cubeplex.services.conversation_execution import ExecutionConflictError, MessageRoute
 
 
@@ -16,11 +17,15 @@ class Binding:
     instance: AgentInstance
     revision: AgentRevision | None
     prompt: str
+    profile: AgentRevision | None
+    previous_instance_id: str | None
 
     def preset(self) -> ModelPreset | None:
         if not self.revision:
             return None
         snapshot = self.revision.snapshot
+        if "chain" not in snapshot:
+            return None
         primary, *fallbacks = snapshot["chain"]
         return ModelPreset(
             key=snapshot["model_id"],
@@ -32,7 +37,13 @@ class Binding:
 
 
 async def bind_instance(
-    instances: InstanceRepository, conversation_id: str, user_id: str, route: MessageRoute
+    instances: InstanceRepository,
+    conversation_id: str,
+    user_id: str,
+    route: MessageRoute,
+    profiles: Profiles | None = None,
+    superagent_id: str | None = None,
+    profile_revision_id: str | None = None,
 ) -> Binding:
     if route.task_id is not None or route.goal_revision is not None:
         from cubeplex.models.agent_task import AgentTask
@@ -64,7 +75,29 @@ async def bind_instance(
         raise LookupError("unknown recipient")
     agent_id = chosen.agent_id if chosen else route.agent_id or "supervisor"
     revision = None
-    if agent_id == "supervisor":
+    profile = None
+    if superagent_id:
+        if not profiles:
+            raise ValueError("Missing profile resolver")
+        role = await profiles.roles.for_use(superagent_id, user_id)
+        if not role or not role.active_revision_id:
+            raise LookupError("unknown assistant")
+        profile = await profiles.roles.revision(
+            role.id, profile_revision_id or role.active_revision_id
+        )
+        try:
+            if agent_id == "supervisor":
+                await profiles.require_supervisor(role, profile)
+            else:
+                workers = await profiles.authorized_workers(role, profile)
+                if not any(w.id == agent_id for w in workers):
+                    raise LookupError("Worker unavailable")
+        except ValueError as exc:
+            raise LookupError("Assistant or worker unavailable") from exc
+    if agent_id == "supervisor" and profile:
+        revision = profile
+        prompt = profile.snapshot["system_prompt"]
+    elif agent_id == "supervisor":
         # Reading the legacy persona must never commit the admission transaction.
         prompt = (
             await instances.session.scalar(
@@ -96,7 +129,10 @@ async def bind_instance(
         chosen = next(
             (i for i in existing if i.agent_id == agent_id and i.revision_id == revision_id), None
         )
+    previous = None
     if not chosen:
+        if route.instance_policy != "new" and profile and agent_id == "supervisor":
+            previous = next((i.id for i in existing if i.agent_id == agent_id), None)
         chosen = AgentInstance(
             org_id=instances.org_id,
             workspace_id=instances.workspace_id,
@@ -106,4 +142,4 @@ async def bind_instance(
             revision_id=revision_id,
         )
         instances.session.add(chosen)
-    return Binding(chosen, revision, prompt)
+    return Binding(chosen, revision, prompt, profile, previous)

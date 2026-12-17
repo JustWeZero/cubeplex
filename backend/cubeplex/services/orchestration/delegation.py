@@ -55,6 +55,8 @@ async def handoff(
             source_id=f"{channel}:{task_id}:{body.client_message_id}",
             intent=UserMessageIntent(content=body.content),
             snapshot=snapshot,
+            external=channel == "external",
+            profile_revision_id=source.intent.get("profile_revision_id"),
             route=MessageRoute(agent_id=body.agent_id, instance_policy="new"),
             now=datetime.now(UTC),
         )

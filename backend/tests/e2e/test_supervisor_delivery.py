@@ -15,6 +15,7 @@ from cubeplex.llm.snapshot import load_llm_snapshot
 from cubeplex.models import ExecutionAttempt
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
 from cubeplex.workers.collaboration import collaboration_tools
+from tests.e2e.conftest import create_worker_conversation
 
 Clients = tuple[tuple[httpx.AsyncClient, str, str], tuple[httpx.AsyncClient, str, str]]
 Sessions = async_sessionmaker[AsyncSession]
@@ -79,7 +80,7 @@ async def test_discover_only_authorized_publications(
             expected.add(agent)
             edited = {**draft, "name": "private draft"}
             assert (await admin.put(path + "/draft", json=edited)).is_success
-    cid = (await member.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    cid = (await create_worker_conversation(member, base + "/conversations")).json()["id"]
     root = await member.post(
         f"{base}/conversations/{cid}/messages",
         json={"content": "check stock", "client_message_id": cid},
@@ -124,7 +125,7 @@ async def test_read_only_delivered_results_with_live_permissions(
     role = (await admin.post(base + "/agents", json=draft)).json()["id"]
     path = f"{base}/agents/{role}"
     assert (await admin.post(path + "/publish", json={"name": "v1"})).is_success
-    cid = (await member.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    cid = (await create_worker_conversation(member, base + "/conversations")).json()["id"]
     conv = f"{base}/conversations/{cid}"
 
     async def supervisor() -> tuple[str, dict[str, AgentTool[Any]]]:
@@ -245,7 +246,7 @@ async def test_revising_read_evidence_fences_only_its_readers(
     client, ws = member_client
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     base = f"/api/v1/ws/{ws}"
-    cid = (await client.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    cid = (await create_worker_conversation(client, base + "/conversations")).json()["id"]
 
     async def send(goal: str) -> dict[str, Any]:
         body = {"content": goal, "client_message_id": goal, "instance_policy": "new"}
@@ -293,7 +294,7 @@ async def test_summary_batch_leaves_time_to_claim(
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     monkeypatch.setitem(config.multi_agent, "attempt_timeout_seconds", budget)
     base = f"/api/v1/ws/{ws}"
-    cid = (await client.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    cid = (await create_worker_conversation(client, base + "/conversations")).json()["id"]
     path = f"{base}/conversations/{cid}"
     root = (
         await client.post(path + "/messages", json={"content": "review", "client_message_id": cid})
@@ -342,7 +343,7 @@ async def test_upgrading_a_delegation_wakes_only_for_an_unread_passive_delivery(
     role = (await admin.post(base + "/agents", json=draft)).json()["id"]
     agent = f"{base}/agents/{role}"
     assert (await admin.post(agent + "/publish", json={"name": "v1"})).is_success
-    cid = (await client.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    cid = (await create_worker_conversation(client, base + "/conversations")).json()["id"]
     path = f"{base}/conversations/{cid}"
     root = (
         await client.post(path + "/messages", json={"content": "review", "client_message_id": cid})
@@ -392,7 +393,7 @@ async def test_only_opted_in_results_wake_the_supervisor_once(
     client, ws = member_client
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     base = f"/api/v1/ws/{ws}"
-    cid = (await client.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    cid = (await create_worker_conversation(client, base + "/conversations")).json()["id"]
     path = f"{base}/conversations/{cid}"
     root = (
         await client.post(path + "/messages", json={"content": "compare", "client_message_id": cid})

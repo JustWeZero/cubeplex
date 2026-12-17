@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from cubeplex.config import config
 from cubeplex.workers.monitor import queue_metrics
+from tests.e2e.conftest import create_worker_conversation
 from tests.e2e.external_fixtures import Clients, claim_external, prepare_external
 
 
@@ -331,7 +332,7 @@ async def test_inbound_only_admits_explicit_members_and_roles(
     ).json()["id"]
     path = base + "/agents/" + role
     await admin.post(path + "/publish", json={"name": "v1"})
-    cid = (await member.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    cid = (await create_worker_conversation(member, base + "/conversations")).json()["id"]
     root = (
         await member.post(
             f"{base}/conversations/{cid}/messages",

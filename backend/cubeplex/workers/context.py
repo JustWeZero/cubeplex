@@ -1,6 +1,7 @@
 """Stage incremental summaries off the execution path and apply only on a new turn."""
 
 import asyncio
+import json
 import time
 from contextlib import AsyncExitStack
 from functools import partial
@@ -17,6 +18,8 @@ from cubeloop.providers.base import (
     ToolResultMessage,
 )
 from loguru import logger
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import col, select
 
 from cubeplex.agents.actions.capabilities.conversation_history import authorized_instance
 from cubeplex.agents.checkpointer import shared_checkpointer
@@ -98,6 +101,49 @@ class InstanceCompaction(CompactionMiddleware):
         return view
 
 
+async def turn_content(db: AsyncSession, attempt: ExecutionAttempt, actor: str) -> str:
+    content = str(attempt.intent["content"])
+    if attempt.intent.get("inbox_for"):
+        return content
+    inputs = attempt.intent.get("route", {}).get("inputs")
+    if inputs:
+        content += "\nInputs: " + json.dumps(inputs, ensure_ascii=False)
+    previous = attempt.intent.get("previous_instance_id")
+    if not previous:
+        return content
+    # Carry only the actor's own goals across revisions. Tool evidence and generated
+    # replies may depend on resources that the new profile cannot access.
+    rows = await db.scalars(
+        select(ExecutionAttempt)
+        .join(
+            ConversationExecutionAdmission,
+            col(ExecutionAttempt.admission_id) == ConversationExecutionAdmission.id,
+        )
+        .where(
+            ExecutionAttempt.org_id == attempt.org_id,
+            ExecutionAttempt.workspace_id == attempt.workspace_id,
+            ExecutionAttempt.conversation_id == attempt.conversation_id,
+            ExecutionAttempt.agent_id == attempt.agent_id,
+            ExecutionAttempt.instance_id == previous,
+            ExecutionAttempt.status == "completed",
+            ConversationExecutionAdmission.actor_user_id == actor,
+            ConversationExecutionAdmission.source_kind == "user_message",
+            col(ConversationExecutionAdmission.revoked_at).is_(None),
+        )
+        .order_by(col(ExecutionAttempt.created_at).desc())
+        .limit(4)
+    )
+    goals = [str(row.intent["content"])[:1000] for row in rows]
+    if goals:
+        return (
+            "Previous requests (context only): "
+            + json.dumps(goals[::-1], ensure_ascii=False)
+            + "\nCurrent request: "
+            + content
+        )
+    return content
+
+
 async def prepare_context(
     cp: "PostgresCheckpointer | LeasedCheckpointer",
     attempt: ExecutionAttempt,
@@ -150,8 +196,10 @@ async def stage_summary(attempt_id: str) -> None:
             session=db,
             org_id=attempt.org_id,
             encryption_backend=FernetBackend(parse_vault_keys(config.get("auth.vault_key"))),
-            load_snapshot=load_snapshot_and_release,
-            build_model=partial(build_worker_model, stack=stack),
+            load_snapshot=partial(load_snapshot_and_release, selected=attempt.intent.get("model")),
+            build_model=partial(
+                build_worker_model, stack=stack, selected=attempt.intent.get("model")
+            ),
         )
     if not result.compacted or not result.state:
         return

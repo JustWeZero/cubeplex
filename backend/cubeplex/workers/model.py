@@ -29,10 +29,20 @@ class WorkerModelError(ValueError):
 
 
 async def load_snapshot_and_release(
-    session: AsyncSession, org_id: str, backend: EncryptionBackend
+    session: AsyncSession,
+    org_id: str,
+    backend: EncryptionBackend,
+    *,
+    selected: dict[str, Any] | None = None,
 ) -> LLMSnapshot:
     """Previews and background summaries only need the DB until inference starts."""
-    snapshot = await load_llm_snapshot(session, org_id, backend)
+    from cubeplex.llm.direct import DirectModel, direct_snapshot
+
+    snapshot = (
+        await direct_snapshot(session, org_id, backend, DirectModel.model_validate(selected))
+        if selected
+        else await load_llm_snapshot(session, org_id, backend)
+    )
     await session.close()
     return snapshot
 
@@ -59,6 +69,7 @@ def build_worker_model(
     *,
     stack: AsyncExitStack,
     reasoning: ReasoningControl | None = None,
+    selected: dict[str, Any] | None = None,
     cache_policy_factory: Callable[[str], CacheMarkerPolicy | None] | None = None,
 ) -> Any:
     allowed = config.get("multi_agent.allowed_model_base_urls")
@@ -83,6 +94,9 @@ def build_worker_model(
     model = build_chain_model(
         snap, preset, reasoning=reasoning, cache_policy_factory=cache_policy_factory
     )
+    if selected:
+        params = {k: selected[k] for k in ("temperature", "max_tokens") if k in selected}
+        model = replace(model, spec=model.spec.model_copy(update=params))
     for provider in chain_providers(model):
         if not isinstance(provider, OpenAIProvider | OpenAIResponsesProvider):
             continue

@@ -21,6 +21,7 @@ from cubeplex.agents.checkpointer import shared_checkpointer
 from cubeplex.config import config
 from cubeplex.models import ConversationExecutionAdmission, ExecutionAttempt, Membership
 from cubeplex.workers.context import InstanceCompaction, prepare_context, stage_summary
+from tests.e2e.conftest import create_worker_conversation
 
 
 async def test_incremental_context(
@@ -31,7 +32,7 @@ async def test_incremental_context(
     client, ws = member_client
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     base = f"/api/v1/ws/{ws}/conversations"
-    cid = (await client.post(base, params={"multi_agent": True})).json()["id"]
+    cid = (await create_worker_conversation(client, base)).json()["id"]
     root = (
         await client.post(
             f"{base}/{cid}/messages", json={"client_message_id": cid, "content": "report"}

@@ -19,6 +19,7 @@ from sqlmodel import col
 from cubeplex.config import config
 from cubeplex.models import AgentTask, ExecutionAttempt
 from cubeplex.services.orchestration.inbox import publish
+from tests.e2e.conftest import create_worker_conversation
 
 
 def p95(samples: list[float]) -> float:
@@ -93,7 +94,7 @@ async def test_worker_latency(
         normal = f"{conversations}/{single}"
         await sample(normal, None)
         baseline = [await sample(normal, None) for _ in range(turns)]
-        cid = (await client.post(conversations, params={"multi_agent": True})).json()["id"]
+        cid = (await create_worker_conversation(client, conversations)).json()["id"]
         path = f"{conversations}/{cid}"
         parent = await post(f"{path}/messages", content="hello", client_message_id=cid)
         tasks = f"{base}/tasks/{parent['task_id']}"
@@ -179,7 +180,7 @@ async def test_worker_latency(
             )
         )
         monkeypatch.setitem(config.multi_agent, "workspace_ids", [])
-        assert (await client.post(conversations, params={"multi_agent": True})).status_code == 403
+        assert (await create_worker_conversation(client, conversations)).status_code == 403
         refused = await client.post(
             f"{path}/messages", json={"content": "new", "client_message_id": uuid4().hex}
         )

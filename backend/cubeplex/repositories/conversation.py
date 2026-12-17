@@ -125,6 +125,7 @@ class ConversationRepository(ScopedRepository[Conversation]):
         *,
         draft: bool = False,
         multi_agent: bool = False,
+        superagent_id: str | None = None,
         topic_id: str | None = None,
         commit: bool = True,
     ) -> Conversation:
@@ -152,6 +153,7 @@ class ConversationRepository(ScopedRepository[Conversation]):
             creator_user_id=self.user_id,
             has_messages=not draft,
             multi_agent=multi_agent,
+            superagent_id=superagent_id,
             topic_id=topic_id,
         )
         if commit:

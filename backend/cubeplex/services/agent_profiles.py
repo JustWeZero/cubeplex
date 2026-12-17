@@ -235,10 +235,7 @@ class Profiles:
         )
         return data
 
-    async def authorized_workers(
-        self, role: AgentDefinition, revision: AgentRevision
-    ) -> list[AgentDefinition]:
-        """Use the pinned supervisor selection with today's membership and policy."""
+    async def require_supervisor(self, role: AgentDefinition, revision: AgentRevision) -> None:
         if (
             not self.ws
             or role.kind != "supervisor"
@@ -251,6 +248,12 @@ class Profiles:
             or not (await self.roles.policy(role.id)).permits(self.actor)
         ):
             raise ValueError("Assistant unavailable")
+
+    async def authorized_workers(
+        self, role: AgentDefinition, revision: AgentRevision
+    ) -> list[AgentDefinition]:
+        """Use the pinned supervisor selection with today's membership and policy."""
+        await self.require_supervisor(role, revision)
         return [
             await self.worker(key, bool(role.source_agent_id))
             for key in sorted(revision.snapshot.get("worker_ids", []))

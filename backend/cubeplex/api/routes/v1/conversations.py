@@ -423,6 +423,7 @@ async def create_conversation(
     title: str = "",
     draft: bool = False,
     multi_agent: bool = False,
+    superagent_id: str | None = None,
 ) -> dict[str, object]:
     """Create a new conversation.
 
@@ -439,7 +440,27 @@ async def create_conversation(
     )
     if multi_agent and not multi_agent_enabled(ctx.workspace_id):
         raise HTTPException(status_code=403, detail="Multi-agent conversations disabled")
-    conversation = await repo.create(title=title, draft=draft, multi_agent=multi_agent)
+    if not multi_agent and superagent_id is not None:
+        raise HTTPException(409, "Assistant requires multi-agent mode")
+    if multi_agent:
+        from cubeplex.models import Workspace
+        from cubeplex.repositories.agent_role import RoleRepository
+
+        if superagent_id is None:
+            workspace = await session.get(Workspace, ctx.workspace_id)
+            superagent_id = workspace.default_superagent_id if workspace else None
+        roles = RoleRepository(session, org_id=ctx.org_id, workspace_id=ctx.workspace_id)
+        role = await roles.for_use(superagent_id, ctx.user.id) if superagent_id else None
+        if (
+            not role
+            or role.kind != "supervisor"
+            or not role.active_revision_id
+            or not (await roles.policy(role.id)).permits(ctx.user.id)
+        ):
+            raise HTTPException(409, "Choose an available published assistant")
+    conversation = await repo.create(
+        title=title, draft=draft, multi_agent=multi_agent, superagent_id=superagent_id
+    )
     return _serialize_conversation(conversation)
 
 
@@ -1745,12 +1766,14 @@ async def send_message(
                 intent=intent,
                 snapshot=_snap,
                 route=route,
+                backend=raw_request.app.state.encryption_backend,
                 now=datetime.now(UTC),
             )
             await admission_session.commit()
             if admitted.attempt is not None:
                 attempt = admitted.attempt
                 return WorkerMessageResponse(
+                    conversation_id=conversation_id,
                     run_id=attempt.run_id,
                     status=cast(AttemptStatus, attempt.status),
                     instance_id=attempt.instance_id,
@@ -1996,8 +2019,9 @@ async def get_agent_instances(
     result = []
     for instance in await instances.for_actor(conversation_id, ctx.user.id):
         reusable = True
-        if instance.agent_id != "supervisor":
-            role = await roles.get(instance.agent_id)
+        role_id = conv.superagent_id if instance.agent_id == "supervisor" else instance.agent_id
+        if role_id:
+            role = await roles.get(role_id)
             if not role or not (await roles.policy(role.id)).permits(ctx.user.id):
                 continue
             reusable = instance.revision_id == role.active_revision_id

@@ -220,10 +220,12 @@ async def authorized_instance(
     await _visible_conversation(
         ScopeContext(org, ws, user_id, Role(membership.role)), session, attempt.conversation_id
     )
+    roles = RoleRepository(session, org_id=org, workspace_id=ws)
+    if assistant := attempt.intent.get("superagent_id"):
+        if not (await roles.policy(assistant)).permits(user_id):
+            raise PermissionError("Assistant access revoked")
     if instance.agent_id != "supervisor":
-        policy = await RoleRepository(session, org_id=org, workspace_id=ws).policy(
-            instance.agent_id
-        )
+        policy = await roles.policy(instance.agent_id)
         if not policy.permits(user_id):
             raise PermissionError("Role access revoked")
     return instance

@@ -284,3 +284,93 @@ async def test_distribution_rechecks_connection(four_layer_admin_and_member: Pai
     assert (await admin.patch(path + "/" + key, json={"api_key": "rotated"})).status_code == 200
     stale = await admin.put(dist, json={**target, "token": plan.json()["token"]})
     assert stale.status_code == 409, stale.text
+
+
+async def test_pinned_conversation(
+    model: dict[str, str],
+    four_layer_admin_and_member: Pair,
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from contextlib import AsyncExitStack
+
+    from cubeplex.config import config
+    from cubeplex.credentials.encryption import FernetBackend
+    from cubeplex.credentials.keys import parse_vault_keys
+    from cubeplex.llm.resolver import resolve_task_preset
+    from cubeplex.models.execution_attempt import ExecutionAttempt
+    from cubeplex.workers.model import build_worker_model, load_snapshot_and_release
+
+    (admin, ws, uid), (member, _, _) = four_layer_admin_and_member
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    conv = base + "/conversations"
+    assert (await member.post(conv + "?multi_agent=true")).status_code == 409
+    data = {"name": "Writer", "system_prompt": "v1", "model": model}
+    path = base + "/superagents"
+    agent = await publish(admin, path, data)
+    key = agent["id"]
+    created = await member.post(f"{conv}?multi_agent=true&superagent_id={key}")
+    assert created.status_code == 201, created.text
+    assert created.json()["superagent_id"] == key
+    assert (
+        await member.post(
+            f"{conv}/{created.json()['id']}/invite-to-group", json={"user_ids": [uid]}
+        )
+    ).status_code == 201
+    url = f"{conv}/{created.json()['id']}/messages"
+    body = {"client_message_id": "one", "content": "hi", "model": {**model, "max_tokens": 128}}
+    first = await member.post(url, json=body)
+    assert first.status_code == 200, first.text
+    assert first.json()["conversation_id"] == created.json()["id"]
+    second = await admin.post(url, json={**body, "model": {**model, "max_tokens": 256}})
+    assert second.status_code == 200, second.text
+    assert second.json()["instance_id"] != first.json()["instance_id"]
+    assert (await member.post(url, json={**body, "inputs": {"x": 1}})).status_code == 409
+    single = (await member.post(conv)).json()
+    assert (await member.post(f"{conv}/{single['id']}/messages", json=body)).status_code == 409
+    other = await publish(admin, path, {**data, "name": "Another"})
+    assert (await admin.put(f"{path}/{other['id']}/default")).status_code == 200
+    assert (await member.post(conv + "?multi_agent=true")).json()["superagent_id"] == other["id"]
+    assert (await admin.post(f"{path}/{key}/publish")).status_code == 200
+    assert (await member.post(url, json=body)).json() == first.json()
+    assert (await member.post(url, json={**body, "model": model})).status_code == 409
+    next_turn = await member.post(url, json={"client_message_id": "two", "content": "more"})
+    assert next_turn.status_code == 200, next_turn.text
+    assert next_turn.json()["instance_id"] != first.json()["instance_id"]
+    async with session_factory() as db:
+        for response in [first, next_turn]:
+            attempt = await db.get(ExecutionAttempt, response.json()["attempt_id"])
+            assert attempt and attempt.intent["model"] == body["model"]
+
+            assert attempt.intent["superagent_id"] == key
+        old = await db.get(ExecutionAttempt, first.json()["attempt_id"])
+        assert old
+        old.status = "failed"
+        await db.commit()
+        retry = await member.post(
+            f"{base}/tasks/{old.task_id}/retry", json={"attempt_id": old.id, "goal_revision": 1}
+        )
+        assert retry.status_code == 200, retry.text
+        retried = await db.get(ExecutionAttempt, retry.json()["attempt_id"])
+        assert retried and retried.intent["profile_revision_id"] == agent["active_revision_id"]
+        assert retried.intent["model"] == body["model"]
+
+        backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
+        selected = retried.intent["model"]
+        snap = await load_snapshot_and_release(db, retried.org_id, backend, selected=selected)
+        async with AsyncExitStack() as stack:
+            bound = build_worker_model(
+                snap, resolve_task_preset(snap, "compaction"), selected=selected, stack=stack
+            )
+            assert bound.spec.max_tokens == 128
+            assert bound.spec.id == "same"
+
+        from cubeplex.models.provider import Model
+
+        entry = await db.get(Model, model["model_id"])
+        assert entry
+        entry.enabled = False
+        await db.commit()
+        with pytest.raises(ValueError, match="Model unavailable"):
+            await load_snapshot_and_release(db, retried.org_id, backend, selected=selected)

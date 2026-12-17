@@ -5,6 +5,8 @@ import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from tests.e2e.conftest import create_worker_conversation
+
 Clients = tuple[tuple[httpx.AsyncClient, str, str], tuple[httpx.AsyncClient, str, str]]
 
 
@@ -49,7 +51,7 @@ async def test_instance_pins_revision_and_respects_policy(
     role = (await admin.post(base + "/agents", json=draft)).json()
     path = base + "/agents/" + role["id"]
     await admin.post(path + "/publish", json={"name": "v1"})
-    cid = (await member.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    cid = (await create_worker_conversation(member, base + "/conversations")).json()["id"]
     conv = base + "/conversations/" + cid
     body = {
         "agent_id": role["id"],
@@ -129,7 +131,7 @@ async def test_worker_runs_pinned_roles_after_republish(
     (admin, ws, _), (member, _, _) = four_layer_admin_and_member
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     base = f"/api/v1/ws/{ws}"
-    cid = (await member.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    cid = (await create_worker_conversation(member, base + "/conversations")).json()["id"]
     conv = base + "/conversations/" + cid
     from uuid import uuid4
 
@@ -240,6 +242,27 @@ async def test_worker_runs_pinned_roles_after_republish(
                 }
                 assert not (await member.get(conv + "/bootstrap")).json()["active_runs"]
                 await admin.post(path + "/publish", json={"name": "first"})
+                from cubeplex.models import Conversation
+                from cubeplex.models.agent_role import AgentDefinition, AgentRevision
+
+                conversation = await db.get(Conversation, cid)
+                assert conversation and conversation.superagent_id
+                supervisor = await db.get(AgentDefinition, conversation.superagent_id)
+                assert supervisor and supervisor.active_revision_id
+                rev = await db.get(AgentRevision, supervisor.active_revision_id)
+                assert rev
+                published = AgentRevision(
+                    org_id=rev.org_id,
+                    workspace_id=ws,
+                    agent_id=supervisor.id,
+                    version=rev.version + 1,
+                    name=key,
+                    notes="",
+                    snapshot={**rev.snapshot, "worker_ids": [role["id"]]},
+                )
+                db.add(published)
+                supervisor.active_revision_id = published.id
+                await db.commit()
                 result = (
                     await member.post(
                         conv + "/messages",
@@ -320,7 +343,7 @@ async def test_revoked_branch(
     ).json()
     path = base + "/agents/" + role["id"]
     await admin.post(path + "/publish", json={"name": "v1"})
-    cid = (await member.post(base + "/conversations", params={"multi_agent": True})).json()["id"]
+    cid = (await create_worker_conversation(member, base + "/conversations")).json()["id"]
     body = {"content": "coordinate", "client_message_id": "root"}
     root = (await member.post(f"{base}/conversations/{cid}/messages", json=body)).json()
     tasks = base + "/tasks/"

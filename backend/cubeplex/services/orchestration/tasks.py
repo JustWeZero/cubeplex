@@ -33,6 +33,7 @@ def describe(task: AgentTask, attempt: ExecutionAttempt) -> dict[str, Any]:
         "session_id": attempt.session_id,
         "agent_id": attempt.agent_id,
         "status": "cancelled" if task.cancelled else attempt.status,
+        "queue_wait": None,
         "goal": attempt.intent["content"],
         "result_ref": task.result_ref if attempt.status == "completed" else None,
         "result": (

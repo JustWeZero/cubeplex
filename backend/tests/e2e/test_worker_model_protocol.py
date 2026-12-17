@@ -23,7 +23,7 @@ from cubeplex.models import ExecutionAttempt, Provider, Workspace
 from cubeplex.models.org_settings import MODEL_PRESETS_KEY, OrgSettings
 from cubeplex.streams.worker_fragments import read
 from tests.e2e.celery_process import start_worker, stop_worker
-from tests.e2e.conftest import persisted_admission_models
+from tests.e2e.conftest import create_worker_conversation, persisted_admission_models
 
 Clients = tuple[tuple[httpx.AsyncClient, str, str], tuple[httpx.AsyncClient, str, str]]
 LONG_CALLS = ("first", "gap", "delegate")
@@ -310,9 +310,7 @@ async def test_worker_model_protocol(
                     )
 
             async def exercise(mode: str) -> None:
-                conv = (
-                    await member.post(base + "/conversations", params={"multi_agent": True})
-                ).json()
+                conv = (await create_worker_conversation(member, base + "/conversations")).json()
                 path = f"{base}/conversations/{conv['id']}"
                 res = await member.post(
                     f"{path}/messages", json={"content": mode, "client_message_id": uuid4().hex}
