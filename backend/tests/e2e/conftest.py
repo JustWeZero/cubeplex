@@ -2235,6 +2235,19 @@ async def create_worker_conversation(
     autonomous: bool = False,
 ) -> httpx.Response:
     """Install a published supervisor over the test workspace's preset-based roles."""
+    await publish_test_supervisor(
+        path.split("/")[-2], external_id=external_id, autonomous=autonomous, make_default=True
+    )
+    return await client.post(path, params={"multi_agent": True})
+
+
+async def publish_test_supervisor(
+    workspace_id: str,
+    *,
+    external_id: str | None = None,
+    autonomous: bool = False,
+    make_default: bool = False,
+) -> str:
     from sqlalchemy import String
     from sqlmodel import col, select
 
@@ -2243,7 +2256,7 @@ async def create_worker_conversation(
     from cubeplex.models.agent_role import AgentDefinition, AgentPolicy, AgentRevision
 
     async with async_session_maker.begin() as db:
-        ws = await db.get(Workspace, path.split("/")[-2])
+        ws = await db.get(Workspace, workspace_id)
         assert ws
         workers = list(
             await db.scalars(
@@ -2274,8 +2287,9 @@ async def create_worker_conversation(
         )
         db.add_all([rev, AgentPolicy(**scope, agent_id=agent.id, allowed_tools=tools)])
         agent.active_revision_id = rev.id
-        ws.default_superagent_id = agent.id
-    return await client.post(path, params={"multi_agent": True})
+        if make_default:
+            ws.default_superagent_id = agent.id
+        return agent.id
 
 
 async def publish_test_worker(ws_id: str) -> str:
