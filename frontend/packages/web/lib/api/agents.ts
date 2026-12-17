@@ -72,6 +72,10 @@ export interface ProfileDraft {
   model?: import('@cubeplex/core').DirectModel | null
   connection_id?: string
   worker_ids?: string[]
+  avatar?: string
+  env_ids?: string[]
+  skill_version_ids?: string[]
+  mcp_tools?: { connector_id: string; name: string }[]
   policy: Audience
 }
 export interface ProfileRecord {
@@ -92,15 +96,20 @@ export interface ProfileRecord {
 
 export async function profileRequest<T>(
   url: string,
-  method: 'GET' | 'POST' | 'PUT' = 'GET',
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH' = 'GET',
   body: unknown = {},
 ): Promise<T> {
   const client = createApiClient('')
-  const response = await (method === 'GET'
-    ? client.get(url)
-    : method === 'PUT'
-      ? client.put(url, body)
-      : client.post(url, body))
+  const response = await (method === 'DELETE'
+    ? client.del(url)
+    : method === 'PATCH'
+      ? client.patch(url, body)
+      : method === 'GET'
+        ? client.get(url)
+        : method === 'PUT'
+          ? client.put(url, body)
+          : client.post(url, body))
   if (!response.ok) throw await toApiError(response)
+  if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
 }

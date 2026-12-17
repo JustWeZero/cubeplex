@@ -1,13 +1,15 @@
 import { afterEach, it, expect, vi } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { NextIntlClientProvider } from 'next-intl'
 import { useWorkspaceStore } from '@cubeplex/core'
 import { WorkspaceAgents } from '@/components/agents/AgentCenter'
 import en from '@/messages/en.json'
+import zh from '@/messages/zh.json'
 
 const push = vi.fn()
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
 afterEach(() => {
+  cleanup()
   vi.unstubAllGlobals()
   useWorkspaceStore.setState({ workspaces: [] })
 })
@@ -57,4 +59,184 @@ it('copies an organization assistant in the admin workspace and drops authority 
   await waitFor(() => expect(calls).toContain('/api/v1/ws/b/superagents'))
   expect(calls).not.toContain('/api/v1/ws/b/superagents/manage')
   expect(screen.queryByText('Private to A')).toBeNull()
+})
+
+it.each([
+  ['zh', zh],
+  ['en', en],
+] as const)(
+  'requires fresh consent after a distribution conflict (%s)',
+  async (locale, messages) => {
+    const { Distribution } = await import('@/components/agents/Distribution')
+    let preview = 0
+    const grants: unknown[] = []
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (url.endsWith('/preview'))
+        return Response.json({
+          token: String(++preview),
+          workspaces: { a: [{ kind: 'worker', id: 'editor', status: 'grantable' }] },
+        })
+      grants.push(JSON.parse(String(init.body)))
+      return Response.json({ detail: 'Dependencies changed' }, { status: 409 })
+    })
+    render(
+      <NextIntlClientProvider locale={locale} messages={messages}>
+        <Distribution
+          row={{
+            id: 's',
+            name: 'S',
+            kind: 'supervisor',
+            active_revision_id: 'r',
+            workspace_ids: ['a'],
+          }}
+          url="/api/v1/admin/superagents/s/distribution"
+          spaces={[{ id: 'a', name: 'Public' }]}
+          run={(action) => {
+            void action().catch(() => {})
+          }}
+        />
+      </NextIntlClientProvider>,
+    )
+    fireEvent.click(screen.getByText(messages.agentCenter.preview))
+    const consent = await screen.findByLabelText(/editor/)
+    fireEvent.click(screen.getByText(messages.agentCenter.confirm))
+    expect(grants).toEqual([])
+    fireEvent.click(consent)
+    fireEvent.click(screen.getByText(messages.agentCenter.confirm))
+    await waitFor(() =>
+      expect(grants).toEqual([expect.objectContaining({ token: '1', confirmed_ids: ['editor'] })]),
+    )
+    await waitFor(() => expect(preview).toBe(2))
+    expect(screen.getByRole('alert').textContent).toBe(messages.agentCenter.expired)
+    expect((screen.getByLabelText(/editor/) as HTMLInputElement).checked).toBe(false)
+  },
+)
+
+it('maps Workflow fields without resending a saved key or starting a remote run', async () => {
+  const { OrganizationAgents } = await import('@/components/agents/AgentCenter')
+  const writes: [string, string, unknown][] = []
+  vi.stubGlobal('matchMedia', () => ({
+    matches: true,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }))
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (init.method !== 'GET')
+      writes.push([url, String(init.method), JSON.parse(String(init.body))])
+    if (url.endsWith('/references')) return Response.json({ agents: ['worker'], tasks: ['task'] })
+    if (url.endsWith('/external-agents'))
+      return Response.json([
+        {
+          id: 'conn',
+          name: 'Planner',
+          kind: 'workflow',
+          endpoint: 'https://private/v1',
+          timeout_seconds: 20,
+          description: 'Plan',
+          input_mapping: {},
+          enabled: true,
+          member_access: 'all',
+          allowed_user_ids: [],
+          api_key_mask: '********',
+          revision: 1,
+          last_check: {
+            checked_at: '2026-12-17',
+            capabilities: {
+              user_input_form: [
+                {
+                  select: {
+                    variable: 'department',
+                    required: true,
+                    options: ['Sales', 'Research'],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      ])
+    return Response.json([])
+  })
+  render(
+    <NextIntlClientProvider locale="en" messages={en}>
+      <OrganizationAgents id="conn" />
+    </NextIntlClientProvider>,
+  )
+  fireEvent.change(await screen.findByLabelText(/department.*Sales.*Research/), {
+    target: { value: 'team' },
+  })
+  expect(screen.getByText(/task$/)).toBeTruthy()
+  fireEvent.click(screen.getByText('Save connection'))
+  await waitFor(() =>
+    expect(writes).toEqual([
+      [
+        '/api/v1/admin/external-agents/conn',
+        'PATCH',
+        expect.objectContaining({ input_mapping: { department: 'team' } }),
+      ],
+    ]),
+  )
+  expect(writes[0][2]).not.toHaveProperty('api_key')
+})
+
+it('pins an installed Skill version and distinguishes same-named MCP tools', async () => {
+  const { ProfileEditor } = await import('@/components/agents/ProfileEditor')
+  const save = vi.fn()
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/mcp/catalog'))
+      return Response.json({
+        items: ['a', 'b'].map((id) => ({
+          template: { name: 'Server ' + id },
+          connector: { connector_id: id, tools: [{ name: 'search' }] },
+        })),
+      })
+    if (url.endsWith('/skills'))
+      return Response.json([{ id: 'sku', name: 'Writing', installed_version: 'v1' }])
+    if (url.endsWith('/skills/sku'))
+      return Response.json({
+        versions: [
+          { id: 'next', version: 'v2' },
+          { id: 'old', version: 'v1' },
+        ],
+      })
+    return Response.json([])
+  })
+  render(
+    <NextIntlClientProvider locale="en" messages={en}>
+      <ProfileEditor
+        root="/api/v1/admin"
+        kind="supervisor"
+        models={[
+          {
+            provider_id: 'server',
+            model_id: 'same',
+            display_name: 'Same',
+            provider_name: 'Server',
+            max_tokens: 50,
+            temperature_min: null,
+            temperature_max: null,
+            reasoning_modes: [],
+            input_modalities: [],
+            streaming: true,
+            tools: true,
+          },
+        ]}
+        workers={[]}
+        connections={[]}
+        save={save}
+      />
+    </NextIntlClientProvider>,
+  )
+  fireEvent.click(await screen.findByLabelText(/Server b.*search/))
+  fireEvent.click(await screen.findByLabelText(/Writing.*v1/))
+  fireEvent.change(screen.getByLabelText(/Verified model/), { target: { value: '0' } })
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Demo' } })
+  fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Help' } })
+  fireEvent.click(screen.getByText('Save draft'))
+  expect(save).toHaveBeenCalledWith(
+    expect.objectContaining({
+      mcp_tools: [{ connector_id: 'b', name: 'search' }],
+      skill_version_ids: ['old'],
+    }),
+  )
 })

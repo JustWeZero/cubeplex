@@ -9,7 +9,7 @@ import type { Option } from './ProfileEditor'
 interface Dependency {
   id: string
   kind: string
-  status: string
+  status: 'grantable' | 'satisfied' | 'unavailable' | 'personal'
   needs_grant?: boolean
 }
 interface Preview {
@@ -25,16 +25,22 @@ export function Distribution({
   row: ProfileRecord
   url: string
   spaces: Option[]
-  run: (action: () => Promise<void>, refresh?: boolean) => void
+  run: (action: () => Promise<void | false>, refresh?: boolean) => void
 }) {
   const t = useTranslations('agentCenter')
   const [all, setAll] = useState(row.scope === 'all')
   const [ids, setIds] = useState(row.workspace_ids ?? [])
   const [plan, setPlan] = useState<Preview>()
+  const [expired, setExpired] = useState(false)
   const target = {
     scope: all ? 'all' : 'selected',
     workspace_ids: all ? [] : ids,
     revision_id: row.active_revision_id,
+  }
+  async function preview(stale = false) {
+    setExpired(stale)
+    setPlan(undefined)
+    setPlan(await profileRequest<Preview>(url + '/preview', 'POST', target))
   }
   const deps = Object.values(plan?.workspaces ?? {}).flat()
   const required = new Set(
@@ -70,28 +76,32 @@ export function Distribution({
             {w.name} · {w.id}
           </label>
         ))}
-      <Button
-        variant="outline"
-        onClick={() =>
-          run(
-            async () => setPlan(await profileRequest<Preview>(url + '/preview', 'POST', target)),
-            false,
-          )
-        }
-      >
+      <Button variant="outline" onClick={() => run(() => preview(), false)}>
         {t('preview')}
       </Button>
+      {expired && <p role="alert">{t('expired')}</p>}
       {plan && (
         <form
+          key={plan.token}
           className="grid gap-3"
           onSubmit={(e) => {
             e.preventDefault()
             run(async () => {
-              await profileRequest(url, 'PUT', {
-                ...target,
-                token: plan.token,
-                confirmed_ids: [...required],
-              })
+              try {
+                await profileRequest(url, 'PUT', {
+                  ...target,
+                  token: plan.token,
+                  confirmed_ids: [...required],
+                })
+              } catch (error) {
+                if (error instanceof Error && 'status' in error && error.status === 409) {
+                  await preview(true)
+                  return false as const
+                }
+                throw error
+              }
+              setPlan(undefined)
+              setExpired(false)
             })
           }}
         >
@@ -100,7 +110,7 @@ export function Distribution({
               <strong>{name(ws)}</strong>
               {items.map((item, i) => (
                 <p key={i}>
-                  {item.kind} · {item.id} · {item.status}
+                  {item.kind} · {item.id} · {t(item.status)}
                 </p>
               ))}
             </div>
