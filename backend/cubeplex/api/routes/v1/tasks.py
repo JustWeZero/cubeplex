@@ -2,7 +2,7 @@
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from cubeplex import db
@@ -27,6 +27,7 @@ from cubeplex.services.agent_adapters.registry import ExternalRequest, Operation
 from cubeplex.services.orchestration.delegation import Delegate, handoff
 from cubeplex.services.orchestration.inbox import inbox, publish, subscribe
 from cubeplex.services.orchestration.tasks import TaskScope
+from cubeplex.streams.task_history import reconstruct, timeline
 
 router = APIRouter(prefix="/ws/{workspace_id}/tasks", tags=["tasks"])
 router.include_router(inbound_router)
@@ -229,3 +230,31 @@ async def revise_task(task_id: str, body: Revision, ctx: Member) -> dict[str, An
             task, attempt, body.attempt_id, body.goal_revision, body.content
         )
         return await scope.project(task, current)
+
+
+Cursor = Annotated[str, Query(pattern=r"^(0|[1-9][0-9]{0,18})$")]
+
+
+@router.get("/{task_id}/timeline")
+async def task_timeline(
+    task_id: str,
+    ctx: Member,
+    response: Response,
+    after: Cursor = "0",
+    through: Cursor | None = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "private, no-store"
+    return await timeline(ctx, task_id, int(after), int(through) if through else None, limit)
+
+
+@router.get("/{task_id}/replay")
+async def replay_task(
+    task_id: str,
+    ctx: Member,
+    response: Response,
+    at: Cursor | None = None,
+    include_candidates: bool = False,
+) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "private, no-store"
+    return reconstruct(await timeline(ctx, task_id, 0, int(at) if at else None, None))

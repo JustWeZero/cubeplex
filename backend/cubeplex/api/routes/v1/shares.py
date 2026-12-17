@@ -186,11 +186,17 @@ async def create_share(
                 "Only topic owner can share this conversation",
             )
 
-    messages = await build_snapshot(body.conversation_id)
-
-    art_repo = ArtifactRepository(session, org_id=conv.org_id, workspace_id=conv.workspace_id)
-    artifacts = await art_repo.list_by_conversation(body.conversation_id)
-    artifacts_data = [a.to_dict() for a in artifacts]
+    if conv.multi_agent:
+        # Artifacts have no producer/version authorization binding in this store.
+        snapshot: dict[str, Any] = {
+            "answer_ids": list(await shareable_answers(session, conv, user))
+        }
+        artifacts_data = []
+    else:
+        snapshot = {"messages": await build_snapshot(body.conversation_id)}
+        art_repo = ArtifactRepository(session, org_id=conv.org_id, workspace_id=conv.workspace_id)
+        artifacts = await art_repo.list_by_conversation(body.conversation_id)
+        artifacts_data = [a.to_dict() for a in artifacts]
 
     display_name = user.display_name or "Anonymous"
 
@@ -203,7 +209,7 @@ async def create_share(
         creator_display_name=display_name,
         title=conv.title,
         scope=body.scope,
-        snapshot={"messages": messages},
+        snapshot=snapshot,
         artifacts_snapshot=artifacts_data,
         is_active=False,
     )
@@ -280,6 +286,7 @@ async def list_conversation_shares(
 @router.get("/{share_id}")
 async def get_share(
     share_id: str,
+    response: Response,
     user: Annotated[User | None, Depends(optional_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, Any]:
@@ -309,7 +316,20 @@ async def get_share(
     # dispatcher form; unwrap on read so old share links don't render
     # mismatched cards. Newer snapshots are already unwrapped — the helper
     # is a no-op for them.
-    messages = unwrap_deferred_in_message_dicts(share.snapshot.get("messages", []))
+    conv = await session.get(Conversation, share.conversation_id)
+    response.headers["Cache-Control"] = "private, no-store"
+    if conv and conv.multi_agent:
+        creator = await session.get(User, share.creator_user_id)
+        if not creator or conv.deleted_at:
+            raise HTTPException(404)
+        answers = await shareable_answers(session, conv, creator)
+        messages = [
+            {**answers[key], "id": f"answer-{i}"}
+            for i, key in enumerate(share.snapshot.get("answer_ids", []))
+            if key in answers
+        ]
+    else:
+        messages = unwrap_deferred_in_message_dicts(share.snapshot.get("messages", []))
 
     return {
         "id": share.id,
@@ -318,7 +338,7 @@ async def get_share(
         "scope": share.scope.value,
         "created_at": utc_isoformat(share.created_at),
         "messages": messages,
-        "artifacts": share.artifacts_snapshot,
+        "artifacts": [] if conv and conv.multi_agent else share.artifacts_snapshot,
     }
 
 
@@ -405,6 +425,9 @@ async def get_share_artifact(
             "Desktop session is scoped to a different organization",
         )
 
+    conv = await session.get(Conversation, share.conversation_id)
+    if conv and conv.multi_agent:
+        raise HTTPException(404)
     key = f"shares/{share_id}/artifacts/{artifact_id}/v{version}/{file_path}"
     store = get_objectstore_client()
     try:
@@ -420,3 +443,53 @@ async def get_share_artifact(
         media_type=media_type,
         headers={"Cache-Control": "private, no-store"},
     )
+
+
+async def shareable_answers(
+    session: AsyncSession, conv: Conversation, actor: User
+) -> dict[str, dict[str, Any]]:
+    from sqlmodel import col, select
+
+    from cubeplex.auth.dependencies import request_context
+    from cubeplex.models import AgentResult, AgentTask, ExecutionAttempt
+    from cubeplex.models.conversation_execution import ConversationExecutionAdmission
+    from cubeplex.streams.conversation_view import ConversationView
+
+    ctx = await request_context(conv.workspace_id, actor, session)
+    view = ConversationView(conv.id, ctx)
+    await view.authorize(session)
+    if conv.execution_closed_at:
+        return {}
+    attempts = (
+        view.attempts()
+        .where(
+            ExecutionAttempt.status == "completed",
+            ConversationExecutionAdmission.execution_generation == conv.execution_generation,
+            col(ConversationExecutionAdmission.revoked_at).is_(None),
+        )
+        .with_only_columns(col(ExecutionAttempt.id))
+    )
+    rows = await session.execute(
+        select(AgentTask, AgentResult)
+        .join(AgentResult, col(AgentResult.id) == col(AgentTask.result_ref))
+        .where(
+            AgentTask.conversation_id == conv.id,
+            AgentTask.actor_user_id == actor.id,
+            AgentTask.root_task_id == AgentTask.id,
+            col(AgentTask.cancelled).is_(False),
+            AgentResult.task_id == AgentTask.id,
+            AgentTask.attempt_id == AgentResult.attempt_id,
+            AgentTask.goal_revision == AgentResult.goal_revision,
+            col(AgentTask.attempt_id).in_(attempts),
+        )
+        .order_by(col(AgentTask.created_at), col(AgentTask.id))
+    )
+    return {
+        result.id: {
+            "role": "assistant",
+            "content": [{"type": "text", "text": task.result}],
+            "timestamp": result.created_at.timestamp(),
+        }
+        for task, result in rows
+        if task.result
+    }

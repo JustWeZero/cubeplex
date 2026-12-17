@@ -1,4 +1,4 @@
-import { type ApiClient, fetchWithClient, toApiError } from './client'
+import { ApiError, type ApiClient, fetchWithClient, toApiError } from './client'
 
 export interface ExecutionFilter {
   task_id?: string
@@ -149,4 +149,97 @@ export class ConversationReplay {
     }
     return 'disconnected'
   }
+}
+
+interface TimelinePage {
+  items: ConversationEvent[]
+  next_cursor: string
+  through: string
+  has_more: boolean
+  history_complete: boolean
+}
+
+export interface TaskReplay {
+  as_of: string
+  nodes: Record<string, unknown>[]
+  edges: Record<string, unknown>[]
+  steps: Record<string, unknown>[]
+  selected_event: ConversationEvent | null
+  history_complete: boolean
+}
+
+async function historyRead<T>(client: ApiClient, path: string, signal: AbortSignal): Promise<T> {
+  const workspace = client.workspaceId
+  const response = await fetchWithClient(client, path, { cache: 'no-store', signal })
+  if (!response.ok) throw await toApiError(response)
+  const value = await response.json()
+  signal.throwIfAborted()
+  if (client.workspaceId !== workspace) throw Error('Workspace changed')
+  return value
+}
+
+// Publish the window atomically. An authorization failure on a later page drops earlier pages.
+export async function getTaskTimeline(client: ApiClient, root: string, signal: AbortSignal) {
+  try {
+    return await readWindow(client, root, signal)
+  } catch (error) {
+    if (!(error instanceof ApiError && error.status === 409)) throw error
+    return readWindow(client, root, signal)
+  }
+}
+
+async function readWindow(client: ApiClient, root: string, signal: AbortSignal) {
+  let after = '0'
+  let through: string | undefined
+  let complete = true
+  const events = new Map<string, ConversationEvent>()
+  for (;;) {
+    const query = new URLSearchParams({ after })
+    if (through !== undefined) query.set('through', through)
+    const page = await historyRead<TimelinePage>(
+      client,
+      `/api/v1/tasks/${encodeURIComponent(root)}/timeline?${query}`,
+      signal,
+    )
+    through ??= page.through
+    const cursor = position(page.next_cursor)
+    if (
+      page.through !== through ||
+      cursor > position(through) ||
+      (page.has_more && cursor <= position(after))
+    ) {
+      throw Error('Invalid history cursor')
+    }
+    for (const item of page.items) {
+      if (item.root_task_id !== root || position(item.sequence) > cursor || !item.event_id) {
+        throw Error('Invalid history event')
+      }
+      events.set(item.event_id, item)
+    }
+    complete &&= page.history_complete
+    after = page.next_cursor
+    if (!page.has_more) {
+      const items = [...events.values()].sort((a, b) =>
+        Number(position(a.sequence) - position(b.sequence)),
+      )
+      return { items, through, history_complete: complete }
+    }
+  }
+}
+
+export function getTaskReplay(
+  client: ApiClient,
+  root: string,
+  signal: AbortSignal,
+  at?: string,
+  includeCandidates = false,
+) {
+  const query = new URLSearchParams()
+  if (at !== undefined) query.set('at', position(at).toString())
+  if (includeCandidates) query.set('include_candidates', 'true')
+  return historyRead<TaskReplay>(
+    client,
+    `/api/v1/tasks/${encodeURIComponent(root)}/replay?${query}`,
+    signal,
+  )
 }

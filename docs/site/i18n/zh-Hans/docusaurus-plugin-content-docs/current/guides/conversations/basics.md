@@ -181,6 +181,14 @@ Worker 提问时，刷新后仍可看到问题表单。点击**提交**将答复
 
 在 `/api/v1/ws/{workspace_id}/conversations/{cid}` 下调用 `GET /graph` 获取任务、实例、执行尝试和关系。添加 `?root_task_id=…` 限定根任务，或通过 `GET /runs/{run_id}/graph` 查看该次运行所在的根任务。使用十进制字符串 `cursor` 作为 `Last-Event-ID` 续传 `GET /stream`。收到更新时重新读取图，按 `event_id` 去重，成功应用后才推进游标。收到 HTTP 409、`snapshot_required` 或权限变化通知后，清空缓存并重新加载。
 
+### 查看任务的历史时点
+
+在 `/api/v1/ws/{workspace_id}/tasks/{root_task_id}` 下调用 `GET /timeline` 读取已提交事件。翻页时保留首页的 `through`，将上一页的 `next_cursor` 作为 `after` 传入。每页默认 100 条，最多 500 条。直播游标单独保存。序号跳跃可能是权限过滤造成的。收到 409 时，刷新快照并从头读取。
+
+`GET /replay?at=42` 返回截至序号 42（含）的状态，不会重新执行任务。省略 `at` 可查看最新状态。每次请求都会检查当前权限。`history_complete` 为 false 时，表示部分执行过程未记录或已不可用。
+
+多智能体分享链接只显示分享时已完成且分享者仍有权查看的根任务答复。内部执行过程和无法核验来源及版本的文件不会公开。
+
 ## 任务成果与受管文件
 
 在多智能体对话中，已完成的任务带有 `result_ref`。以下接口均以 `/api/v1/ws/{workspace_id}` 为前缀。通过 `GET /results/{result_ref}` 可读取文本或 JSON、产出方、校验状态和文件引用。任务更新可内联不超过 4 KiB 的相同成果，收件箱只收引用。校验状态为 `unknown` 表示产出方未提供可确认的校验依据。

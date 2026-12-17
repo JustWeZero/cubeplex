@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { createApiClient } from '../../src/api/client'
-import { ConversationReplay } from '../../src/api/conversationReplay'
+import { ConversationReplay, getTaskTimeline } from '../../src/api/conversationReplay'
 import { answerWorkerQuestion } from '../../src/api/runStreams'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -81,3 +81,55 @@ it.each([frame(b, 'x', '101'), 'id: 101\ndata: invalid\n\n', frame(b).replace('"
     expect(replay.cursor).toBe('100')
   },
 )
+
+it('keeps history bounded and separate from a newer live cursor across gaps', async () => {
+  const client = createApiClient('')
+  client.setWorkspaceId('w')
+  const live = new ConversationReplay('c', b)
+  const page = (sequence: string, has_more: boolean) =>
+    Response.json({
+      items: [
+        {
+          conversation_id: 'c',
+          root_task_id: 'root',
+          event_id: sequence,
+          sequence,
+          type: 'run_queued',
+          data: {},
+        },
+      ],
+      through: a,
+      next_cursor: sequence,
+      has_more,
+      history_complete: true,
+    })
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(page('9', true))
+    .mockResolvedValueOnce(page(a, false))
+  vi.stubGlobal('fetch', fetch)
+  const history = await getTaskTimeline(client, 'root', new AbortController().signal)
+  expect(history.items.map((item) => item.sequence)).toEqual(['9', a])
+  expect(fetch.mock.calls[1][0]).toContain('/ws/w/tasks/root/timeline?after=9&through=' + a)
+  expect(live.cursor).toBe(b)
+})
+
+it('discards previous pages when permissions change while paging', async () => {
+  const page = (has_more: boolean) =>
+    Response.json({
+      through: '15',
+      next_cursor: has_more ? '10' : '15',
+      has_more,
+      history_complete: true,
+      items: has_more ? [{ root_task_id: 'root', sequence: '10', event_id: 'stale' }] : [],
+    })
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(page(true))
+    .mockResolvedValueOnce(Response.json({ detail: 'snapshot_required' }, { status: 409 }))
+    .mockResolvedValueOnce(page(false))
+  vi.stubGlobal('fetch', fetch)
+  const history = await getTaskTimeline(createApiClient(''), 'root', new AbortController().signal)
+  expect(history.items).toEqual([])
+  expect(fetch.mock.calls[2][0]).toMatch(/after=0$/)
+})
