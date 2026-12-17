@@ -23,7 +23,11 @@ INLINE_BYTES = 4096
 
 
 async def authorized_result(
-    scope: TaskScope, result_id: str, reader: AgentTask | None = None
+    scope: TaskScope,
+    result_id: str,
+    reader: AgentTask | None = None,
+    *,
+    deliveries: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """A worker needs an actual delivery in addition to the caller's live access."""
     ctx = scope.ctx
@@ -102,6 +106,8 @@ async def authorized_result(
         if not message_id:
             raise HTTPException(404)
         await remember(scope.db, reader, [message_id])
+        if deliveries is not None:
+            deliveries[task.id] = message_id
     return envelope
 
 
