@@ -796,6 +796,7 @@ def create_app(
         public_attachments,
         shares,
         superagent_models,
+        superagents,
         system,
         trigger_ingest,
         user_events_router,
@@ -886,6 +887,7 @@ def create_app(
     app.include_router(admin_providers.router, prefix="/api/v1")
     app.include_router(admin_llm.router, prefix="/api/v1")
     app.include_router(agent_env.router, prefix="/api/v1")
+    app.include_router(superagents.router, prefix="/api/v1")
     app.include_router(superagent_models.router, prefix="/api/v1")
     app.include_router(admin_model_presets.router, prefix="/api/v1")
     app.include_router(admin_traces.router, prefix="/api/v1")

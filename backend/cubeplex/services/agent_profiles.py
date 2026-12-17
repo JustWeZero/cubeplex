@@ -1,0 +1,386 @@
+"""Shared authoring and live access checks for supervisors and registered workers."""
+
+from typing import Annotated, Any, Self
+
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import col, select
+
+from cubeplex.credentials.encryption import EncryptionBackend
+from cubeplex.llm.direct import DirectModel, resolve_direct_model
+from cubeplex.models import Credential, Membership, Workspace
+from cubeplex.models.agent_role import (
+    AgentDefinition,
+    AgentPolicy,
+    AgentRevision,
+    OrganizationAgent,
+    OrganizationAgentRevision,
+)
+from cubeplex.models.provider import Provider
+from cubeplex.repositories.agent_role import RoleRepository
+from cubeplex.repositories.external_connection import Connections
+from cubeplex.services.agent_capabilities import pin_capabilities
+from cubeplex.services.agent_distribution import (
+    Access,
+    AgentDistribution,
+    AgentKind,
+    OrganizationAgents,
+)
+from cubeplex.services.agent_env import validate_agent_env
+from cubeplex.services.profile_resources import Resources
+
+Id = Annotated[str, Field(min_length=1, max_length=20)]
+Data = dict[str, Any]
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class Policy(Strict):
+    enabled: bool = True
+    member_access: Access = "all"
+    allowed_user_ids: list[Id] = []
+
+    @model_validator(mode="after")
+    def consistent(self) -> Self:
+        if self.member_access != "selected" and self.allowed_user_ids:
+            raise ValueError("Choose selected access to specify members")
+        return self
+
+
+class Tool(Strict):
+    connector_id: Id
+    name: str = Field(min_length=1, max_length=128)
+
+
+class Description(Strict):
+    name: str = Field(min_length=1, max_length=128)
+    avatar: str = Field(default="", max_length=2048)
+    description: str = Field(default="", max_length=2000)
+    policy: Policy = Policy()
+    input_schema: Data = {}
+    output_schema: Data = {}
+
+
+class External(Description):
+    connection_id: Id
+
+
+class Profile(Description):
+    system_prompt: str = Field(min_length=1, max_length=64000)
+    model: DirectModel | None = None
+    worker_ids: list[Id] = []
+    tools: list[str] = []
+    mcp_tools: list[Tool] = []
+    skill_version_ids: list[Id] = []
+    env_ids: list[Id] = []
+
+
+Definition = AgentDefinition | OrganizationAgent
+Draft = External | Profile
+
+
+def draft_of(data: Data) -> Draft:
+    schema = External if "connection_id" in data else Profile
+    fields = {k: v for k, v in data.items() if k in schema.model_fields}
+    if "mcp_identities" in data:
+        fields["tools"] = [name for name in data["tools"] if name not in data["mcp_identities"]]
+    return schema.model_validate(fields)
+
+
+class Profiles:
+    def __init__(
+        self,
+        db: AsyncSession,
+        backend: EncryptionBackend,
+        org: str,
+        actor: str,
+        ws: str | None = None,
+    ):
+        self.db, self.backend, self.org, self.actor, self.ws = db, backend, org, actor, ws
+        self.sources = OrganizationAgents(db, org, actor)
+        self.roles = RoleRepository(db, org_id=org, workspace_id=ws or "")
+        self.dist = AgentDistribution(db, org, ws or "")
+
+    async def definition(self, key: str, kinds: tuple[str, ...]) -> Definition:
+        if self.ws:
+            row: Definition | None = await self.roles.get(key)
+            if isinstance(row, AgentDefinition) and not row.source_agent_id:
+                row = await self.roles.locked(key)
+        else:
+            try:
+                row = await self.sources.locked(key)
+            except LookupError:
+                row = None
+        if not row or row.kind not in kinds:
+            raise HTTPException(404, "Agent unavailable")
+        return row
+
+    async def create(self, kind: AgentKind, draft: Draft) -> Data:
+        if self.ws:
+            row: Definition = AgentDefinition(
+                org_id=self.org, workspace_id=self.ws, kind=kind, draft=draft.model_dump()
+            )
+            self.db.add(row)
+            await self.db.flush()
+            self.db.add(AgentPolicy(org_id=self.org, workspace_id=self.ws, agent_id=row.id))
+        else:
+            row = await self.sources.create(kind, draft.model_dump())
+        return await self.save(row)
+
+    async def history(
+        self, row: Definition
+    ) -> list[AgentRevision] | list[OrganizationAgentRevision]:
+        if isinstance(row, AgentDefinition):
+            return await self.roles.revisions(row.id)
+        return list(
+            await self.db.scalars(
+                select(OrganizationAgentRevision)
+                .where(OrganizationAgentRevision.agent_id == row.id)
+                .order_by(col(OrganizationAgentRevision.version).desc())
+            )
+        )
+
+    async def managed(self, row: Definition) -> Data:
+        info: Data = {
+            "id": row.id,
+            "kind": row.kind,
+            "name": row.draft["name"],
+            "draft": row.draft,
+            "active_revision_id": row.active_revision_id,
+            "revisions": [
+                r.model_dump(include={"id", "name", "version", "created_at", "notes"})
+                for r in await self.history(row)
+            ],
+        }
+        if isinstance(row, OrganizationAgent):
+            info.update(
+                scope=row.distribution,
+                workspace_ids=row.workspace_ids,
+                policy_revision=row.policy_revision,
+            )
+        return info
+
+    async def save(self, row: Definition) -> Data:
+        await self.db.flush()
+        result = await self.managed(row)
+        await self.db.commit()
+        return result
+
+    async def snapshot(self, row: Definition, draft: Draft) -> Data:
+        org_owned = isinstance(row, OrganizationAgent) or bool(row.source_agent_id)
+        ws = None if org_owned else self.ws
+        owner = (row.source_agent_id if isinstance(row, AgentDefinition) else None) or row.id
+        data = draft.model_dump()
+        if isinstance(draft, External):
+            conn = await Connections(self.db, self.org, ws).get(draft.connection_id, lock=True)
+            secret = await self.db.scalar(
+                select(Credential.value_revision).where(
+                    Credential.org_id == self.org,
+                    Credential.id == conn.credential_id,
+                    Credential.kind == "agent_adapter",
+                    Credential.name == conn.id,
+                )
+            )
+            if secret is None or not conn.settings.get("enabled"):
+                raise ValueError("Connection unavailable")
+            if self.ws and (
+                conn.settings["member_access"] != "all"
+                and not (
+                    conn.settings["member_access"] == "selected"
+                    and self.actor in conn.settings["allowed_user_ids"]
+                )
+            ):
+                raise ValueError("Connection permission required")
+            return data
+        if not draft.model:
+            raise ValueError("Select a verified model")
+        model = await resolve_direct_model(self.db, self.org, self.backend, draft.model)
+        slug = await self.db.scalar(
+            select(Provider.slug).where(
+                Provider.id == draft.model.provider_id,
+                col(Provider.org_id).is_(None) | (col(Provider.org_id) == self.org),
+            )
+        )
+        if not slug:
+            raise ValueError("Model provider unavailable")
+        data.update(model_id=draft.model.model_id, chain=[f"{slug}/{model.model.id}"])
+        await validate_agent_env(self.db, self.org, ws, owner, draft.env_ids)
+        if row.kind != "supervisor" and draft.worker_ids:
+            raise ValueError("Workers cannot delegate")
+        if len(set(draft.worker_ids)) != len(draft.worker_ids):
+            raise ValueError("Duplicate worker")
+        for key in sorted(draft.worker_ids):
+            if self.ws:
+                await self.worker(key, org_owned)
+            else:
+                worker = await self.definition(key, ("native", "external"))
+                if not worker.active_revision_id:
+                    raise ValueError("Worker unpublished")
+        if draft.tools:
+            pins = await pin_capabilities(
+                self.db, self.org, ws or "", self.actor, {"tools": draft.tools, "skills": []}
+            )
+            if pins["mcp_identities"]:
+                raise ValueError("Select MCP tools with connector IDs")
+        resources = Resources(self.db, self.org)
+        await resources.load(data, ws)
+        await resources.validate(self.ws, self.actor)
+        data.update(
+            tools=[*draft.tools, *resources.identities],
+            mcp_identities=resources.identities,
+            skill_versions=resources.versions,
+        )
+        return data
+
+    async def authorized_workers(
+        self, role: AgentDefinition, revision: AgentRevision
+    ) -> list[AgentDefinition]:
+        """Use the pinned supervisor selection with today's membership and policy."""
+        if (
+            not self.ws
+            or role.kind != "supervisor"
+            or role.org_id != self.org
+            or role.workspace_id != self.ws
+            or revision.agent_id != role.id
+            or revision.workspace_id != self.ws
+            or revision.org_id != self.org
+            or not await self.db.get(Membership, (self.actor, self.ws), populate_existing=True)
+            or not (await self.roles.policy(role.id)).permits(self.actor)
+        ):
+            raise ValueError("Assistant unavailable")
+        return [
+            await self.worker(key, bool(role.source_agent_id))
+            for key in sorted(revision.snapshot.get("worker_ids", []))
+        ]
+
+    async def worker(self, key: str, source: bool) -> AgentDefinition:
+        role = (
+            await self.dist.resolve(key, self.actor)
+            if source
+            else await self.roles.for_use(key, self.actor)
+        )
+        if (
+            not role
+            or role.kind not in ("native", "external")
+            or not role.active_revision_id
+            or not (await self.roles.policy(role.id)).permits(self.actor)
+        ):
+            raise ValueError("Worker unavailable")
+        revision = await self.roles.revision(role.id, role.active_revision_id)
+        if "model" in revision.snapshot or role.kind == "external":
+            current = await self.snapshot(role, draft_of(revision.snapshot))
+            if current.get("mcp_identities") != revision.snapshot.get("mcp_identities"):
+                raise ValueError("Worker MCP tools changed")
+        else:
+            await validate_agent_env(
+                self.db, self.org, self.ws, role.id, revision.snapshot.get("env_ids", [])
+            )
+        return role
+
+    async def checked(self, row: Definition, draft: Draft) -> Data:
+        try:
+            return await self.snapshot(row, draft)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    async def publish(self, row: Definition) -> Data:
+        draft = draft_of(row.draft)
+        data = await self.checked(row, draft)
+        policy = draft.policy
+        if isinstance(row, OrganizationAgent):
+            try:
+                await self.sources.set_access(
+                    row.id,
+                    enabled=policy.enabled,
+                    access=policy.member_access,
+                    user_ids=policy.allowed_user_ids,
+                )
+            except LookupError as exc:
+                raise HTTPException(422, "Unknown member") from exc
+            await self.sources.publish(row.id, draft.name, data)
+        else:
+            await self.apply_local(row, policy, data.get("tools", []))
+            history = await self.history(row)
+            revision = AgentRevision(
+                org_id=self.org,
+                workspace_id=row.workspace_id,
+                agent_id=row.id,
+                version=history[0].version + 1 if history else 1,
+                name=draft.name,
+                notes="",
+                snapshot=data,
+            )
+            self.db.add(revision)
+            row.active_revision_id = revision.id
+        return await self.save(row)
+
+    async def apply_local(self, row: AgentDefinition, policy: Policy, tools: list[str]) -> None:
+        ids = policy.allowed_user_ids
+        found = await self.db.scalars(
+            select(Membership.user_id).where(
+                Membership.workspace_id == self.ws, col(Membership.user_id).in_(ids)
+            )
+        )
+        if set(found) != set(ids):
+            raise HTTPException(422, "Unknown workspace member")
+        local = await self.roles.local_policy(row.id)
+        local.enabled = policy.enabled
+        local.member_access = policy.member_access
+        local.allowed_user_ids = ids
+        local.allowed_tools = tools
+        await self.db.flush()
+
+    async def restore(self, row: Definition, revision_id: str) -> Data:
+        for rev in await self.history(row):
+            if rev.id == revision_id:
+                draft = draft_of(rev.snapshot)
+                await self.checked(row, draft)
+                row.draft = draft.model_dump()
+                return await self.save(row)
+        raise HTTPException(404, "Revision unavailable")
+
+    async def workspace(self) -> Workspace:
+        ws = await self.db.scalar(
+            select(Workspace).where(Workspace.id == self.ws, Workspace.org_id == self.org)
+        )
+        if not ws:
+            raise HTTPException(404)
+        return ws
+
+    async def public(self, row: AgentDefinition, admin: bool = False) -> Data | None:
+        if not row.active_revision_id:
+            return None
+        policy = await self.roles.policy(row.id)
+        if not policy.permits(self.actor) and not admin:
+            return None
+        rev = await self.roles.revision(row.id, row.active_revision_id)
+        data = rev.snapshot
+        info: Data = {
+            "id": row.id,
+            "kind": row.kind,
+            "name": data["name"],
+            "description": data.get("description", ""),
+            "avatar": data.get("avatar", ""),
+            "active_revision_id": rev.id,
+            "available": policy.permits(self.actor),
+            "is_default": False,
+        }
+        if row.kind == "supervisor":
+            info["model"] = data.get("model")
+        try:
+            checked = await self.snapshot(row, draft_of(data))
+            if checked.get("mcp_identities") != data.get("mcp_identities"):
+                raise ValueError("Review changed MCP tools")
+        except (ValueError, HTTPException):
+            info.update(available=False, repair="Review model, worker, credential and tool access")
+        if info["available"]:
+            info["is_default"] = (await self.workspace()).default_superagent_id == row.id
+        if admin:
+            info["source_agent_id"] = row.source_agent_id
+            info["policy"] = (await self.roles.local_policy(row.id)).model_dump(
+                include={"enabled", "allowed_user_ids", "member_access"}
+            )
+        return info

@@ -171,7 +171,7 @@ async def get_agent(agent_id: str, ctx: Member, roles: Roles) -> dict[str, Any]:
 
 async def locked(agent_id: str, roles: Roles, ctx: Admin) -> AgentDefinition:
     role = await roles.locked(agent_id)
-    if not role or role.source_agent_id:
+    if not role or role.kind != "native" or role.source_agent_id:
         raise HTTPException(404, "Agent unavailable")
     return role
 
@@ -319,7 +319,7 @@ async def preview(
     agent_id: str, body: Preview, ctx: Admin, roles: Roles, request: Request
 ) -> dict[str, str]:
     role = await roles.get(agent_id)
-    if not role or role.source_agent_id:
+    if not role or role.kind != "native" or role.source_agent_id:
         raise HTTPException(404, "Agent unavailable")
     try:
         async with AsyncExitStack() as stack:
@@ -342,3 +342,29 @@ async def preview(
     except (OneshotProviderError, ProviderError) as exc:
         raise HTTPException(502, "The preview model did not return a complete answer") from exc
     return {"answer": answer}
+
+
+@router.post("/{agent_id}/copy", response_model=ManagedAgent)
+async def copy_worker(
+    agent_id: str, model_id: Name, ctx: Admin, roles: Roles, request: Request
+) -> dict[str, Any]:
+    role = await roles.get(agent_id)
+    if not role or role.kind != "native" or not role.source_agent_id:
+        raise HTTPException(404, "Agent unavailable")
+    snapshot = await load_llm_snapshot(
+        roles.session, ctx.org_id, request.app.state.encryption_backend
+    )
+    resolve_model_preset(snapshot, model_id)
+    try:
+        private = await AgentDistribution(roles.session, ctx.org_id, ctx.workspace_id).copy_private(
+            role.source_agent_id, ctx.user.id
+        )
+    except LookupError as exc:
+        raise HTTPException(404, "Agent unavailable") from exc
+    private.draft = Draft(
+        name=private.draft["name"],
+        description=private.draft.get("description", ""),
+        system_prompt=private.draft["system_prompt"],
+        model_id=model_id,
+    ).model_dump()
+    return await save(ctx, roles, private)

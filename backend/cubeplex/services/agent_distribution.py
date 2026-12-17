@@ -303,6 +303,10 @@ class AgentDistribution:
                 snapshot=deepcopy(revision.snapshot),
             )
             self.db.add(mapped)
+        if role.active_revision_id != mapped.id:
+            await self.db.flush()
+            policy = await self._local_policy(role.id)
+            policy.allowed_tools = list(revision.snapshot.get("tools", []))
         role.active_revision_id = mapped.id
         await self.db.flush()
         return role

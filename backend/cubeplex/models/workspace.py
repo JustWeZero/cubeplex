@@ -31,3 +31,4 @@ class Workspace(CubeplexBase, table=True):
         default=None,
         sa_column=Column(DateTime(timezone=True), nullable=True),
     )
+    default_superagent_id: str | None = Field(default=None, max_length=20)

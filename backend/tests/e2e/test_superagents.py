@@ -1,0 +1,286 @@
+import httpx
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from tests.e2e.test_workspace_model_presets_e2e import chat_endpoint as chat_endpoint
+
+Client = tuple[httpx.AsyncClient, str, str]
+Pair = tuple[Client, Client]
+A = "/api/v1/admin/superagents"
+
+
+@pytest.fixture
+async def model(chat_endpoint: str, four_layer_admin_and_member: Pair) -> dict[str, str]:
+    (admin, _, _), _ = four_layer_admin_and_member
+    path = "/api/v1/admin/providers"
+    p = await admin.post(
+        path,
+        json={
+            "name": "Server",
+            "provider_type": "openai-completions",
+            "base_url": chat_endpoint,
+            "api_key": "sk-test",
+            "auth_type": "api_key",
+        },
+    )
+    assert p.status_code == 201, p.text
+    pid = p.json()["id"]
+    path += f"/{pid}/models"
+    m = await admin.post(
+        path,
+        json={
+            "model_id": "same",
+            "display_name": "same",
+            "context_window": 8192,
+            "max_tokens": 2048,
+        },
+    )
+    assert m.status_code == 201, m.text
+    mid = m.json()["id"]
+    check = await admin.post(f"{path}/{mid}/test")
+    assert check.status_code == 200 and not check.json()["blocking_failed"], check.text
+    return {"provider_id": pid, "model_id": mid}
+
+
+async def publish(
+    admin: httpx.AsyncClient, path: str, data: dict[str, object]
+) -> dict[str, object]:
+    create = await admin.post(path, json=data)
+    assert create.status_code == 200, create.text
+    response = await admin.post(path + "/" + create.json()["id"] + "/publish")
+    assert response.status_code == 200, response.text
+    return dict(response.json())
+
+
+async def test_distribution(
+    four_layer_admin_and_member: Pair,
+    model: dict[str, str],
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    (admin, ws, _), (member, _, actor) = four_layer_admin_and_member
+    path = f"/api/v1/ws/{ws}/superagents"
+    base: dict[str, object] = {"name": "Writer", "system_prompt": "never reveal", "model": model}
+    worker = await publish(admin, "/api/v1/admin/agents", base)
+    data = {**base, "worker_ids": [worker["id"]]}
+    source = await publish(admin, A, data)
+    root = f"{A}/{source['id']}"
+    dist = root + "/distribution"
+    target = {"scope": "all", "revision_id": source["active_revision_id"]}
+    preview = await admin.post(dist + "/preview", json=target)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["workspaces"][ws][0]["status"] == "grantable"
+    plan = {**target, "token": preview.json()["token"]}
+    assert (await admin.put(dist, json=plan)).status_code == 422
+    assert (await member.get(path)).json() == []
+    approved = {**plan, "confirmed_ids": [worker["id"]]}
+    import asyncio
+
+    concurrent = await asyncio.gather(
+        admin.put(dist, json=approved), admin.put(dist, json=approved)
+    )
+    assert sorted(r.status_code for r in concurrent) == [200, 409]
+    listing = await member.get(path)
+    assert "never reveal" not in listing.text and "draft" not in listing.text
+    local = path + "/" + listing.json()[0]["id"]
+    authorized = await member.get(local + "/workers")
+    assert authorized.status_code == 200, authorized.text
+    assert [r["name"] for r in authorized.json()] == ["Writer"]
+    assert "never reveal" not in authorized.text
+    assert (await admin.put(local + "/default")).status_code == 200
+    assert (await member.get(local)).json()["is_default"]
+    from cubeplex.models import Membership, Workspace
+
+    async with session_factory.begin() as db:
+        current = await db.get(Workspace, ws)
+        assert current
+        personal = Workspace(org_id=current.org_id, name="Personal")
+        db.add(personal)
+        await db.flush()
+        db.add(Membership(workspace_id=personal.id, user_id=actor, role="admin"))
+    future = f"/api/v1/ws/{personal.id}/superagents"
+    assert (await member.get(future)).json()[0]["available"]
+    assert (await member.post(local + "/copy")).status_code == 403
+    copy = await admin.post(local + "/copy")
+    assert copy.status_code == 200, copy.text
+    private = path + "/" + copy.json()["id"]
+    assert (await admin.post(private + "/publish")).status_code == 200
+    assert (await admin.put(local + "/policy", json={"enabled": False})).status_code == 200
+    assert (await member.get(local)).status_code == 404
+    assert (await member.get(local + "/workers")).status_code == 404
+    assert (await admin.put(root + "/draft", json={**data, "name": "New"})).status_code == 200
+    new = await admin.post(root + "/publish")
+    assert new.status_code == 200, new.text
+    assert (await member.get(local)).status_code == 404
+    assert (await member.get(future)).json()[0]["name"] == "New"
+    assert (await member.get(private)).json()["name"] == "Writer"
+    assert (
+        await admin.put(
+            local + "/policy", json={"member_access": "selected", "allowed_user_ids": [actor]}
+        )
+    ).status_code == 200
+    assert (await member.get(local)).json()["name"] == "New"
+    assert (await admin.get(local)).status_code == 404
+    restore = await admin.post(root + f"/revisions/{source['active_revision_id']}/restore")
+    assert restore.json()["draft"]["name"] == "Writer"
+    assert (await member.get(local)).json()["name"] == "New"
+    assert (await admin.get(private + "/manage")).json()["draft"]["name"] == "Writer"
+    assert (await member.get(private + "/manage")).status_code == 403
+    worker_path = f"/api/v1/ws/{ws}/agents/" + authorized.json()[0]["id"]
+    duplicate = await admin.post(worker_path + "/copy", params={"model_id": "pro"})
+    assert duplicate.status_code == 200, duplicate.text
+    assert not duplicate.json()["active_revision_id"]
+    assert (
+        await admin.put(worker_path + "/restriction", json={"enabled": False})
+    ).status_code == 200
+    assert (await member.get(local + "/workers")).status_code == 404
+    assert not (await member.get(private)).json()["available"]
+    assert (await member.get(future)).json()[0]["available"]
+
+
+async def test_confirm_specific_tools(
+    four_layer_admin_and_member: Pair,
+    model: dict[str, str],
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from cubeplex.models import Workspace
+    from cubeplex.models.mcp import MCPConnector, MCPConnectorTemplate
+    from cubeplex.models.skill import OrgSkillInstall, Skill, SkillVersion
+
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    async with session_factory.begin() as db:
+        workspace = await db.get(Workspace, ws)
+        assert workspace
+        org = workspace.org_id
+        connectors = []
+        for slug in ("oauth", "other"):
+            url = f"https://{slug}.invalid/"
+            template = MCPConnectorTemplate(
+                slug=slug + org,
+                name=slug,
+                description="",
+                provider="test",
+                server_url=url,
+                transport="streamable_http",
+                supported_auth_methods=["oauth"],
+                default_credential_policy="user",
+                scope="org",
+                org_id=org,
+            )
+            db.add(template)
+            await db.flush()
+            connector = MCPConnector(
+                org_id=org,
+                template_id=template.id,
+                name=slug,
+                slug_name=slug,
+                server_url=url,
+                server_url_hash=slug,
+                transport="streamable_http",
+                default_credential_policy="user",
+                tools_cache=[{"name": "search"}],
+            )
+            db.add(connector)
+            connectors.append(connector.id)
+        skill = Skill(
+            name=f"{org}:demo",
+            source="uploaded",
+            owner_org_id=org,
+            current_version="v1",
+            description="",
+        )
+        db.add(skill)
+        await db.flush()
+        version = SkillVersion(
+            skill_id=skill.id, version="v1", description="", storage_prefix="demo/"
+        )
+        install = OrgSkillInstall(org_id=org, skill_id=skill.id, installed_version="v1")
+        db.add_all([version, install])
+    data: dict[str, object] = {
+        "name": "Research",
+        "system_prompt": "private",
+        "model": model,
+        "mcp_tools": [{"connector_id": connectors[0], "name": "search"}],
+        "skill_version_ids": [version.id],
+    }
+    source = await publish(admin, A, data)
+    dist = f"{A}/{source['id']}/distribution"
+    target = {
+        "scope": "selected",
+        "workspace_ids": [ws],
+        "revision_id": source["active_revision_id"],
+    }
+    plan = await admin.post(dist + "/preview", json=target)
+    assert plan.status_code == 200, plan.text
+    deps = plan.json()["workspaces"][ws]
+    assert {d["id"] for d in deps} == {connectors[0], version.id}
+    assert any(d["status"] == "personal" for d in deps)
+    confirm = {
+        **target,
+        "token": plan.json()["token"],
+        "confirmed_ids": [connectors[0], version.id],
+    }
+    assert (await admin.put(dist, json=confirm)).status_code == 200
+    own = await member.get(f"/api/v1/ws/{ws}/superagents")
+    assert not own.json()[0]["available"] and "repair" in own.json()[0]
+    async with session_factory.begin() as db:
+        connector = await db.get(MCPConnector, connectors[0])
+        assert connector
+        connector.tools_cache = []
+    again = await admin.post(dist + "/preview", json=target)
+    assert any(d["status"] == "unavailable" for d in again.json()["workspaces"][ws])
+
+
+async def test_external_worker_live_access(four_layer_admin_and_member: Pair) -> None:
+    (admin, ws, _), (member, _, actor) = four_layer_admin_and_member
+    path = f"/api/v1/ws/{ws}"
+    connections = path + "/external-agents"
+    body = {
+        "name": "Gateway",
+        "endpoint": "https://10.0.0.7/v1",
+        "kind": "workflow",
+        "api_key": "hidden",
+        "enabled": True,
+        "member_access": "all",
+    }
+    connection = await admin.post(connections, json=body)
+    assert connection.status_code == 201, connection.text
+    key = connection.json()["id"]
+    workers = path + "/external-workers"
+    role = await publish(
+        admin, workers, {"name": "Search", "connection_id": key, "description": "look up"}
+    )
+    public = await member.get(workers)
+    assert public.json()[0]["available"] and key not in public.text and "hidden" not in public.text
+    changed = await admin.patch(connections + "/" + key, json={"member_access": "none"})
+    assert changed.status_code == 200
+    assert not (await member.get(workers + "/" + str(role["id"]))).json()["available"]
+
+
+async def test_distribution_rechecks_connection(four_layer_admin_and_member: Pair) -> None:
+    (admin, ws, _), _ = four_layer_admin_and_member
+    path = "/api/v1/admin/external-agents"
+    connection = await admin.post(
+        path,
+        json={
+            "name": "Gateway",
+            "endpoint": "https://10.0.0.7/v1",
+            "kind": "workflow",
+            "api_key": "hidden",
+            "enabled": True,
+            "member_access": "all",
+        },
+    )
+    assert connection.status_code == 201, connection.text
+    key = connection.json()["id"]
+    worker = await publish(admin, "/api/v1/admin/agents", {"name": "Search", "connection_id": key})
+    dist = f"/api/v1/admin/agents/{worker['id']}/distribution"
+    target = {
+        "scope": "selected",
+        "workspace_ids": [ws],
+        "revision_id": worker["active_revision_id"],
+    }
+    plan = await admin.post(dist + "/preview", json=target)
+    assert plan.status_code == 200
+    assert (await admin.patch(path + "/" + key, json={"api_key": "rotated"})).status_code == 200
+    stale = await admin.put(dist, json={**target, "token": plan.json()["token"]})
+    assert stale.status_code == 409, stale.text

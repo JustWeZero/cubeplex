@@ -160,3 +160,20 @@ CLIProxyAPI 的模型列表会与 CubePlex 自带的 models.dev 供应商快照�
 在相同的工作空间或组织管理 API 前缀下，通过 `/agents/{agent_id}/environment` 管理变量。GET 列出元数据。POST 提交 `env_name`、`secret_value` 和允许访问的 `hosts`，创建本地变量。工作空间内也可只提交 `workspace_env_id`，授权引用共享变量。把选中的条目 ID 放入版本的 `env_ids`。同名时优先使用本地值。不同定义可使用相同变量名。委派时不会转交环境变量。
 
 向 `/{entry_id}` 发送含新 `secret_value` 的 PATCH 请求可轮换本地值，发送 DELETE 可撤销授权。共享值在工作空间凭据库轮换。密钥依赖出站代理，沙箱内只能看到占位符。轮换后旧实例占位符失效。删除本地项后，若已显式选择同名共享项，该共享项会生效。要完全取消访问，请一并撤销共享项授权。
+
+## 发布与分发 SuperAgent
+
+组织定义使用 `/api/v1/admin`，私有定义使用 `/api/v1/ws/{workspace_id}`。向 `/superagents` 发送 POST，填写 `name`、`system_prompt` 和含上述两个 ID 的已验证 `model`。可选字段包括 `description`、`avatar`、`worker_ids`、内置 `tools`、`mcp_tools`（每项含 `connector_id` 和 `name`）、`skill_version_ids`、`env_ids` 和 `policy`。生成参数放在 `model` 内。策略支持 `enabled`、`member_access`（`all`、`none` 或 `selected`），选择指定成员时填写 `allowed_user_ids`。
+
+在 `/agents` 创建组织 Worker。原生 Worker 使用相同的模型字段。外部 Worker 填写名称、说明和 `connection_id`，无需提示词和模型。空间原生角色使用 `/agents`，空间外部角色使用 `/external-workers`，连接本身在 `/external-agents` 管理。组织草稿选择组织 Worker ID，私有草稿选择空间内 Worker ID。
+
+在 `/superagents/{id}` 下，向 `/draft` 发送 PUT 保存完整草稿。POST `/preview` 检查配置，不运行模型、不创建对话、不向远端 Worker 发送数据。POST `/publish` 发布新版。POST `/revisions/{revision_id}/restore` 只恢复经校验的草稿。空间管理员通过 `GET /superagents/manage` 读取草稿和历史版本。成员通过 `GET /superagents` 查看已发布信息，通过 `GET /superagents/{id}/workers` 查看有权使用的 Worker。
+
+1. 在组织助手或 Worker 下 POST `/distribution/preview`，提交已发布的 `revision_id`、`scope: selected` 和 `workspace_ids`。使用 `scope: all` 且不填 ID 可覆盖未来空间，包括 Personal。指定空列表可撤销分发。
+2. 逐个检查工作空间和 `future` 项。已有授权显示 `satisfied`。确认每个 `grantable` ID 和标注 `needs_grant: true` 的连接器。`personal` 连接器仍需每位成员单独授权。先修复 `unavailable` 依赖。同名工具不能替换所选连接器。
+3. PUT `/distribution`，提交相同目标、预览 `token` 和 `confirmed_ids`。遇到 409 请重新预览。撤销一个助手会保留共享依赖。新增依赖需单独确认。
+
+空间管理员可 PUT `/superagents/{id}/default` 选择可用的默认助手，PUT `/superagents/{id}/policy` 停用分发的助手或缩小成员范围。组织更新保留本地限制。POST `/superagents/{id}/copy` 创建独立私有草稿。发布前检查 Worker 绑定，添加私有变量并核对成员范围。副本不继承凭据。如果 `available` 为假，请检查当前授权、模型验证和个人连接。
+
+
+对于分发的原生 Worker，可 PUT `/agents/{id}/restriction` 缩小范围，或 POST `/agents/{id}/copy?model_id=...` 并指定空间内有效的模型预设。外部 Worker 使用 PUT `/external-workers/{id}/policy`，或 POST `/external-workers/{id}/copy?connection_id=...` 并指定已启用的私有连接。停用必需的 Worker 会影响该空间内使用它的所有助手。
