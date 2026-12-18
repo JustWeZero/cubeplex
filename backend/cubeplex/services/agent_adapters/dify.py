@@ -164,7 +164,7 @@ def public_event(event: str, data: Any) -> dict[str, Any]:
     if status in ("running", "succeeded", "failed", "stopped", "partial-succeeded", "exception"):
         result["status"] = status
     elapsed = data.get("elapsed_time")
-    if type(elapsed) in (int, float) and 0 <= elapsed <= 86400 * 365:
+    if elapsed is not None and type(elapsed) in (int, float) and 0 <= elapsed <= 86400 * 365:
         result["elapsed_ms"] = round(elapsed * 1000)
     return result
 
@@ -197,9 +197,19 @@ async def execute(client: httpx.AsyncClient, kind: str, run: Run) -> str:
             if item.get("task_id") is not None:
                 await run.accept(item["task_id"])
             event = item.get("event")
-            if kind == "workflow" and run.on_progress and event in (
-                "workflow_started", "workflow_finished", "node_started", "node_finished",
-                "node_failed", "node_exception", "error",
+            if (
+                kind == "workflow"
+                and run.on_progress
+                and event
+                in (
+                    "workflow_started",
+                    "workflow_finished",
+                    "node_started",
+                    "node_finished",
+                    "node_failed",
+                    "node_exception",
+                    "error",
+                )
             ):
                 await run.on_progress(public_event(event, item.get("data")))
             if kind != "workflow":

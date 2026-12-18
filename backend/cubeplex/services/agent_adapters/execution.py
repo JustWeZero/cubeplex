@@ -126,9 +126,8 @@ async def workflow_sources(
             raise PermissionError
         selections = step["inputs"]
         values, deliveries = await resolve_fields(scope, parent, selections)
-        if (
-            sorted(deliveries.values()) != step["deliveries"]
-            or fingerprint(values) != fingerprint(attempt.intent["route"].get("inputs") or {})
+        if sorted(deliveries.values()) != step["deliveries"] or fingerprint(values) != fingerprint(
+            attempt.intent["route"].get("inputs") or {}
         ):
             raise PermissionError
     answers = (op.delivery or {}).get("answers", {})
@@ -181,7 +180,8 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
             op.delivery = {
                 **delivery,
                 "workflow_events": [
-                    *events[-511:], {**event, "at": utc_isoformat(datetime.now(UTC))}
+                    *events[-511:],
+                    {**event, "at": utc_isoformat(datetime.now(UTC))},
                 ],
             }
 
