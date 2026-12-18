@@ -117,7 +117,7 @@ async def external_status(task_id: str, ctx: Member) -> dict[str, Any]:
             evidence.update(await summary(scope, attempt, op))
         elif op.state == "unsupported_file":
             evidence.update(state="denied", reason="attachment_unsupported")
-        elif op.state in ("dify_binding", "dify_credentials"):
+        elif op.state in ("dify_binding", "dify_credentials", "a2a_unsupported"):
             evidence.update(state="denied", reason=op.state)
         elif op.state in dify.REASONS.values():
             evidence.update(state="rejected", reason=op.state)

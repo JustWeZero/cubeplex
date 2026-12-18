@@ -103,6 +103,8 @@ export function ProfileEditor({
   const auto = kind === 'supervisor' && !!source && version !== undefined
   const pending = auto && changes !== saved
   const formRef = useRef<HTMLFormElement>(null)
+  const focusDraft = () =>
+    formRef.current?.querySelector<HTMLInputElement>('input[name=name]')?.focus()
   const submitRef = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (!pending || saving || failure) return
@@ -369,6 +371,7 @@ export function ProfileEditor({
         <OrganizationTrials
           key={source.id}
           id={source.id}
+          onEdit={focusDraft}
           version={version}
           disabled={pending || !!saving || !!failure}
         />
@@ -378,6 +381,7 @@ export function ProfileEditor({
           key={source.id}
           root={root}
           id={source.id}
+          onEdit={focusDraft}
           version={version}
           disabled={pending || !!saving || !!failure}
         />

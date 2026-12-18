@@ -388,7 +388,7 @@ async def trial_snapshot(access: Trials, trial_id: str, ctx: RequestContext) -> 
     snapshot = draft_of(revision.snapshot).model_dump()
     info = describe(item)
     await access.s.db.commit()
-    state = await ConversationView(info["conversation_id"], ctx).snapshot()
+    state = await ConversationView(info["conversation_id"], ctx).snapshot(trial_details=True)
     return {**info, "snapshot": snapshot, **state}
 
 

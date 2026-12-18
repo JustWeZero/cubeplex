@@ -1,6 +1,6 @@
 import { ExecutionCard, executionHistory } from '@/components/chat/ExecutionCard'
 import { createApiClient, type ExecutionTask, type ExecutionSnapshot } from '@cubeplex/core'
-import { fireEvent, render, screen, within, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, within, waitFor } from '@testing-library/react'
 import { NextIntlClientProvider } from 'next-intl'
 import { afterEach, it, expect, vi } from 'vitest'
 import { ExecutionTasks } from '@/components/chat/ExecutionTasks'
@@ -26,7 +26,47 @@ function task(id: string): ExecutionTask {
   }
 }
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+it('advances an open approval until the deadline and freezes the final snapshot', () => {
+  vi.useFakeTimers()
+  const client = createApiClient('')
+  client.setWorkspaceId('ws')
+  vi.stubGlobal('fetch', async () => Response.json([]))
+  const receivedAt = Date.now()
+  const timing = { queue: 0, execution: 3, waiting: 10, remaining: 1797 }
+  const view = (a: ExecutionTask) => (
+    <NextIntlClientProvider locale="en" messages={en}>
+      <ExecutionTasks
+        client={client}
+        workspaceId="ws"
+        conversationId="conv"
+        execution={{
+          receivedAt,
+          tasks: [a],
+          roots: [],
+          active_runs: [],
+          pending_approvals: [],
+          cursor: '1',
+        }}
+        renderApproval={() => null}
+      />
+    </NextIntlClientProvider>
+  )
+  const { rerender } = render(view({ ...task('A'), timing, timing_live_seconds: 7 }))
+  act(() => vi.advanceTimersByTime(5000))
+  expect(screen.getByText(/Waiting for you 15s · Goal budget left 1797s/)).toBeTruthy()
+  act(() => vi.advanceTimersByTime(5000))
+  expect(screen.getByText(/Waiting for you 17s/)).toBeTruthy()
+  rerender(view({ ...task('A'), status: 'completed', timing }))
+  act(() => vi.advanceTimersByTime(5000))
+  expect(screen.getByText(/Waiting for you 10s/)).toBeTruthy()
+  rerender(view({ ...task('A'), status: 'completed', timing: null }))
+  expect(screen.getByText(/Timing unavailable/)).toBeTruthy()
+})
 
 it('keeps replies, retry and follow-up bound to the selected task after reordering', async () => {
   const a = task('A'),

@@ -344,6 +344,44 @@ export function ExecutionTasks(props: Props) {
   )
 }
 
+function TaskTiming({ task, execution }: { task: ExecutionTask; execution: ExecutionSnapshot }) {
+  const t = useTranslations('executionTasks')
+  const { receivedAt, tasks } = execution
+  const [now, setNow] = useState(Date.now)
+  // Concurrent branches consume the same second of the goal budget.
+  const running = Math.max(
+    0,
+    ...(tasks ?? [])
+      .filter((other) => other.root_task_id === task.root_task_id && other.status === 'running')
+      .map((other) => other.timing_live_seconds ?? 0),
+  )
+  const limit = task.timing_live_seconds ?? 0
+  const until = receivedAt && receivedAt + Math.max(limit, running) * 1000
+  useEffect(() => {
+    if (!until || until <= Date.now()) return
+    const timer = setInterval(() => {
+      const tick = Date.now()
+      setNow(tick)
+      if (tick >= until) clearInterval(timer)
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [until])
+  const delta = receivedAt ? Math.max(0, Math.floor((now - receivedAt) / 1000)) : 0
+  const elapsed = Math.min(limit, delta)
+  const timing = task.timing && { ...task.timing }
+  if (timing) {
+    if (task.status === 'queued') timing.queue += elapsed
+    if (task.status === 'running') timing.execution += elapsed
+    if (task.status === 'waiting') timing.waiting += elapsed
+    timing.remaining = Math.max(0, timing.remaining - Math.min(running, delta))
+  }
+  return (
+    <p className="mt-1 text-xs text-muted-foreground">
+      {timing ? t('timing', timing) : t('timingUnavailable')}
+    </p>
+  )
+}
+
 function TaskRow({
   task,
   steps,
@@ -465,9 +503,7 @@ function TaskRow({
           </Button>
         )}
       </div>
-      {task.timing && (
-        <p className="mt-1 text-xs text-muted-foreground">{t('timing', task.timing)}</p>
-      )}
+      {task.timing !== undefined && <TaskTiming task={task} execution={execution} />}
       {task.pause_reason && <p className="mt-1 text-sm">{t(task.pause_reason)}</p>}
       <details className="text-xs text-muted-foreground">
         <summary className="cursor-pointer">
