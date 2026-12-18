@@ -164,7 +164,7 @@ def public_event(event: str, data: Any) -> dict[str, Any]:
     if status in ("running", "succeeded", "failed", "stopped", "partial-succeeded", "exception"):
         result["status"] = status
     elapsed = data.get("elapsed_time")
-    if type(elapsed) in (int, float) and 0 <= elapsed <= 86400 * 365:
+    if elapsed is not None and type(elapsed) in (int, float) and 0 <= elapsed <= 86400 * 365:
         result["elapsed_ms"] = round(elapsed * 1000)
     return result
 
