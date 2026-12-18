@@ -83,7 +83,7 @@ async def _insert_legacy_conversation(
 
 def _migrate(target: str, *, downgrade: bool = False) -> None:
     backend = Path(__file__).parents[2]
-    settings = Config(str(backend / "alembic.ini"))
+    settings = Config()
     settings.set_main_option("script_location", str(backend / "alembic"))
     if downgrade:
         alembic_command.downgrade(settings, target)

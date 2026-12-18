@@ -109,7 +109,7 @@ class ExecutionAttemptRepository:
                 col(ConversationExecutionAdmission.id) == col(ExecutionAttempt.admission_id),
             )
             .where(
-                col(ExecutionAttempt.queue) == queue,
+                col(ExecutionAttempt.queue).in_((queue, f"flow.{queue}")),
                 col(ExecutionAttempt.status).in_(
                     ("running", "queued", "waiting", "blocked", "preparing")
                 ),
@@ -230,7 +230,7 @@ class ExecutionAttemptRepository:
                 SELECT a.workspace_id, count(*) AS slots
                 FROM execution_attempts a
                 JOIN execution_dispatches d ON d.attempt_id = a.id
-                WHERE a.queue = :queue AND (
+                WHERE a.queue IN (:queue, :flow_queue) AND (
                     d.status IN ('sending','sent')
                     OR (d.status = 'claimed' AND a.status = 'running')
                 )
@@ -250,7 +250,7 @@ class ExecutionAttemptRepository:
             JOIN execution_attempts a ON a.id = d.attempt_id
             LEFT JOIN agent_tasks t ON t.attempt_id = a.id
             LEFT JOIN busy ON busy.workspace_id = a.workspace_id
-            WHERE a.queue = :queue AND a.status = 'queued' AND a.deadline > :now
+            WHERE a.queue IN (:queue, :flow_queue) AND a.status = 'queued' AND a.deadline > :now
               AND d.status = 'pending' AND d.available_at <= :now
               AND NOT EXISTS (
                   SELECT 1 FROM full_roots f WHERE f.root_task_id = t.root_task_id
@@ -270,6 +270,7 @@ class ExecutionAttemptRepository:
             query,
             {
                 "queue": queue,
+                "flow_queue": f"flow.{queue}",
                 "now": now,
                 "workspace_limit": self.workspace_limit,
                 "queue_limit": self.queue_limit,
@@ -306,7 +307,8 @@ class ExecutionAttemptRepository:
         attempt = await self.db.get(ExecutionAttempt, command.attempt_id)
         if not attempt:
             return None
-        await self._serialize_budget(attempt.queue)
+        queue = attempt.queue.removeprefix("flow.")
+        await self._serialize_budget(queue)
         service = self._service(attempt)
         try:
             admission = await service.lock_live_admission(attempt.admission_id)
@@ -341,7 +343,7 @@ class ExecutionAttemptRepository:
             return None
         running = await self.db.execute(
             select(col(ExecutionAttempt.workspace_id)).where(
-                col(ExecutionAttempt.queue) == attempt.queue,
+                col(ExecutionAttempt.queue).in_((queue, f"flow.{queue}")),
                 col(ExecutionAttempt.status) == "running",
             )
         )

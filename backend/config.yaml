@@ -3,6 +3,7 @@ default:
   env: default
   debug: false
   multi_agent:
+    supervisor_ready: false
     trusted_endpoints: []
     # Additional PEM roots for external adapters and allowlisted worker models.
     ca_file: null

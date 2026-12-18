@@ -71,6 +71,13 @@ async def test_write_requires_current_consent(
     parent = goal.json()
     from tests.e2e.test_supervisor_delivery import call, claim, tools_for
 
+    if case in ("recover", "stop"):
+        from cubeplex.config import config
+
+        monkeypatch.setitem(config.multi_agent, "supervisor_ready", False)
+        new = {"content": "Another invoice", "client_message_id": "rollback"}
+        assert (await member.post(conversation + "/messages", json=new)).status_code == 409
+
     root_lease = await claim(session_factory, parent["attempt_id"])
     tools = await tools_for(session_factory, member, root_lease)
     receipt = await call(tools["delegate_task"], agent_id=worker, content="Send invoice 109")
@@ -190,7 +197,7 @@ async def test_write_requires_current_consent(
                     "id": "invoice",
                     "contextId": "context",
                     "status": {"state": "TASK_STATE_COMPLETED"},
-                    "artifacts": [{"parts": [{"text": "invoice-109"}]}],
+                    "artifacts": [{"artifactId": "receipt", "parts": [{"text": "invoice-109"}]}],
                 }
             )
             await recover()

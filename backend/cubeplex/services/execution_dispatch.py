@@ -6,6 +6,7 @@ from dataclasses import asdict
 from loguru import logger
 
 from cubeplex.db.engine import async_session_maker, engine
+from cubeplex.models import ExecutionAttempt
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
 from cubeplex.workers.celery_app import app
 from cubeplex.workers.readiness import HEARTBEAT
@@ -16,13 +17,16 @@ QUEUES = ("interactive", "agent", "external", "background", "maintenance")
 async def dispatch_one(queue: str) -> bool:
     async with async_session_maker.begin() as db:
         command = await ExecutionAttemptRepository(db).reserve(queue)
-    if not command:
-        return False
+        if not command:
+            return False
+        attempt = await db.get(ExecutionAttempt, command.attempt_id)
+        assert attempt
+        destination = attempt.queue
     await asyncio.to_thread(
         app.send_task,
         "cubeplex.run_step",
         kwargs=asdict(command),
-        queue=queue,
+        queue=destination,
         task_id=command.dispatch_id,
         ignore_result=True,
     )

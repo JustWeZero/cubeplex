@@ -29,6 +29,7 @@ x-backend-env: &backend-env
   # Unset values must leave the mounted production YAML in control.
   CUBEPLEX_MULTI_AGENT__BROKER_URL: redis://:${BROKER_PASSWORD:?run scripts/prepare.sh}@broker:6379/0
   CUBEPLEX_MULTI_AGENT__ALLOWED_MODEL_BASE_URLS:
+  CUBEPLEX_MULTI_AGENT__SUPERVISOR_READY:
   CUBEPLEX_MULTI_AGENT__CA_FILE:
   CUBEPLEX_MULTI_AGENT__MODEL_READ_TIMEOUT_SECONDS:
   CUBEPLEX_MULTI_AGENT__ATTEMPT_TIMEOUT_SECONDS:
@@ -73,12 +74,12 @@ services:
   interactive:
     <<: *worker
     command: [celery, -A, cubeplex.workers.celery_app:app, worker, -P, prefork,
-              -Q, interactive, -c, "2", -l, INFO]
+              -Q, "interactive,flow.interactive", -c, "2", -l, INFO]
 
   worker:
     <<: *worker
     command: [celery, -A, cubeplex.workers.celery_app:app, worker, -P, prefork,
-              -Q, "agent,external,background,maintenance", -c, "2", -l, INFO]
+              -Q, "agent,external,background,maintenance,flow.agent,flow.external", -c, "2", -l, INFO]
 
   postgres:
     # Custom image: postgres:18 + PGroonga (CJK full-text) + pgvector (HNSW

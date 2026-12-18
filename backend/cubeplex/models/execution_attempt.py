@@ -45,9 +45,17 @@ class ExecutionAttempt(CubeplexBase, OrgScopedMixin, table=True):
         default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
     )
 
+    def dispatch_queue(self, name: str) -> str:
+        # Older dispatchers reserve by exact queue name and cannot interpret these intents.
+        return f"flow.{name}" if self.requires_flow else name
+
+    @property
+    def requires_flow(self) -> bool:
+        return bool(self.intent.get("autonomous") or self.intent.get("trial_id"))
+
     @property
     def enforce_write_policy(self) -> bool:
-        return bool(self.intent.get("autonomous") or self.intent.get("trial_id"))
+        return self.requires_flow
 
     @property
     def autonomous(self) -> bool:

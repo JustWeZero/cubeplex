@@ -1109,7 +1109,9 @@ class ConversationExecutionService:
             .where(
                 col(ExecutionAttempt.org_id) == self.org_id,
                 col(ExecutionAttempt.workspace_id) == self.workspace_id,
-                col(ExecutionAttempt.queue).in_(("interactive", "agent")),
+                col(ExecutionAttempt.queue).in_(
+                    ("interactive", "agent", "flow.interactive", "flow.agent")
+                ),
                 col(ExecutionAttempt.status).in_(("queued", "blocked")),
             )
         )
@@ -1219,6 +1221,7 @@ class ConversationExecutionService:
         from cubeplex.services.agent_binding import bind_instance
 
         binding = None
+        autonomous = False
         selection = None
         reasoning = intent.reasoning
         if route is not None:
@@ -1243,6 +1246,17 @@ class ConversationExecutionService:
                 connection_revisions,
             )
             supervisor = binding.kind == "supervisor"
+            autonomous = bool(
+                (supervisor or profile_revision_id)
+                and binding.profile
+                and binding.profile.snapshot.get("dispatch_mode") == "autonomous"
+            )
+            if (
+                (autonomous or trial_id)
+                and not in_flight
+                and config.get("multi_agent.supervisor_ready") is not True
+            ):
+                raise ExecutionConflictError("Supervisor admission is paused")
             external = external or binding.kind == "external"
             if route.model and not supervisor:
                 raise ValueError("Workers use their own model")
@@ -1350,11 +1364,7 @@ class ConversationExecutionService:
                 "superagent_id": conversation.superagent_id,
                 "profile_revision_id": binding.profile.id if binding.profile else None,
                 "previous_instance_id": binding.previous_instance_id,
-                "autonomous": bool(
-                    (supervisor or profile_revision_id)
-                    and binding.profile
-                    and binding.profile.snapshot.get("dispatch_mode") == "autonomous"
-                ),
+                "autonomous": autonomous,
                 "worker_revisions": binding.worker_revisions,
                 "connection_revisions": binding.connection_revisions,
                 "model": selection.model_dump(exclude_none=True) if selection else None,
@@ -1363,6 +1373,7 @@ class ConversationExecutionService:
             created_at=now,
             updated_at=now,
         )
+        attempt.queue = attempt.dispatch_queue(attempt.queue)
         from cubeplex.models.agent_task import AgentTask
 
         task = AgentTask(

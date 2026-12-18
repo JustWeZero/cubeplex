@@ -4,6 +4,9 @@
 
 dynaconf_merge: true
 production:
+  multi_agent:
+    # Fresh install with matching images only. Keep false during a rolling upgrade.
+    supervisor_ready: true
   api:
     host: "0.0.0.0"
     port: 8000

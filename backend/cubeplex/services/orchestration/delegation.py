@@ -60,7 +60,7 @@ async def handoff(
             source_id=f"{channel}:{task_id}:{body.client_message_id}",
             intent=UserMessageIntent(content=body.content),
             snapshot=snapshot,
-            in_flight=bool(source.intent.get("autonomous")),
+            in_flight=source.requires_flow,
             external=channel == "external",
             trial_id=source.intent.get("trial_id"),
             profile_revision_id=source.intent.get("profile_revision_id"),
@@ -108,7 +108,7 @@ async def handoff(
         task.depth = parent.depth + 1
         if channel == "a2a":
             attempt.intent = {**attempt.intent, "a2a": True}
-        attempt.queue = "external" if remote else "agent"
+        attempt.queue = attempt.dispatch_queue("external" if remote else "agent")
         from cubeplex.services.orchestration.dependencies import changed, ready
 
         for keys, gates in (

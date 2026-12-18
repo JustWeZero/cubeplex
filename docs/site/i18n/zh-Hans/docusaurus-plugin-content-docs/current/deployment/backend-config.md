@@ -258,7 +258,28 @@ objectstore:
 
 - **Linux 开发** — 设置 `CUBEPLEX_MULTI_AGENT__BROKER_URL`。在 `backend/` 下用不同终端分别运行 `make dispatcher`、`make worker` 和 `make start`。开发池消费全部五个队列，满载时没有预留的交互槽位。
 
-Compose 和 Helm 分别用独立的池消费 `interactive` 和 `agent,external,background,maintenance`。还需单独预留模型并发额度。通过 `/health/ready` 检查 API。运行 `docker compose ps` 或 `kubectl get pods`，查看 `dispatcher` 的派发进度与 broker 连通性，以及 `interactive` 和 `worker` 的 Celery 响应。Worker 就绪后仍须取得数据库租约才能执行。
+#### 主智能体升级与回退
+
+全新 Compose 配置示例为版本一致的部署开启 `multi_agent.supervisor_ready`。存量部署和 Helm 默认关闭。升级时为所有 API 副本设置 `CUBEPLEX_MULTI_AGENT__SUPERVISOR_READY=false`（Helm 使用 `backend.env`）。新的自主目标和试运行返回 HTTP 409。原收据、审批、核实和仅汇总模式会话仍可用。
+
+1. 备份数据库和凭据密钥，用新镜像运行 `alembic upgrade head`。保留旧队列的消费者，直到原有命令完成。不要改写旧草稿和任务快照。
+2. 部署新版 API、调度器、两组执行进程和前端。确认版本一致，并用 `python -m cubeplex.workers.monitor` 核对下列队列。之后再将开关改为 `true` 并重启 API 副本。
+3. 回退时先改为 `false` 并重启 API。保留当前服务排空在途工作。将排空前后的监控输出及以下只读清单保存到限制访问的事件记录中。
+
+```sql
+SELECT a.workspace_id, a.task_id, a.id AS attempt_id, a.status, a.deadline,
+       op.id AS operation_id, op.state, op.remote_id
+FROM execution_attempts a
+LEFT JOIN external_operations op ON op.attempt_id = a.id
+WHERE (a.queue LIKE 'flow.%' AND a.status IN
+       ('queued','running','waiting','blocked','preparing','reconciling'))
+   OR op.state = 'unknown'
+ORDER BY a.workspace_id, a.id;
+```
+
+以原身份处理未决审批。对结果未知的操作，查看 `GET /api/v1/ws/{ws}/tasks/{task_id}/external`，由获授权者调用 `POST /api/v1/ws/{ws}/tasks/{task_id}/reconcile`，用 `query` 查询或用 `record` 附依据登记。禁止重发。仍有不确定操作时，保留兼容版本提供核实入口。清单和队列排空后才回退程序，保留扩展表和历史。禁止降级数据库或为排空扩大授权。
+
+Compose 和 Helm 分别用独立的池消费 `interactive,flow.interactive` 和 `agent,external,background,maintenance,flow.agent,flow.external`。还需单独预留模型并发额度。通过 `/health/ready` 检查 API。运行 `docker compose ps` 或 `kubectl get pods`，查看 `dispatcher` 的派发进度与 broker 连通性，以及 `interactive` 和 `worker` 的 Celery 响应。Worker 就绪后仍须取得数据库租约才能执行。
 
 使用 `POST /api/v1/ws/{ws}/conversations?multi_agent=true&superagent_id={id}` 指定已发布助手，设有空间默认助手时可省略 `superagent_id`，再向 `/api/v1/ws/{ws}/conversations/{id}/messages` 提交 `{"client_message_id":"request-1","content":"Hello","agent_id":"supervisor"}`。默认主智能体为 `supervisor`，也可从 `GET /api/v1/ws/{ws}/superagents/{id}/workers` 选择已授权的 `agent_id`。回执包含 `run_id`、`instance_id`、`task_id` 和 `attempt_id`。`instance_policy` 默认为 `auto`。使用 `new` 创建独立上下文，或用 `reuse` 配合从 `GET /api/v1/ws/{ws}/conversations/{id}/instances` 取得的 `recipient_instance_id` 复用实例。发布新版后，新工作使用新实例，已受理的运行保留原版本。
 

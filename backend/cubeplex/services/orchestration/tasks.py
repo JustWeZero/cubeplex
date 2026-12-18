@@ -393,7 +393,7 @@ async def enqueue_attempt(
         task_id=task.id,
         session_id=old.session_id,
         instance_id=old.instance_id,
-        queue="agent" if kind == "inbox" else old.queue,
+        queue=old.dispatch_queue("agent") if kind == "inbox" else old.queue,
         intent=intent,
         deadline=now + timedelta(seconds=worker_timeout_seconds("attempt")),
     )

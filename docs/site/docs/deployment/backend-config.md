@@ -280,7 +280,28 @@ Supervisors and specialists resolve connections and instance variables for the a
 
 - **Linux development** — Set `CUBEPLEX_MULTI_AGENT__BROKER_URL`. In separate terminals under `backend/`, run `make dispatcher`, `make worker` and `make start`. The development pool consumes all five queues. A busy pool has no reserved interactive slots.
 
-Compose and Helm dedicate one pool to `interactive` and another to `agent,external,background,maintenance`. Reserve model concurrency separately. Check API readiness at `/health/ready`, dispatcher progress and broker connectivity in `dispatcher`, and Celery responses in `interactive` and `worker` with `docker compose ps` or `kubectl get pods`. A healthy worker still needs a database lease to execute.
+#### Supervisor rollout and rollback
+
+The fresh Compose configuration example enables `multi_agent.supervisor_ready` for matching releases. Existing installations and Helm default to closed. During upgrades set `CUBEPLEX_MULTI_AGENT__SUPERVISOR_READY=false` on all API replicas (Helm `backend.env`). New autonomous goals and trials receive HTTP 409. Existing receipts, approvals, checks and summary-only conversations remain available.
+
+1. Back up the database and vault keys. Run `alembic upgrade head` with the new image. Keep old queue consumers until existing commands finish. Leave old drafts and task snapshots unchanged.
+2. Deploy the new API, dispatcher, both worker pools and frontend. Verify matching versions and check `python -m cubeplex.workers.monitor` for the queues below. Only then set the flag to `true` and restart API replicas.
+3. To roll back, set it to `false` and restart the API first. Keep the current stack running while work drains. Save the monitor output and this read-only inventory before and after the drain in restricted incident records.
+
+```sql
+SELECT a.workspace_id, a.task_id, a.id AS attempt_id, a.status, a.deadline,
+       op.id AS operation_id, op.state, op.remote_id
+FROM execution_attempts a
+LEFT JOIN external_operations op ON op.attempt_id = a.id
+WHERE (a.queue LIKE 'flow.%' AND a.status IN
+       ('queued','running','waiting','blocked','preparing','reconciling'))
+   OR op.state = 'unknown'
+ORDER BY a.workspace_id, a.id;
+```
+
+Resolve pending approvals under the original identity. For an unknown operation inspect `GET /api/v1/ws/{ws}/tasks/{task_id}/external` and use the authorized `POST /api/v1/ws/{ws}/tasks/{task_id}/reconcile` with `query` or an evidence-backed `record`. Never resend. If uncertainty remains, keep the compatible stack available. Roll back binaries only after the inventory clears and queues drain. Retain expanded tables and history. Never downgrade the database or grant additional access to finish the drain.
+
+Compose and Helm dedicate one pool to `interactive,flow.interactive` and another to `agent,external,background,maintenance,flow.agent,flow.external`. Reserve model concurrency separately. Check API readiness at `/health/ready`, dispatcher progress and broker connectivity in `dispatcher`, and Celery responses in `interactive` and `worker` with `docker compose ps` or `kubectl get pods`. A healthy worker still needs a database lease to execute.
 
 Create a conversation with `POST /api/v1/ws/{ws}/conversations?multi_agent=true&superagent_id={id}` using a published assistant (omit `superagent_id` if the workspace has a default), then post `{"client_message_id":"request-1","content":"Hello","agent_id":"supervisor"}` to `/api/v1/ws/{ws}/conversations/{id}/messages`. Use `supervisor` for the default role or choose an authorized `agent_id` from `GET /api/v1/ws/{ws}/superagents/{id}/workers`. The receipt includes `run_id`, `instance_id`, `task_id` and `attempt_id`. The default `instance_policy` is `auto`. Use `new` for a separate context or `reuse` with `recipient_instance_id` from `GET /api/v1/ws/{ws}/conversations/{id}/instances`. A new publication requires a fresh instance for new work. Existing runs retain their assigned version.
 

@@ -120,7 +120,8 @@ async def claim_external(
     async with session_factory.begin() as db:
         row = await db.get(ExecutionAttempt, record["attempt_id"])
         assert row
-        assert row.queue == ("interactive" if root else "external")
+        queue = "interactive" if root else "external"
+        assert row.queue == (f"flow.{queue}" if row.requires_flow else queue)
         row.queue = row.id
         repo = ExecutionAttemptRepository(db)
         cmd = await repo.reserve(row.queue)

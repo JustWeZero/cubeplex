@@ -7,6 +7,8 @@ dynaconf_merge: true
 test:
   env: test
   debug: true
+  multi_agent:
+    supervisor_ready: true
 
   # M9: existing E2E + Playwright tests were authored under the v1
   # one-org-per-user assumption (auto-bootstrapped on register, no /setup
