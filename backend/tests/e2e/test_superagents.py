@@ -1548,6 +1548,11 @@ async def test_replan_from_delivered_receipts(
     current = (await member.get(root_url)).json()
     lease = await claim(session_factory, current["attempt_id"])
     tools = await tools_for(session_factory, member, lease)
+    inbox = await call(tools["read_task_inbox"])
+    assert [(item["source_agent_id"], item["result_ref"]) for item in inbox] == [
+        (worker, proof["result_ref"]),
+        (calculator, calculation["result_ref"]),
+    ]
     for malformed in (
         "fabricated",
         {"result_ref": proof["result_ref"], "path": "/producer/attempt_id"},
@@ -1565,6 +1570,7 @@ async def test_replan_from_delivered_receipts(
     )
     assert repeated["task_id"] == calculation["task_id"]
     assert repeated["status"] == "completed"
+    assert repeated["reused"] is True
     correction = await call(
         tools["delegate_task"],
         agent_id=calculator,

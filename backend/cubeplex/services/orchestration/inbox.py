@@ -276,6 +276,7 @@ async def inbox(
     limit: int = 100,
     *,
     assigned: str | None = None,
+    include_source_agent: bool = False,
 ) -> list[dict[str, Any]]:
     if task.cancelled:
         return []
@@ -317,6 +318,8 @@ async def inbox(
             )
             if msg.client_message_id == f"result:{source.id}":
                 result[-1]["result_ref"] = json.loads(msg.content)["result_ref"]
+                if include_source_agent:
+                    result[-1]["source_agent_id"] = source.agent_id
             if len(result) >= limit:
                 break
     finally:

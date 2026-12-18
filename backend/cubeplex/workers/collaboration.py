@@ -210,6 +210,10 @@ def collaboration_tools(lease: ExecutionLease, snapshot: LLMSnapshot) -> list[Ag
         receipts = [
             {key: item[key] for key in ("task_id", "agent_id", "status")} for item in children
         ]
+        if source.autonomous:
+            for item in receipts:
+                if item["status"] in {"completed", "failed", "cancelled"}:
+                    item["reused"] = True
         receipt = receipts[0] if len(receipts) == 1 else {"steps": receipts}
         return AgentToolResult(content=[TextContent(text=json.dumps(receipt))], terminate=terminate)
 
@@ -294,7 +298,9 @@ def inbox_tool(lease: ExecutionLease) -> AgentTool[ReadInbox]:
             if attempt.intent.get("inbox_for"):
                 messages = await pending(db, attempt, args.after)
             else:
-                messages = await inbox(db, task, args.after, limit=10)
+                messages = await inbox(
+                    db, task, args.after, limit=10, include_source_agent=attempt.autonomous
+                )
             page: list[dict[str, Any]] = []
             remaining = 2000
             for message in messages:
