@@ -165,6 +165,9 @@ it('maps Workflow fields without resending a saved key or starting a remote run'
   fireEvent.change(await screen.findByLabelText(/department.*Sales.*Research/), {
     target: { value: 'team' },
   })
+  fireEvent.change(screen.getByLabelText('Field description ¡¤ department'), {
+    target: { value: 'Employee team' },
+  })
   expect(screen.getByText(/task$/)).toBeTruthy()
   fireEvent.click(screen.getByText('Save connection'))
   await waitFor(() =>
@@ -172,7 +175,10 @@ it('maps Workflow fields without resending a saved key or starting a remote run'
       [
         '/api/v1/admin/external-agents/conn',
         'PATCH',
-        expect.objectContaining({ input_mapping: { department: 'team' } }),
+        expect.objectContaining({
+          input_mapping: { department: 'team' },
+          field_descriptions: { department: 'Employee team' },
+        }),
       ],
     ]),
   )
@@ -482,14 +488,13 @@ it('continues only the same saved version and keeps old trials after reset', asy
 it('drops trial input and switches endpoints when an organization tester changes workspace', async () => {
   const { OrganizationTrials } = await import('@/components/agents/WorkspaceTrials')
   const team = { org_id: 'org', role: 'member' as const }
-  useWorkspaceStore.setState({
-    workspaces: [
-      { ...team, id: 'a', name: 'First' },
-      { ...team, id: 'b', name: 'Second' },
-    ],
-  })
+  const spaces = [
+    { ...team, id: 'a', name: 'First' },
+    { ...team, id: 'b', name: 'Second' },
+  ]
   const calls: string[] = []
   vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/v1/workspaces') return Response.json(spaces)
     calls.push(url)
     return Response.json([])
   })
@@ -498,6 +503,7 @@ it('drops trial input and switches endpoints when an organization tester changes
       <OrganizationTrials id="main" version={1} disabled={false} />
     </NextIntlClientProvider>,
   )
+  await screen.findByText('First')
   const select = screen.getByLabelText('Trial workspace')
   fireEvent.change(select, { target: { value: 'a' } })
   fireEvent.change(screen.getByLabelText('Enter a trial message'), { target: { value: 'private' } })
@@ -507,6 +513,88 @@ it('drops trial input and switches endpoints when an organization tester changes
     expect(calls).toEqual([
       '/api/v1/admin/superagents/main/workspaces/a/trials',
       '/api/v1/admin/superagents/main/workspaces/b/trials',
+    ]),
+  )
+})
+it('links each trial log to its worker and stops only the inspected generation', async () => {
+  const { WorkspaceTrials } = await import('@/components/agents/WorkspaceTrials')
+  const history = {
+    trial_id: 'old',
+    conversation_id: 'conv',
+    draft_version: 3,
+    created_at: '2026-01-01T00:00:00Z',
+  }
+  const writes: unknown[] = []
+  const task = {
+    task_id: 'a',
+    agent_id: 'w',
+    goal: 'Review draft',
+    status: 'failed',
+    parent_task_id: 'root',
+    elapsed_ms: 311,
+    pause_reason: 'queue_timeout',
+  }
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (init.method === 'POST') {
+      writes.push([String(url), JSON.parse(String(init.body))])
+      return Response.json({ accepted: true })
+    }
+    return Response.json(
+      String(url).endsWith('/trials')
+        ? [history]
+        : {
+            ...history,
+            messages: [],
+            active_runs: [{}],
+            pending_approvals: [],
+            execution_generation: 7,
+            snapshot: { name: 'Old workflow' },
+            workers: [
+              { agent_id: 'w', name: 'Reader' },
+              { agent_id: 'idle', name: 'Writer' },
+            ],
+            tasks: [
+              {
+                task_id: 'root',
+                agent_id: 'supervisor',
+                goal: 'Prepare report',
+                status: 'running',
+              },
+              task,
+              {
+                ...task,
+                task_id: 'b',
+                goal: 'Review again',
+                status: 'completed',
+                result: 'Accepted',
+                pause_reason: null,
+              },
+            ],
+          },
+    )
+  })
+  render(
+    <NextIntlClientProvider locale="en" messages={en}>
+      <WorkspaceTrials root="/api/v1/ws/test" id="main" version={4} disabled={false} />
+    </NextIntlClientProvider>,
+  )
+  fireEvent.click(screen.getByText('Run draft'))
+  await screen.findByText(/2026/)
+  fireEvent.change(screen.getByLabelText('Trial history'), { target: { value: 'old' } })
+  fireEvent.click(await screen.findByText('Review draft'))
+  const node = screen.getByRole('button', { name: /Reader.*delegations/ })
+  expect(node.getAttribute('aria-pressed')).toBe('true')
+  expect(screen.queryByText('Prepare report')).toBeNull()
+  expect(screen.getByText('Accepted')).toBeTruthy()
+  expect(screen.getByText(/The queue timed out/)).toBeTruthy()
+  expect(screen.getByText('Writer')).toBeTruthy()
+  fireEvent.click(node)
+  expect(screen.getByText('Prepare report')).toBeTruthy()
+  expect(writes).toEqual([])
+  fireEvent.click(screen.getByRole('button', { name: 'Stop trial' }))
+  await waitFor(() =>
+    expect(writes).toEqual([
+      ['/api/v1/ws/test/conversations/conv/stop-all', { execution_generation: 7 }],
     ]),
   )
 })

@@ -35,6 +35,7 @@ async def test_isolated_trial(
     await execute_step(await claim(session_factory, data["attempt_id"]))
     history = (await admin.get(record)).json()
     assert history["tasks"][0]["status"] == "completed", history
+    assert history["tasks"][0]["elapsed_ms"] >= 0
     assert "OK" in str(history["messages"])
     share = await admin.post("/api/v1/shares", json={"conversation_id": data["conversation_id"]})
     assert share.status_code == 404
@@ -51,6 +52,12 @@ async def test_isolated_trial(
     )
     assert fresh.json()["conversation_id"] != data["conversation_id"]
     assert len((await admin.get(trials)).json()) == 2
+    stopped = await admin.post(
+        conv + "/stop-all", json={"execution_generation": history["execution_generation"]}
+    )
+    assert stopped.is_success, stopped.text
+    other = (await admin.get(trials + "/" + fresh.json()["trial_id"])).json()
+    assert other["active_runs"][0]["attempt_id"] == fresh.json()["attempt_id"]
     assert (await admin.post(root + "/publish")).json()["revisions"][0]["version"] == 1
 
 
@@ -145,6 +152,11 @@ async def test_org_trial_scoped_to_actor_workspace_and_session(
     assert candidate["name"] == "Hidden"
     child = await call(tools["delegate_task"], agent_id=candidate["agent_id"], content="write")
     assert child["task_id"]
+    view = (await admin.get(record)).json()
+    (node,) = view["workers"]
+    assert node["agent_id"] == candidate["agent_id"]
+    assert node["name"] == "Hidden"
+    assert any(t["goal"] == "write" and t["agent_id"] == node["agent_id"] for t in view["tasks"])
     assert (await admin.get(base + "/agents/" + candidate["agent_id"])).status_code == 404
     assert (await admin.get(base + "/agents")).json() == []
     async with session_factory.begin() as db:

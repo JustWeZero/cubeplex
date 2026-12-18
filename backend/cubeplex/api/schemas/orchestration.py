@@ -171,6 +171,8 @@ class ExternalOperationOut(BaseModel):
     target_revision: str | None = None
     changes: list[str] | None = None
     missing: dict[str, Any] | None = None
+    workflow_events: list[dict[str, Any]] | None = None
+    input_sources: dict[str, Any] | None = None
     remote_id_received: bool
     verification: Literal["automatic", "manual", "verified"] | None = None
     state_version: int | None = None

@@ -109,3 +109,87 @@ async def test_hermes_worker(
             assert result["result"] == (
                 "offline-done-2" if action == "continue" else "offline-done-1"
             )
+
+
+async def test_hermes_follow_up_and_independent_goal(
+    four_layer_admin_and_member: Clients,
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    import httpx
+    import respx
+
+    from cubeplex.workers.step import execute_step
+    from tests.unit.test_hermes import capabilities
+
+    endpoint = "https://10.2.3.5"
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    role, cid, parent, _ = await connected_worker(
+        four_layer_admin_and_member, monkeypatch, "hermes", endpoint
+    )
+    base = f"/api/v1/ws/{ws}"
+    tasks = base + "/tasks"
+    first = ""
+    sessions: list[str] = []
+    for action in ("first", "follow", "new-goal"):
+        if action == "new-goal":
+            parent = (
+                await member.post(
+                    f"{base}/conversations/{cid}/messages",
+                    json={"content": action, "instance_policy": "new", "client_message_id": action},
+                )
+            ).json()
+        url = f"{tasks}/{parent['task_id']}/external"
+        body = {"client_message_id": action, "content": action, "agent_id": role}
+        if action == "follow":
+            body["continue_task_id"] = first
+            assert (await admin.post(url, json=body)).status_code == 404
+        child = (await member.post(url, json=body)).json()
+        if not first:
+            first = child["task_id"]
+        path = f"{tasks}/{child['task_id']}"
+        run_id = "run_" + action
+        run_url = endpoint + "/v1/runs/" + run_id
+        info = capabilities()
+        info["features"].update(tool_progress_events=True, run_events_sse=action != "new-goal")
+
+        def submit(request: httpx.Request, run_id: str = run_id) -> httpx.Response:
+            sessions.append(json.loads(request.content)["session_id"])
+            return httpx.Response(202, json={"run_id": run_id})
+
+        def status(
+            request: httpx.Request, run_id: str = run_id, action: str = action
+        ) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "run_id": run_id,
+                    "session_id": sessions[-1],
+                    "status": "completed",
+                    "output": "answer " + action,
+                },
+            )
+
+        with respx.mock as network:
+            network.get(endpoint + "/v1/capabilities").respond(json=info)
+            submission = network.post(endpoint + "/v1/runs").mock(side_effect=submit)
+            if action == "first":
+                event = {"run_id": run_id, "event": "tool.started", "preview": "private"}
+                network.get(run_url + "/events").respond(
+                    headers={"content-type": "text/event-stream"},
+                    text=f"data: {json.dumps(event)}\n\n",
+                )
+            elif action == "follow":
+                network.get(run_url + "/events").mock(side_effect=httpx.ReadTimeout)
+            network.get(run_url).mock(side_effect=status)
+            await execute_step(await claim_external(session_factory, child))
+            assert submission.call_count == 1
+        assert (await member.get(path)).json()["result"] == "answer " + action
+        evidence = (await member.get(path + "/external")).json()
+        assert evidence["remote_id_received"] and "private" not in json.dumps(evidence)
+        events = evidence["workflow_events"]
+        assert [e["event"] for e in events] == (
+            ["run.waiting", "tool.started"] if action == "first" else ["run.waiting"]
+        )
+        assert all(e["elapsed_ms"] >= 0 for e in events)
+    assert sessions[0] == sessions[1] != sessions[2]

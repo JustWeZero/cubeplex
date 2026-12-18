@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import httpx
 from fastapi import HTTPException
@@ -16,6 +16,9 @@ Kind = Literal["workflow", "chatflow", "agent", "hermes", "a2a"]
 Access = Literal["none", "all", "selected"]
 
 
+FieldDescriptions = dict[str, Annotated[str, Field(max_length=512)]]
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=128)
@@ -24,6 +27,7 @@ class Settings(BaseModel):
     timeout_seconds: int = Field(default=20, ge=1, le=900)
     description: str = Field(default="", max_length=4000)
     input_mapping: dict[str, str] = {}
+    field_descriptions: FieldDescriptions = Field(default_factory=dict, max_length=128)
     remote_profile: str | None = None
     enabled: bool = False
     allow_attachment: bool = False
@@ -44,6 +48,7 @@ class ChangeConnection(BaseModel):
     timeout_seconds: int | None = None
     description: str | None = None
     input_mapping: dict[str, str] | None = None
+    field_descriptions: FieldDescriptions | None = None
     remote_profile: str | None = None
     enabled: bool | None = None
     allow_attachment: bool | None = None
@@ -148,6 +153,20 @@ class ExternalConnections:
         current = await self.repo.get(key, lock=True)
         if current.revision != revision:
             raise HTTPException(409, "Connection changed")
+        previous = (current.last_check or {}).get("capabilities", {}).get("user_input_form")
+        fields = result["capabilities"].get("user_input_form")
+        if previous is not None and fields is not None:
+            before = {next(iter(f.values()))["variable"]: f for f in previous}
+            after = {next(iter(f.values()))["variable"]: f for f in fields}
+            result["capabilities"]["form_changes"] = {
+                name: "added"
+                if name not in before
+                else "removed"
+                if name not in after
+                else "changed"
+                for name in sorted(before.keys() | after.keys())
+                if before.get(name) != after.get(name)
+            }
         current.last_check = result
         await self.db.commit()
         return result

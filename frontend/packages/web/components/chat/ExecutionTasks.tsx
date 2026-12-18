@@ -516,14 +516,15 @@ function TaskRow({
         ))}
       </details>
       {text && <p className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">{text}</p>}
-      {task.external && ['waiting', 'failed', 'cancelled'].includes(task.status) && (
-        <ExternalDelivery
-          key={task.status}
-          client={client}
-          task={task}
-          conversationId={conversationId}
-        />
-      )}
+      {task.external &&
+        ['running', 'completed', 'waiting', 'failed', 'cancelled'].includes(task.status) && (
+          <ExternalDelivery
+            key={task.status}
+            client={client}
+            task={task}
+            conversationId={conversationId}
+          />
+        )}
       {execution.pending_approvals.filter(same).map(renderApproval)}
       {open && (
         <form
@@ -617,7 +618,17 @@ interface Delivery {
   state: string
   target_revision?: string
   changes?: Array<'destination' | 'credential' | 'identity' | 'protocol' | 'inputs'>
-  missing?: Record<string, { type: string; options?: string[]; max_length?: number }>
+  workflow_events?: Array<{
+    event: string
+    at: string
+    node_id?: string
+    status?: string
+    elapsed_ms?: number
+  }>
+  missing?: Record<
+    string,
+    { description?: string; type: string; options?: string[]; max_length?: number }
+  >
 }
 
 function ExternalDelivery({
@@ -646,12 +657,42 @@ function ExternalDelivery({
       .catch(() => {
         if (active) setData({ state: 'error' })
       })
+    const timer =
+      task.status === 'running' ? setTimeout(() => refresh((v) => v + 1), 3000) : undefined
     return () => {
+      clearTimeout(timer)
       active = false
     }
-  }, [client, path, version])
+  }, [client, path, task.status, version])
   if (!data) return null
-  if (data.state === 'unknown') return <p role="status">{t('unknown')}</p>
+  const progress = data.workflow_events?.length ? (
+    <details>
+      <summary>{t('workflowEvents')}</summary>
+      <ol className="space-y-1 break-words">
+        {data.workflow_events.map((e, i) => (
+          <li key={i}>
+            {[
+              new Date(e.at).toLocaleTimeString(),
+              e.node_id,
+              e.event,
+              e.status,
+              e.elapsed_ms != null && e.elapsed_ms + ' ms',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </li>
+        ))}
+      </ol>
+    </details>
+  ) : null
+  if (task.status === 'running' || task.status === 'completed') return progress
+  if (data.state === 'unknown')
+    return (
+      <>
+        {progress}
+        <p role="status">{t('unknown')}</p>
+      </>
+    )
   if (data.state === 'error')
     return (
       <Button size="xs" onClick={() => refresh((v) => v + 1)}>
@@ -659,7 +700,12 @@ function ExternalDelivery({
       </Button>
     )
   if (task.status !== 'waiting' || !data.target_revision)
-    return <p>{t(data.state === 'cancelled' ? 'cancelled' : 'stopped')}</p>
+    return (
+      <>
+        {progress}
+        <p>{t(data.state === 'cancelled' ? 'cancelled' : 'stopped')}</p>
+      </>
+    )
   const entries = Object.entries(data.missing ?? {})
   return (
     <form
@@ -714,6 +760,7 @@ function ExternalDelivery({
         return (
           <label key={name} className="grid gap-1">
             {name}
+            {field.description && <span>{field.description}</span>}
             {choices?.length ? (
               <select required name={'field' + i} className="rounded border bg-background p-1">
                 <option value="">{t('choose')}</option>
