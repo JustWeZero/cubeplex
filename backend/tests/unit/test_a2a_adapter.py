@@ -36,6 +36,37 @@ async def test_a2a_records_the_remote_operation_before_waiting_for_output() -> N
             await run.accept("another")
 
 
+def test_managed_formats_reject_wrong_mime_and_oversize() -> None:
+    from io import BytesIO
+    from zipfile import ZipFile
+
+    from PIL import Image
+
+    from cubeplex.services.orchestration.file_content import validate
+
+    image = BytesIO()
+    Image.new("RGB", (1, 1)).save(image, format="PNG")
+    validate(image.getvalue(), "image/png")
+    with pytest.raises(ValueError):
+        validate(image.getvalue(), "image/jpeg")
+    with pytest.raises(ValueError):
+        validate(b"x" * 1048577, "text/plain")
+    with pytest.raises(ValueError):
+        validate(b"%PDF-1.4\\n%%EOF", "text/plain")
+    document = BytesIO()
+    with ZipFile(document, "w") as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>")
+        archive.writestr("word/document.xml", "<document/>")
+    validate(
+        document.getvalue(),
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
+    with pytest.raises(KeyError):
+        validate(
+            document.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+
+
 def card() -> dict[str, Any]:
     return {
         "supportedInterfaces": [

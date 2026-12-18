@@ -109,14 +109,22 @@ async def external_status(task_id: str, ctx: Member) -> dict[str, Any]:
             "state": op.state,
             "remote_id_received": op.remote_id is not None,
         }
-        for key in ("workflow_events", "input_sources"):
+        for key in ("workflow_events", "input_sources", "attachment_delivery"):
             if key in (op.delivery or {}):
                 evidence[key] = (op.delivery or {})[key]
         evidence.update(verification(op))
         if op.state in ("target_changed", "needs_input"):
             evidence.update(await summary(scope, attempt, op))
         elif op.state == "unsupported_file":
-            evidence.update(state="denied", reason="attachment_unsupported")
+            evidence.update(
+                state="denied",
+                reason="attachment_unsupported",
+                missing={
+                    "attachment": {
+                        "description": "Provide supported input or paste the needed text."
+                    }
+                },
+            )
         elif op.state in ("dify_binding", "dify_credentials", "a2a_unsupported"):
             evidence.update(state="denied", reason=op.state)
         elif op.state in dify.REASONS.values():

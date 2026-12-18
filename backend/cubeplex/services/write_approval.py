@@ -111,6 +111,7 @@ async def external_question(
         "answers": (op.delivery or {}).get("answers"),
         "file": op.file_id,
         "version": op.version,
+        "accept_extracted_text": (op.delivery or {}).get("accept_extracted_text", False),
     }
     key, _ = await consent_policy(
         db,

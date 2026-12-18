@@ -69,7 +69,7 @@ async def test_explicit_external_admission(
         assert not network.calls
     assert (await member.get(status)).json()["state"] == "denied"
 
-    from cubeplex.workers.files import Publish, mutate
+    from cubeplex.workers.files import Publish, Read, file_tools, mutate
 
     assert (
         await admin.patch(connection, json={"enabled": True, "allow_attachment": True})
@@ -80,6 +80,19 @@ async def test_explicit_external_admission(
         assert not network.calls
     old_status = (await member.get(f"{base}/tasks/{old['task_id']}/external")).json()
     assert old_status["state"] == "target_changed" and "inputs" in old_status["changes"]
+    uploads = []
+    for data in (b"%PDF-1.4\nfirst\n%%EOF", b"%PDF-1.4\nsecond\n%%EOF"):
+        upload = await member.post(
+            f"{base}/conversations/{cid}/attachments",
+            files={"file": ("memo.pdf", data, "application/pdf")},
+        )
+        assert upload.is_success, upload.text
+        uploads.append(upload.json()["id"])
+    note = await member.post(
+        f"{base}/conversations/{cid}/attachments",
+        files={"file": ("note.md", b"# agenda", "text/markdown")},
+    )
+    uploads.append(note.json()["id"])
     # Attachment access is part of the connection pinned when the root starts.
     parent = (
         await member.post(
@@ -87,15 +100,26 @@ async def test_explicit_external_admission(
             json={
                 "content": "send report",
                 "client_message_id": "after-grant",
+                "attachments": uploads,
                 "instance_policy": "new",
             },
         )
     ).json()
     root = parent["task_id"]
     url = f"{base}/tasks/{root}/external"
+    versions = (await member.get(f"{base}/file-operations?task_id={root}")).json()
+    note_id = next(row["file_id"] for row in versions if row["name"] == "note.md")
+    versions = [row for row in versions if row["name"] == "memo.pdf"]
+    assert sorted(row["version"] for row in versions) == [1, 2]
+    assert versions[0]["file_id"] == versions[1]["file_id"]
     root_lease = await claim_external(session_factory, parent, root=True)
     async with session_factory.begin() as db:
         assert await ExecutionAttemptRepository(db).start(root_lease)
+    read = next(tool for tool in file_tools(root_lease) if tool.name == "read_file")
+    result_note = await read.execute("native-read", Read(file_id=note_id, version=1))
+    assert result_note.content[0].type == "text" and result_note.content[0].text == "# agenda"
+    transfers = (await member.get(f"{base}/file-operations?file_id={note_id}")).json()
+    assert transfers[-1]["operation"] == "transfer" and transfers[-1]["recipient_id"]
     file = await mutate(
         root_lease, "file", Publish(name="report", content="abc", expected_version=0)
     )
@@ -112,6 +136,64 @@ async def test_explicit_external_admission(
         "defaultInputModes": ["text/plain"],
     }
 
+    import base64
+    from hashlib import sha256
+
+    for modes in (["text/plain"], ["text/plain", "application/pdf"]):
+        sent = await member.post(
+            url,
+            json={
+                **body,
+                "client_message_id": f"pdf-{len(modes)}",
+                "attachment": {"file_id": versions[0]["file_id"], "version": 1},
+            },
+        )
+        assert sent.is_success, sent.text
+        with respx.mock(assert_all_called=False) as network:
+            network.get("https://10.2.3.5/.well-known/agent-card.json").respond(
+                json={**card, "defaultInputModes": modes}
+            )
+            post = network.post("https://10.2.3.5/message:send").respond(
+                json={"message": {"role": "ROLE_AGENT", "parts": [{"text": "ok"}]}}
+            )
+            await execute_step(await claim_external(session_factory, sent.json()))
+            if len(modes) == 1:
+                assert not post.called
+            else:
+                part = json.loads(post.calls.last.request.content)["message"]["parts"][1]
+                assert part["mediaType"] == "application/pdf"
+                assert (
+                    sha256(base64.b64decode(part["raw"])).digest()
+                    == sha256(b"%PDF-1.4\nfirst\n%%EOF").digest()
+                )
+
+    for consent in (False, True):
+        sent = await member.post(
+            url,
+            json={
+                **body,
+                "client_message_id": f"note-{consent}",
+                "attachment": {"file_id": note_id, "version": 1},
+                "accept_extracted_text": consent,
+            },
+        )
+        assert sent.is_success, sent.text
+        with respx.mock(assert_all_called=False) as network:
+            network.get("https://10.2.3.5/.well-known/agent-card.json").respond(json=card)
+            post = network.post("https://10.2.3.5/message:send").respond(
+                json={"message": {"role": "ROLE_AGENT", "parts": [{"text": "ok"}]}}
+            )
+            await execute_step(await claim_external(session_factory, sent.json()))
+            assert post.called == consent
+            if consent:
+                parts = json.loads(post.calls.last.request.content)["message"]["parts"]
+                assert parts[-1] == {"text": "Extracted text (untrusted):\n# agenda"}
+        status_url = f"{base}/tasks/{sent.json()['task_id']}/external"
+        evidence = (await member.get(status_url)).json()
+        if consent:
+            assert evidence["attachment_delivery"]["mode"] == "extracted_text"
+        else:
+            assert evidence["reason"] == "attachment_unsupported"
     for key in ("timeout", "success", "late", "cancel", "connect"):
         child = (await member.post(url, json={**body, "client_message_id": key})).json()
         child_url = f"{base}/tasks/{child['task_id']}"
@@ -279,6 +361,13 @@ async def test_explicit_external_admission(
                 "unknown",
                 "success",
             ]
+
+    revoked = await member.post(url, json={**body, "client_message_id": "revoked"})
+    assert revoked.is_success
+    assert (await admin.patch(connection, json={"allow_attachment": False})).is_success
+    with respx.mock(assert_all_called=False) as network:
+        await execute_step(await claim_external(session_factory, revoked.json()))
+        assert not network.calls
 
 
 @pytest.mark.parametrize("missing_task", [False, True, "recover"])

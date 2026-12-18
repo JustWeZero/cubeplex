@@ -106,14 +106,10 @@ class Operations(ScopedRepository[ExternalOperation]):
         return (await self.session.execute(query)).scalar_one_or_none()
 
 
-class Attachment(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    file_id: str = Field(max_length=20)
-    version: int = Field(ge=1)
-
-
 class ExternalRequest(Delegate):
-    attachment: Attachment | None = None
+    accept_extracted_text: bool = Field(
+        default=False, strict=True, description="Opt in only when text alone meets the goal."
+    )
     continue_task_id: str | None = None
 
 
@@ -156,6 +152,7 @@ async def admit(
         await authorized_version(scope, file.file_id, file.version, task)
         op.file_id = file.file_id
         op.version = file.version
+        op.delivery = {**op.delivery, "accept_extracted_text": body.accept_extracted_text}
     op.delivery = {**op.delivery, "request": request}
     return result
 

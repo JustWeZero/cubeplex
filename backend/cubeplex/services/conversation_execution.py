@@ -1377,6 +1377,11 @@ class ConversationExecutionService:
         attempt.task_id = task.id
         self.session.add(task)
         self.session.add(attempt)
+        if intent.attachment_ids and binding.kind != "external":
+            from cubeplex.services.orchestration.files import bind_uploads
+
+            await self.session.flush()
+            await bind_uploads(self.session, task, attempt, intent.attachment_ids)
         if binding.kind == "external":
             from cubeplex.services.agent_adapters.registry import (
                 Operations,

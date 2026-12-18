@@ -17,7 +17,14 @@ from cubeplex.services.conversation_execution import (
 from cubeplex.services.orchestration.tasks import TaskScope
 
 
+class FileVersion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    file_id: str = Field(max_length=20)
+    version: int = Field(ge=1)
+
+
 class Assignment(BaseModel):
+    attachment: FileVersion | None = None
     model_config = ConfigDict(extra="forbid")
     inputs: dict[str, Any] | None = None
     start_after: list[str] = Field(default_factory=list, max_length=32)
@@ -78,6 +85,8 @@ async def handoff(
     attempt = admitted.attempt
     assert attempt and attempt.task_id
     remote = channel == "external" or attempt.intent.get("role_kind") == "external"
+    if remote and body.attachment and channel != "external":
+        raise HTTPException(409, "Use the external attachment endpoint")
     if remote and channel == "a2a":
         raise HTTPException(404)
     if not admitted.created and (
@@ -106,6 +115,12 @@ async def handoff(
         task.parent_task_id = parent.id
         task.root_task_id = parent.root_task_id
         task.depth = parent.depth + 1
+        if body.attachment and not remote:
+            from cubeplex.services.orchestration.files import authorized_version
+
+            ref = body.attachment
+            await authorized_version(scope, ref.file_id, ref.version, task)
+            attempt.intent = {**attempt.intent, "managed_inputs": [ref.model_dump()]}
         if channel == "a2a":
             attempt.intent = {**attempt.intent, "a2a": True}
         attempt.queue = "external" if remote else "agent"
@@ -128,7 +143,12 @@ async def handoff(
             attempt.status = "blocked"
         await changed(session, task, attempt)
     elif (
-        task.parent_task_id != parent.id
+        (
+            not remote
+            and attempt.intent.get("managed_inputs", [])
+            != ([body.attachment.model_dump()] if body.attachment else [])
+        )
+        or task.parent_task_id != parent.id
         or set(body.start_after) != set(task.start_after)
         or set(body.submit_after) != set(task.submit_after)
     ):

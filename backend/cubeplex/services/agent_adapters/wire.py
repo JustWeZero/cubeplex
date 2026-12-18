@@ -71,6 +71,9 @@ class Run:
     session: str | None = None
     remote_id: str | None = None
     attachment: bytes | None = None
+    media_type: str = "text/plain"
+    accept_extracted_text: bool = False
+    extracted: bool = False
     variable: str = "query"
     profile: str | None = None
     mapping: dict[str, str] | None = None

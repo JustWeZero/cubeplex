@@ -76,6 +76,7 @@ async def apply_input(
         intent.pop(field, None)
     if body.kind == "change_goal":
         intent.pop("awaited_task_ids", None)
+        intent.pop("managed_inputs", None)
         await invalidate_waiters(scope.db, task)
         await scope.cancel_children(task)
         task.goal_revision += 1

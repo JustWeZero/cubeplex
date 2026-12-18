@@ -4,11 +4,60 @@ from hashlib import sha256
 from typing import Any, Literal
 
 from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
-from cubeplex.models import AgentTask, FileOperation
+from cubeplex.models import AgentTask, ExecutionAttempt, FileOperation
+from cubeplex.models.attachment import Attachment
+from cubeplex.models.public_id import PREFIX_MANAGED_FILE, generate_public_id
 from cubeplex.services.orchestration.tasks import TaskScope
 from cubeplex.utils.time import utc_isoformat
+
+
+async def bind_uploads(
+    db: AsyncSession, task: AgentTask, attempt: ExecutionAttempt, ids: tuple[str, ...]
+) -> None:
+    # Admission has locked these immutable uploads. Preserve message order, even for duplicates.
+    heads: dict[str, tuple[str, int]] = {}
+    references = []
+    for uid in dict.fromkeys(ids):
+        row = await db.get(Attachment, uid)
+        if (
+            not row
+            or row.status != "attached"
+            or row.conversation_id != task.conversation_id
+            or row.uploader_user_id != task.actor_user_id
+            or row.org_id != task.org_id
+            or row.workspace_id != task.workspace_id
+        ):
+            raise PermissionError
+        name = row.filename
+        if len(name) > 160:
+            name = name[:140] + "-" + sha256(name.encode()).hexdigest()[:16]
+        file_id, previous = heads.get(name, (generate_public_id(PREFIX_MANAGED_FILE), 0))
+        heads[name] = file_id, previous + 1
+        db.add(
+            FileOperation(
+                org_id=task.org_id,
+                workspace_id=task.workspace_id,
+                task_id=task.id,
+                root_task_id=task.id,
+                attempt_id=attempt.id,
+                instance_id=attempt.instance_id,
+                actor_user_id=task.actor_user_id,
+                call_key="upload:" + uid,
+                file_id=file_id,
+                name=name,
+                operation="modify" if previous else "create",
+                expected_version=previous,
+                previous_version=previous,
+                version=previous + 1,
+                object_key=row.object_key,
+                outcome="success",
+            )
+        )
+        references.append({"name": name, "file_id": file_id, "version": previous + 1})
+    attempt.intent = {**attempt.intent, "managed_inputs": references}
 
 
 def audit(op: FileOperation) -> dict[str, Any]:
@@ -45,8 +94,25 @@ async def authorized_version(
     if not op or not op.object_key or (reader and op.root_task_id != reader.root_task_id):
         raise HTTPException(404)
     task, attempt = await scope.load(op.task_id)
-    if task.cancelled or attempt.id != op.attempt_id:
+    # An inbox wake replaces the attempt while retaining the same user inputs.
+    retained = op.call_key.startswith("upload:") and any(
+        ref["file_id"] == file_id and ref["version"] == version
+        for ref in attempt.intent.get("managed_inputs", [])
+    )
+    if task.cancelled or (attempt.id != op.attempt_id and not retained):
         raise HTTPException(404)
+    if op.call_key.startswith("upload:"):
+        upload = await scope.db.get(Attachment, op.call_key.removeprefix("upload:"))
+        if (
+            not upload
+            or upload.status != "attached"
+            or upload.object_key != op.object_key
+            or upload.uploader_user_id != task.actor_user_id
+            or upload.conversation_id != task.conversation_id
+            or upload.workspace_id != task.workspace_id
+            or upload.org_id != task.org_id
+        ):
+            raise HTTPException(404)
     return op
 
 
@@ -76,7 +142,7 @@ async def record_transfer(
     operation_id: str,
     outcome: Literal["success", "failed", "unknown"],
 ) -> None:
-    """Audit an external operation in the adapter transaction, after its outbound policy check."""
+    """Audit a version after checking the recipient policy."""
     task, attempt = await scope.load(task_id)
     op = await authorized_version(scope, file_id, version, task)
     key = sha256(

@@ -103,6 +103,8 @@ async def dispatch_step(
     # Keep wording and model-selected step names out of the business identity.
     # A fresh source permits recalculation but cannot repeat the same remote write.
     identity: list[Any] = [proposal.agent_id, values]
+    if proposal.attachment:
+        identity.append(proposal.attachment.model_dump())
     if continue_task_id:
         from cubeplex.services.write_approval import consent_policy
 
@@ -165,11 +167,12 @@ async def dispatch_step(
         agent_id=proposal.agent_id,
         content=proposal.content,
         inputs=values or None,
+        attachment=proposal.attachment,
         start_after=starts,
         submit_after=submits,
         client_message_id=key,
     )
-    if continue_task_id:
+    if continue_task_id or (external and proposal.attachment):
         from cubeplex.services.agent_adapters.registry import ExternalRequest, admit
 
         request = ExternalRequest(**body.model_dump(), continue_task_id=continue_task_id)
