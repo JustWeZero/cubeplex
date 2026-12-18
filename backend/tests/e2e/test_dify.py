@@ -59,7 +59,7 @@ async def test_dify_failures_do_not_publish_or_expose_the_provider_payload(
                 network.get(ENDPOINT + "/info").respond(401, json={"message": private})
             else:
                 network.get(ENDPOINT + "/info").respond(json={"mode": "advanced-chat"})
-                field = {"text-input": {"variable": "extra", "required": True}}
+                field = {"unsupported": {"variable": "extra", "required": True}}
                 network.get(ENDPOINT + "/parameters").respond(
                     json={"user_input_form": [field] if name == "invalid" else []}
                 )
@@ -162,3 +162,93 @@ async def test_continued_chatflow_can_be_stopped_before_its_first_answer(
     assert stored[first["task_id"]]["result_ref"]
     assert stored[child["task_id"]]["status"] == "cancelled"
     assert stored[child["task_id"]]["result_ref"] is None
+
+
+@pytest.mark.parametrize("kind", ["chatflow", "agent"])
+async def test_dify_delegation_keeps_only_explicit_continuations_and_public_progress(
+    four_layer_admin_and_member: Clients,
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+    kind: str,
+) -> None:
+    (admin, _, _), (member, ws, _) = four_layer_admin_and_member
+    chat = kind == "chatflow"
+    role, _, parent, conn = await connected_worker(
+        four_layer_admin_and_member,
+        monkeypatch,
+        kind,
+        ENDPOINT,
+        input_mapping={"count": "quantity"} if chat else {},
+    )
+    await claim_external(session_factory, parent, root=True)
+    base = f"/api/v1/ws/{ws}"
+    path = f"{base}/tasks/{parent['task_id']}/external"
+    body = {"agent_id": role, "content": "authorized", "inputs": {"quantity": 0} if chat else {}}
+    fields = [{"number": {"variable": "count", "required": True}}] if chat else []
+    mode = "advanced-chat" if chat else "agent"
+    with respx.mock as network:
+        network.get(ENDPOINT + "/info").respond(json={"mode": mode})
+        network.get(ENDPOINT + "/parameters").respond(json={"user_input_form": fields})
+        if chat:
+            check = (await admin.post(conn + "/check")).json()
+            assert check["capabilities"]["user_input_form"] == fields
+        route = network.post(ENDPOINT + "/chat-messages")
+        first = ""
+        users = []
+        for turn in range(3):
+            request = {**body, "client_message_id": str(turn)}
+            if turn == 2:
+                request["continue_task_id"] = first
+                assert (await admin.post(path, json=request)).status_code == 404
+            child = (await member.post(path, json=request)).json()
+            if turn == 0:
+                first = child["task_id"]
+            task = f"{base}/tasks/{child['task_id']}"
+            session = "parallel" if turn == 1 else "first"
+            chunk = "message" if chat else "agent_message"
+            frames = (
+                [
+                    {"event": "workflow_started"},
+                    {"event": "node_started", "data": {"node_id": "search", "inputs": "secret"}},
+                ]
+                if chat
+                else [{"event": "agent_thought", "thought": "secret", "tool": "search"}]
+            )
+            frames.extend(
+                [
+                    {"event": chunk, "answer": "discard"},
+                    {"event": "message_replace", "answer": "<thi"},
+                    {"event": chunk, "answer": "nk>secret</think>final"},
+                    {"event": "message_end"},
+                ]
+            )
+            if chat:
+                frames.insert(
+                    -1 if turn else len(frames),
+                    {"event": "workflow_finished", "data": {"status": "succeeded"}},
+                )
+            route.respond(
+                headers={"content-type": "text/event-stream"},
+                text="".join(
+                    "data: " + json.dumps({**frame, "conversation_id": session}) + "\n\n"
+                    for frame in frames
+                ),
+            )
+            await execute_step(await claim_external(session_factory, child))
+            outgoing = json.loads(route.calls.last.request.content)
+            users.append(outgoing["user"])
+            assert outgoing == {
+                "user": users[0] if turn == 2 else users[-1],
+                "query": "authorized",
+                "inputs": {"count": 0} if chat else {},
+                "response_mode": "streaming",
+                **({"conversation_id": "first"} if turn == 2 else {}),
+            }
+            status = await member.get(task + "/external")
+            assert "secret" not in status.text
+            events = [item["event"] for item in status.json()["workflow_events"]]
+            assert ("node_started" if chat else "tool_started") in events
+            assert "message_end" in events and "message_replace" in events
+            ref = (await member.get(task)).json()["result_ref"]
+            assert (await member.get(f"{base}/results/{ref}")).json()["data"] == "final"
+        assert users[0] != users[1]

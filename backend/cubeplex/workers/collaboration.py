@@ -71,6 +71,15 @@ class ReadResult(BaseModel):
 
 
 class PlanStep(Assignment):
+    continue_task_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=20,
+        description=(
+            "Autonomous only. Follow up a delivered read or draft from the same external "
+            "worker in this goal. Use the preceding task ID, never a remote session ID."
+        ),
+    )
     reason: str = Field(default="", max_length=500, description="Public reason for this step")
     required: bool = Field(default=True, strict=True)
     replaces: str | None = Field(
@@ -165,6 +174,7 @@ def collaboration_tools(lease: ExecutionLease, snapshot: LLMSnapshot) -> list[Ag
                         reason=step.reason,
                         required=step.required,
                         replaces=step.replaces,
+                        continue_task_id=step.continue_task_id,
                     )
                     child_id = child["task_id"]
                     aliases[f"${len(children)}"] = child_id
@@ -176,10 +186,17 @@ def collaboration_tools(lease: ExecutionLease, snapshot: LLMSnapshot) -> list[Ag
                 source.intent = {**source.intent, "awaited_task_ids": pending}
                 terminate = bool(pending)
             else:
-                if args.additional_steps or args.replaces:
+                if args.additional_steps or args.replaces or args.continue_task_id:
                     raise PermissionError("Batch delegation requires autonomous mode")
                 job = args.model_dump(
-                    exclude={"wake_on_result", "reason", "required", "additional_steps", "replaces"}
+                    exclude={
+                        "wake_on_result",
+                        "reason",
+                        "required",
+                        "additional_steps",
+                        "replaces",
+                        "continue_task_id",
+                    }
                 )
                 for gate in ("start_after", "submit_after"):
                     job[gate] = sorted(set(job[gate]))

@@ -63,11 +63,9 @@ def accepts_input(parameters: dict[str, Any], kind: str, run: Run) -> bool:
     fields = run.form
     if not isinstance(fields, list):
         return False
-    mapping = (
-        dict(run.mapping if run.mapping is not None else {run.variable: "query"})
-        if kind == "workflow"
-        else {}
-    )
+    mapping = dict(run.mapping or {}) if kind in ("workflow", "chatflow") else {}
+    if kind == "workflow" and run.mapping is None:
+        mapping = {run.variable: "query"}
     values = {"query": run.text, **run.inputs}
     seen: set[str] = set()
     result: dict[str, Any] = {}
@@ -87,7 +85,7 @@ def accepts_input(parameters: dict[str, Any], kind: str, run: Run) -> bool:
         ):
             return False
         seen.add(name)
-        if kind == "workflow" and run.mapping is not None:
+        if kind == "chatflow" or (kind == "workflow" and run.mapping is not None):
             if spec.get("required") is False and name not in mapping and name not in run.inputs:
                 continue
             mapping.setdefault(name, name)
@@ -178,11 +176,13 @@ async def execute(client: httpx.AsyncClient, kind: str, run: Run) -> str:
         body["inputs"] = run.validated
     else:
         path = "chat-messages"
-        body.update(inputs={}, query=run.text)
+        body.update(inputs=run.validated or {}, query=run.text)
         if run.session:
             body["conversation_id"] = run.session
     answer: list[str] = []
     session = run.session
+    answering = False
+    workflow_id = None
     message_id = None
     message_ended = False
     waiting_for_workflow = False
@@ -197,22 +197,28 @@ async def execute(client: httpx.AsyncClient, kind: str, run: Run) -> str:
             if item.get("task_id") is not None:
                 await run.accept(item["task_id"])
             event = item.get("event")
-            if (
-                kind == "workflow"
-                and run.on_progress
-                and event
-                in (
-                    "workflow_started",
-                    "workflow_finished",
-                    "node_started",
-                    "node_finished",
-                    "node_failed",
-                    "node_exception",
-                    "error",
-                )
+            if run.on_progress and event in (
+                "workflow_started",
+                "workflow_finished",
+                "node_started",
+                "node_finished",
+                "node_failed",
+                "node_exception",
+                "error",
             ):
                 await run.on_progress(public_event(event, item.get("data")))
+            elif kind != "workflow" and run.on_progress:
+                # Never persist answer fragments, reasoning, tool arguments or observations.
+                if event == "agent_thought" and item.get("tool"):
+                    await run.on_progress({"event": "tool_started"})
+                elif event in ("message", "agent_message") and not answering:
+                    answering = True
+                    await run.on_progress({"event": "message_started"})
+                elif event in ("message_replace", "message_end"):
+                    await run.on_progress({"event": event})
             if kind != "workflow":
+                if "workflow_run_id" in item:
+                    workflow_id = match_identifier(workflow_id, item["workflow_run_id"])
                 if "conversation_id" in item or event == "message_end":
                     session = match_identifier(session, item.get("conversation_id"))
                 if "message_id" in item:

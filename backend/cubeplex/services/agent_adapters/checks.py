@@ -56,7 +56,7 @@ async def inspect_capabilities(
             }
     elif dify.supports(await document(client, "info"), kind):
         capabilities: dict[str, Any] = {"mode": dify.MODES[kind]}
-        if kind == "workflow":
+        if kind in ("workflow", "chatflow"):
             fields = (await document(client, "parameters"))["user_input_form"]
             if not isinstance(fields, list):
                 raise ValueError

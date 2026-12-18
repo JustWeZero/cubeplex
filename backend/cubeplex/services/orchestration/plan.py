@@ -74,6 +74,7 @@ async def dispatch_step(
     reason: str,
     required: bool,
     replaces: str | None,
+    continue_task_id: str | None = None,
 ) -> dict[str, Any]:
     if replaces:
         old, failed = await scope.load(replaces)
@@ -102,6 +103,28 @@ async def dispatch_step(
     # Keep wording and model-selected step names out of the business identity.
     # A fresh source permits recalculation but cannot repeat the same remote write.
     identity: list[Any] = [proposal.agent_id, values]
+    if continue_task_id:
+        from cubeplex.services.write_approval import consent_policy
+
+        prior, completed = await scope.load(continue_task_id)
+        if (
+            not external
+            or replaces
+            or prior.parent_task_id != parent.id
+            or prior.root_task_id != parent.root_task_id
+            or completed.agent_id != proposal.agent_id
+            or completed.intent.get("supervisor_step", {}).get("revision") != parent.goal_revision
+            or not prior.result_ref
+        ):
+            raise PermissionError("Expected a completed step from this worker and goal")
+        # Never let a new session reference bypass the existing business-write identity.
+        _, writes = await consent_policy(
+            scope.db, completed, parent.actor_user_id, proposal.agent_id, values
+        )
+        if writes:
+            raise PermissionError("Only read and draft steps can continue a conversation")
+        await authorized_result(scope, prior.result_ref, parent)
+        identity.append(continue_task_id)
     if not external:
         identity.extend([parent.goal_revision, sorted(deliveries.values())])
     key = sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
@@ -146,7 +169,13 @@ async def dispatch_step(
         submit_after=submits,
         client_message_id=key,
     )
-    child = await handoff(scope, parent.id, body, snapshot)
+    if continue_task_id:
+        from cubeplex.services.agent_adapters.registry import ExternalRequest, admit
+
+        request = ExternalRequest(**body.model_dump(), continue_task_id=continue_task_id)
+        child = await admit(scope, parent.id, request, snapshot)
+    else:
+        child = await handoff(scope, parent.id, body, snapshot)
     _, attempt = await scope.load(child["task_id"])
     attempt.intent = {
         **attempt.intent,
@@ -156,6 +185,7 @@ async def dispatch_step(
             "reason": reason,
             "required": required,
             "replaces": replaces,
+            "continue_task_id": continue_task_id,
             "inputs": fields,
             "deliveries": sorted(deliveries.values()),
             "key": key,

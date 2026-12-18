@@ -295,3 +295,68 @@ async def test_native_write_resumes_exact_checkpoint(
     async with session_factory() as db:
         (operation,) = (await db.scalars(query)).all()
         assert operation.name == "old-report" and operation.outcome == "missing"
+
+
+async def test_supervisor_continues_delivered_chat(
+    four_layer_admin_and_member: Clients,
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+    model: dict[str, str],
+) -> None:
+    import json
+
+    from tests.e2e.test_supervisor_delivery import call, claim, tools_for
+
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    endpoint = "https://10.2.3.5/v1"
+    worker, _, _, _ = await connected_worker(
+        four_layer_admin_and_member, monkeypatch, "agent", endpoint
+    )
+    base = f"/api/v1/ws/{ws}"
+    supervisor = await publish(
+        admin,
+        base + "/superagents",
+        {
+            "name": "Research",
+            "system_prompt": "Read only",
+            "model": model,
+            "dispatch_mode": "autonomous",
+            "worker_ids": [worker],
+            "risk_rules": {worker: "read"},
+        },
+    )
+    conv = await member.post(
+        base + f"/conversations?multi_agent=true&superagent_id={supervisor['id']}"
+    )
+    goal = await member.post(
+        f"{base}/conversations/{conv.json()['id']}/messages",
+        json={"content": "research", "client_message_id": "root"},
+    )
+    lease = await claim(session_factory, goal.json()["attempt_id"])
+    tools = await tools_for(session_factory, member, lease)
+    delegate = tools["delegate_task"]
+    first = await call(delegate, agent_id=worker, content="lookup")
+    follow = {"agent_id": worker, "content": "explain", "continue_task_id": first["task_id"]}
+    with pytest.raises(PermissionError):
+        await call(delegate, **follow)
+    with respx.mock as network:
+        network.get(endpoint + "/info").respond(json={"mode": "agent"})
+        network.get(endpoint + "/parameters").respond(json={"user_input_form": []})
+        route = network.post(endpoint + "/chat-messages").respond(
+            headers={"content-type": "text/event-stream"},
+            text=(
+                'data: {"event":"agent_message","answer":"report"}\n\n'
+                'data: {"event":"message_end","conversation_id":"remote"}\n\n'
+            ),
+        )
+        for turn in range(2):
+            child = first if not turn else await call(delegate, **follow)
+            if turn:
+                assert child != first
+                assert await call(delegate, **follow) == child
+            task = (await member.get(f"{base}/tasks/{child['task_id']}")).json()
+            await execute_step(await claim_external(session_factory, task))
+        initial, continued = [json.loads(item.request.content) for item in route.calls]
+        assert "conversation_id" not in initial
+        assert continued["conversation_id"] == "remote"
+        assert continued["user"] == initial["user"] and continued["query"] == "explain"

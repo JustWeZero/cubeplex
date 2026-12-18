@@ -299,7 +299,7 @@ Use the HTTPS API address of a self-hosted Dify deployment, for example `https:/
 
 Before submission, the worker checks `GET /info` and `GET /parameters`. Dify file inputs are unsupported.
 
-Test a Workflow connection again to compare its fields with the previous check. The editor marks added, changed and removed fields. Map remote names to local fields, add descriptions for missing inputs, then save and test again.
+Test a Workflow or Chatflow connection again to compare its fields with the previous check. The editor marks added, changed and removed fields. Map remote names to local fields, add descriptions for missing inputs, then save and test again.
 
 Before sending, the worker checks required fields and types. A number can be `0` and a checkbox can be `false`. The supervisor can select individual values from authorized results in the same goal. The worker checks these sources again before submission and records the recipient and field origins in the task’s external status. Supply any remaining required fields in the task.
 
@@ -308,10 +308,10 @@ Expand **Workflow events** to see the latest 512 public events, including node I
 | Binding | Published app | Input and result |
 | --- | --- | --- |
 | `workflow` | Workflow | Map remote names to local names, e.g. `{"question":"query","limit":"n"}`. Unmapped names stay unchanged. `query` defaults to the message. Send `{"n":0}` in `inputs`. Text, numbers, booleans and options must match the current form. Unknown fields, invalid types, lengths or options block `/workflows/run`. |
-| `chatflow` | Chatflow (`advanced-chat`) | Sends the question to `/chat-messages`. When a workflow starts, the worker waits for both the reply and a successful workflow end. |
+| `chatflow` | Chatflow (`advanced-chat`) | Sends the delegated question as `query` and validated custom fields as `inputs` to `/chat-messages`. When a workflow starts, the worker waits for both the reply and a successful workflow end. |
 | `agent` | Agent (`agent`) | Uses `/chat-messages`. A final full answer replaces the streamed fragments. |
 
-For either chat binding, use `continue_task_id` after a successful reply. The worker reuses the remote user and conversation. [Stream errors](https://docs.dify.ai/en/api-reference/guides/streaming) can arrive after HTTP 200. A broken stream or a stop receipt alone leaves the remote outcome `unknown`. No partial answer becomes a result.
+For either chat binding, use `continue_task_id` after a successful reply. The worker reuses the remote user and conversation. Independent delegations start separate sessions even with identical task names. Expand **Workflow events** to follow nodes, reported tool starts and answer progress. The card omits tool arguments, drafts and thinking blocks, and displays only the final reply after replacements. [Stream errors](https://docs.dify.ai/en/api-reference/guides/streaming) can arrive after HTTP 200. A broken stream or a stop receipt alone leaves the remote outcome `unknown`. No partial answer becomes a result.
 
 Check the optional `reason` in the external task status. For `dify_credentials`, check the app key and Dify's access restrictions. For `dify_binding`, check the API base, app mode, input name, required fields and length. For `dify_quota`, check Dify and its model provider's quota. For `dify_concurrency`, check current load. For `dify_provider`, `dify_model` or `dify_completion`, check the published app's model settings. The API returns only recognized categories from [Dify errors](https://docs.dify.ai/en/api-reference/guides/errors). Inspect the provider's run history for details.
 

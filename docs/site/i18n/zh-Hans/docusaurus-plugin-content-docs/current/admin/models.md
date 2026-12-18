@@ -155,7 +155,7 @@ CLIProxyAPI 的模型列表会与 CubePlex 自带的 models.dev 供应商快照�
 
 默认使用内网地址（RFC 1918 或 IPv6 ULA）。如需例外，在 API 和执行进程上设置 `CUBEPLEX_MULTI_AGENT__TRUSTED_ENDPOINTS`，用 JSON 数组列出完整的基础 URL，协议、主机、端口和路径必须匹配。默认值为 `[]`。公网端点必须使用 HTTPS。回环地址只能填写 `127.0.0.1`，服务必须位于同一网络命名空间。HTTP 会明文传输密钥和内容。建议使用主机名匹配的 HTTPS 证书。可选的 PEM 格式 CA 仅对该连接生效。系统拒绝重定向及包含禁止地址的 DNS 解析结果。
 
-记录远端业务运行数，执行两次 `POST /{id}/check` 并确认计数不变。Dify 读取 `/info`，Workflow 还读取 `/parameters`。Hermes 读取 Runs 服务的 `/v1/capabilities`。A2A 核对 Agent Card 与登记的接口地址。查看时间、修订号、可达性、已确认能力和错误。保存修改后旧结果清空。检查通过不能证明业务任务可以执行。
+记录远端业务运行数，执行两次 `POST /{id}/check` 并确认计数不变。Dify 读取 `/info`，Workflow 和 Chatflow 还读取 `/parameters`。Hermes 读取 Runs 服务的 `/v1/capabilities`。A2A 核对 Agent Card 与登记的接口地址。查看时间、修订号、可达性、已确认能力和错误。保存修改后旧结果清空。检查通过不能证明业务任务可以执行。
 
 出站 A2A 的 Agent Card 检查通过仅表示接口匹配，远端仍可能拒绝任务或执行失败。Dify Chatflow 和 Agent 的回复会去除 `<think>…</think>` 思考段。标签不配对或没有可见答案时，系统不交付该回复。
 
@@ -201,6 +201,8 @@ API 调用方可以向 `POST /api/v1/ws/{workspace_id}/tasks/{root_task_id}/inpu
 
 管理员可以通过 SuperAgent 草稿 API 设置 `risk_rules`。外部 Worker 使用其 ID 作为键，原生 Worker 的 MCP 工具、`execute` 和 `delete_file` 使用 `worker_id/tool_name`。只有不能修改业务数据的能力才可标为 `read` 或 `draft`。预先授权的写入使用 `allow`，禁止操作使用 `deny`，敏感或风险不明的操作使用 `confirm`。以上类别中未列出的操作默认需要确认。原策略和当前策略同时生效。
 
+自主追问时，`delegate_task` 可用 `continue_task_id` 指向当前目标版本中同一外部 Worker 已成功交付结果的任务。原策略和当前策略都须将该 Worker 标为 `read` 或 `draft`。请使用这次续聊中最近的任务 ID。前序任务和输入相同的重复请求会返回同一任务。仅在协议支持时复用会话。
+
 新目标使用当时的发布版和你选择的主模型，在首次委派前锁定所有可用的本地 Worker 版本，包括工具清单、技能版本和模型设置。切换主模型只影响后续目标。原生 Worker 使用自己的模型或工作空间预设。权限实时校验。连接目标、协议、身份或凭据变化后，发送前须重新确认。任务仅保存连接指纹和修订号，不保存密钥。远端服务自行管理其配置。
 
 保存、发布和恢复时在 `If-Match` 请求头传入当前 `draft_version`。每次操作都会递增版本。遇到 412 时，复制修改内容并刷新，再与最新草稿核对。旧客户端可省略请求头，但无法识别过期修改。发布可选填 `version_name` 和 `notes`。试运行可选，试运行失败或继续编辑后仍可发布。开始任务前可在版本历史中核对生效标记。
@@ -237,11 +239,11 @@ API 调用方可以向 `POST /api/v1/ws/{workspace_id}/tasks/{root_task_id}/inpu
 ### 接入和复用 Worker
 
 1. 本地角色选择**原生 Worker**。接入 Dify Workflow、Chatflow、Agent、Hermes 或 A2A 时，选择**外部连接 → 新建连接**，填写地址、API 密钥、超时和成员范围，准备好后启用连接。仅在可信内网使用 HTTP。HTTPS 可填写私有 CA。Dify 与 Hermes 必须填写密钥。创建匿名出站 A2A 连接时留空密钥，检查和调用均不发送 Authorization 请求头。使用密钥认证的连接更改地址或 CA 时必须输入新密钥。
-2. 保存后选择**测试连接**。检查使用已保存的配置，不启动任务。对于 Dify Workflow，核对每个字段的类型、必填状态、长度上限和选项。将远端字段映射到本地输入名，留空沿用原名。保存映射后重新测试。Hermes 远端 Profile 由 Hermes 管理，CubePlex Profile 在 SuperAgents 中配置。
+2. 保存后选择**测试连接**。检查使用已保存的配置，不启动任务。对于 Dify Workflow 或 Chatflow，核对每个字段的类型、必填状态、长度上限和选项。将远端字段映射到本地输入名，留空沿用原名。保存映射后重新测试。Hermes 远端 Profile 由 Hermes 管理，CubePlex Profile 在 SuperAgents 中配置。
 3. 创建外部 Worker，选择连接并发布。在多个 SuperAgent 中选择同一个 Worker。按连接器选择 MCP 工具，按已安装版本选择 Skill。保存草稿后再次编辑，添加限制主机的密钥或引用工作空间变量，勾选要使用的变量并重新保存。
 4. 预览分发，逐项确认缺少的授权。依赖发生变化时，核对刷新后的预览并重新授权。已发布版本发生变化时，请刷新页面。私有副本需要独立凭据。
 5. 轮换密钥前，打开连接查看受影响的 Worker 和未完成任务。如需删除，先将引用的 Worker 改绑其他连接并发布，处理完未完成的任务。确认删除会同时移除连接及其凭据。
 
-Workflow 检查成功后，工作空间的 `GET /superagents/{id}/workers` 和主智能体的 `list_agents` 工具按本地字段名提供 `input_constraints`，包括类型、必填状态、枚举值和长度上限。新建会话需要所有必需 Worker 的使用权限，恢复授权后即可重新创建会话。
+Workflow 或 Chatflow 检查成功后，工作空间的 `GET /superagents/{id}/workers` 和主智能体的 `list_agents` 工具按本地字段名提供 `input_constraints`，包括类型、必填状态、枚举值和长度上限。新建会话需要所有必需 Worker 的使用权限，恢复授权后即可重新创建会话。
 
 <!-- 截图待补。使用示例数据展示 Workflow 字段映射和连接引用。 -->

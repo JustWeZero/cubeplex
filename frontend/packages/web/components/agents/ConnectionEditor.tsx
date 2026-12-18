@@ -102,7 +102,8 @@ export function ConnectionEditor({
   const fields =
     c?.last_check?.capabilities.user_input_form?.flatMap((f) => Object.entries(f)) ?? []
   const same = c && endpoint === c.endpoint && ca === (c.ca_pem ?? '')
-  const checked = kind === 'workflow' && c?.kind === 'workflow' && same
+  const hasForm = kind === 'workflow' || kind === 'chatflow'
+  const checked = hasForm && c?.kind === kind && same
   return (
     <>
       <h2 className="text-lg font-semibold">{c?.name ?? t('newConnection')}</h2>
@@ -128,7 +129,7 @@ export function ConnectionEditor({
               ' · ' +
                 {
                   workflow: '/info · /parameters',
-                  chatflow: '/info',
+                  chatflow: '/info · /parameters',
                   agent: '/info',
                   hermes: '/v1/capabilities',
                   a2a: '/.well-known/agent-card.json',
@@ -268,7 +269,7 @@ export function ConnectionEditor({
             defaultValue={c?.timeout_seconds ?? 20}
           />
         </label>
-        {kind === 'workflow' && (
+        {hasForm && (
           <fieldset className="grid gap-2">
             <legend>{t('mapping')}</legend>
             <p className="text-muted-foreground">{t('workflowHint')}</p>
@@ -276,7 +277,7 @@ export function ConnectionEditor({
               Object.entries(c.last_check?.capabilities.form_changes ?? {}).map(
                 ([name, change]) => (
                   <p key={name}>
-                    {name} �� {t(change)}
+                    {name} · {t(change)}
                   </p>
                 ),
               )}
@@ -297,7 +298,7 @@ export function ConnectionEditor({
                     <Input name={'field' + i} defaultValue={c.input_mapping[f.variable] ?? ''} />
                   </label>
                   <label>
-                    {t('fieldHint')} �� {f.variable}
+                    {t('fieldHint')} · {f.variable}
                     <Input
                       name={'hint' + i}
                       maxLength={512}

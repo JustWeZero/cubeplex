@@ -221,7 +221,7 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                     sources = await workflow_sources(scope, task, attempt, op, run)
                     if sources:
                         op.delivery = {**(op.delivery or {}), "input_sources": sources}
-                if item.kind == "workflow":
+                if item.kind in ("workflow", "chatflow"):
                     sources = await workflow_sources(scope, task, attempt, op, run)
                     op.delivery = {
                         **(op.delivery or {}),

@@ -232,7 +232,7 @@
     "added": "新增字段",
     "removed": "已移除字段",
     "changed": "字段有变动",
-    "workflowHint": "保存并测试连接以读取 Workflow 字段。映射留空沿用远端名称。",
+    "workflowHint": "保存并测试连接以读取应用输入字段。映射留空沿用远端名称。",
     "invalidConnection": "请核对地址、密钥、权限和证书。",
     "authentication_failed": "认证失败",
     "forbidden_address": "地址不允许访问",
