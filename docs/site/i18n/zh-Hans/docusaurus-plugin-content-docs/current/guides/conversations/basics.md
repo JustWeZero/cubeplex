@@ -264,6 +264,10 @@ JSON-RPC 适配器仅接受文本。使用 `HTTP+JSON` 时，若 `allow_attachme
 
 ### 在离线网络中接入 Hermes
 
+追问时，在同一目标、用户和连接下，将 `continue_task_id` 设为已完成任务的 ID。另开目标，或网关未声明用 `X-Hermes-Session-Id` 延续上下文时，CubePlex 会新建会话。
+
+通过工作空间 API 查询 `GET /tasks/{task_id}/external`。远端受理后，`workflow_events` 记录等待状态和毫秒耗时。若网关声明支持通过 SSE 报告工具进度，还会显示工具开始和结束事件，隐藏参数和草稿。断流后，CubePlex 按原运行 ID 查询，核验会话后再交付结果。仅收到停止请求的回执不能确认取消成功。
+
 将 [Hermes API Server](https://hermesagent.com/docs/user-guide/features/api-server) 作为独立进程运行。仅安装 Desktop 不能保证 Runs API 已启动。离线使用时，将 Hermes 的主模型和辅助模型都指向本地服务，禁用联网工具和云端回退，并限制出站公网访问。即使网关只监听回环地址，其配置仍可能允许访问云端模型。
 
 为每个远端 Profile 使用独立的内网网关地址和对应的 `API_SERVER_KEY`。Worker 会追加 `/v1`，由网关路由选择 Profile。若能力接口报告的 Profile 不一致，Worker 会拒绝发送。未报告时请向网关管理员核实路由。本地 Profile 名称无法验证远端选择。

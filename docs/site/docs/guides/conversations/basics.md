@@ -321,6 +321,10 @@ The test starts its own worker. It checks that CubePlex refuses and audits an un
 
 ### Use Hermes on an isolated network
 
+For a follow-up, pass the completed task's `continue_task_id` under the same goal, user and connection. CubePlex starts a fresh session for an independent goal or when the gateway does not advertise `X-Hermes-Session-Id` as its continuity header.
+
+Check `GET /tasks/{task_id}/external` in the workspace API. After acceptance, `workflow_events` records the wait and elapsed milliseconds. Gateways advertising tool progress over SSE also show tool starts and completions without arguments or drafts. If the stream drops, CubePlex queries the original run ID and checks the session before delivering the result. A stop acknowledgment alone does not confirm cancellation.
+
 Run the [Hermes API Server](https://hermesagent.com/docs/user-guide/features/api-server) as a separate process. The Desktop app alone does not guarantee that the Runs API is listening. For offline use, point Hermes and its auxiliary models at local providers, disable network tools and cloud fallbacks, and block outbound internet access. A loopback gateway can still use a cloud model if its profile allows it.
 
 Use a dedicated private gateway URL for each remote Profile and supply its `API_SERVER_KEY`. The worker appends `/v1`. The gateway route selects the Profile. If capabilities report a different profile, the worker refuses to send. If no profile is reported, verify the route with the gateway administrator. A local Profile name cannot verify a remote selection.

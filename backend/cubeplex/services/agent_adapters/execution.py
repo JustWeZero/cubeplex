@@ -175,6 +175,8 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
             if op.state != "unknown":
                 raise PermissionError
             delivery = op.delivery or {}
+            if adapter == "hermes":
+                event = {**event, "elapsed_ms": int((time.monotonic() - started) * 1000)}
             events = delivery.get("workflow_events", [])
             op.delivery = {
                 **delivery,
@@ -209,6 +211,9 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                     if await external_question(db, lease, actor, answer):
                         raise PermissionError("Approval required")
                 await audit(scope, op, "unknown")
+                if item.kind == "hermes" and not run.session:
+                    # Pin the fresh session before transmission for crash recovery.
+                    op.previous_id = op.remote_session = None
                 if item.kind == "workflow":
                     sources = await workflow_sources(scope, task, attempt, op, run)
                     op.delivery = {

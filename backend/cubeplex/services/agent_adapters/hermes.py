@@ -25,9 +25,12 @@ def supports(info: dict[str, Any], run: Run | None = None) -> bool:
     if run and run.profile and reported is not None and run.profile != reported:
         return False
     if run:
+        if features.get("session_continuity_header") != "X-Hermes-Session-Id":
+            run.session = None
         run.stream_events = features.get("run_events_sse") is True and endpoints.get(
             "run_events"
         ) == {"method": "GET", "path": "/v1/runs/{run_id}/events"}
+        run.tool_progress = features.get("tool_progress_events") is True
         run.stoppable = features.get("run_stop") is True and endpoints.get("run_stop") == {
             "method": "POST",
             "path": "/v1/runs/{run_id}/stop",
@@ -57,7 +60,7 @@ async def cancel(client: httpx.AsyncClient, run: Run) -> bool:
     return status.get("status") == "cancelled" and _matches(status, run)
 
 
-async def _watch(client: httpx.AsyncClient, remote: str) -> None:
+async def _watch(client: httpx.AsyncClient, remote: str, run: Run) -> None:
     """Use the event stream to wait. Only the status document confirms session ownership."""
     try:
         async with client.stream(
@@ -71,6 +74,15 @@ async def _watch(client: httpx.AsyncClient, remote: str) -> None:
             async for event in event_documents(response):
                 if event.get("run_id") != remote:
                     raise ValueError("Unexpected run event")
+                if "session_id" in event and not _matches(event, run):
+                    raise ValueError("Unexpected event session")
+                kind = event.get("event")
+                if (
+                    run.tool_progress
+                    and run.on_progress
+                    and kind in ("tool.started", "tool.completed")
+                ):
+                    await run.on_progress({"event": kind})
                 if event.get("pending_steer"):
                     raise ValueError("Undelivered steer input")
                 if event.get("event") in (
@@ -96,8 +108,10 @@ async def execute(client: httpx.AsyncClient, run: Run) -> str:
     remote = await run.accept(response["run_id"])
     if response.get("session_id", session) != session:
         raise ValueError("Unexpected submission session")
+    if run.on_progress:
+        await run.on_progress({"event": "run.waiting"})
     if run.stream_events:
-        await _watch(client, remote)
+        await _watch(client, remote, run)
     while True:
         output = await query(client, run)
         if output is not None:

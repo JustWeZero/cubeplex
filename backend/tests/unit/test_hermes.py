@@ -15,6 +15,7 @@ def capabilities() -> dict[str, Any]:
         "auth": {"type": "bearer", "required": True},
         "features": {
             "run_submission": True,
+            "session_continuity_header": "X-Hermes-Session-Id",
             "run_status": True,
             "run_stop": True,
             "run_events_sse": True,
@@ -184,3 +185,27 @@ async def test_unconsumed_steer_cannot_be_reported_as_delivered(surface: str) ->
         assert await probe(client, "hermes", run)
         with pytest.raises(ValueError):
             await hermes.execute(client, run)
+
+
+async def test_undeclared_continuity_starts_fresh_without_sending_previous_session() -> None:
+    info = capabilities()
+    info["features"].pop("session_continuity_header", None)
+    run = Run("new request", "op_2", session="op_1")
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/capabilities":
+            return httpx.Response(200, json=info)
+        if request.method == "POST":
+            assert json.loads(request.content) == {"input": "new request", "session_id": "op_2"}
+            return httpx.Response(202, json={"run_id": "run_2"})
+        return httpx.Response(
+            200,
+            json={"run_id": "run_2", "session_id": "op_2", "status": "completed", "output": "ok"},
+        )
+
+    info["features"]["run_events_sse"] = False
+    async with httpx.AsyncClient(
+        base_url="https://service", transport=httpx.MockTransport(respond)
+    ) as client:
+        assert await probe(client, "hermes", run)
+        assert await hermes.execute(client, run) == "ok"
