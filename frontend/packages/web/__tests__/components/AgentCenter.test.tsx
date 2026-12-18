@@ -165,6 +165,9 @@ it('maps Workflow fields without resending a saved key or starting a remote run'
   fireEvent.change(await screen.findByLabelText(/department.*Sales.*Research/), {
     target: { value: 'team' },
   })
+  fireEvent.change(screen.getByLabelText('Field description ¡¤ department'), {
+    target: { value: 'Employee team' },
+  })
   expect(screen.getByText(/task$/)).toBeTruthy()
   fireEvent.click(screen.getByText('Save connection'))
   await waitFor(() =>
@@ -172,7 +175,10 @@ it('maps Workflow fields without resending a saved key or starting a remote run'
       [
         '/api/v1/admin/external-agents/conn',
         'PATCH',
-        expect.objectContaining({ input_mapping: { department: 'team' } }),
+        expect.objectContaining({
+          input_mapping: { department: 'team' },
+          field_descriptions: { department: 'Employee team' },
+        }),
       ],
     ]),
   )

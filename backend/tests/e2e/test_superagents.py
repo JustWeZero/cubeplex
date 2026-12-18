@@ -937,11 +937,26 @@ async def test_external_target_confirmation(
         )
         calls = network.post("https://10.0.0.7/v1/workflows/run").respond(
             headers={"content-type": "text/event-stream"},
-            text='data: {"event":"workflow_finished","data":{"status":"succeeded","outputs":{"ok":true}}}\n\n',
+            text=(
+                'data: {"event":"node_started","data":{"node_id":"1","inputs":"secret"}}\n\n'
+                'data: {"event":"node_finished","data":{"node_id":"1","status":"succeeded",'
+                '"elapsed_time":0.25,"outputs":"secret"}}\n\n'
+                'data: {"event":"workflow_finished","data":{"status":"succeeded",'
+                '"outputs":{"ok":true}}}\n\n'
+            ),
         )
         await execute_step(await claim(session_factory, root["attempt_id"]))
         assert calls.call_count == 1
         assert calls.calls.last.request.headers["authorization"] == "Bearer third"
+    evidence = (await member.get(task + "/external")).json()
+    events = evidence["workflow_events"]
+    assert [item["event"] for item in events] == [
+        "node_started",
+        "node_finished",
+        "workflow_finished",
+    ]
+    assert events[1]["elapsed_ms"] == 250 and "secret" not in str(events)
+    assert evidence["input_sources"] == {"query": {"source": "query"}}
     assert (await member.get(task)).json()["status"] == "completed"
 
 

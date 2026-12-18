@@ -228,6 +228,10 @@
     "required": "Required",
     "optional": "Optional",
     "maxLength": "Maximum length",
+    "fieldHint": "Field description",
+    "added": "Field added",
+    "removed": "Field removed",
+    "changed": "Field changed",
     "workflowHint": "Save and test this connection to read Workflow fields. Leave a mapping blank to use the remote name.",
     "invalidConnection": "Check the URL, key, access settings and certificate.",
     "authentication_failed": "Authentication failed",
@@ -2235,6 +2239,7 @@
     "summary": "Summary",
     "received": "Result delivered",
     "delivery": {
+      "workflowEvents": "Workflow events",
       "destination": "Destination",
       "credential": "Credential",
       "identity": "Remote identity",

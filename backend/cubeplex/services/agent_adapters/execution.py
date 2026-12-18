@@ -3,7 +3,7 @@
 import asyncio
 import time
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 from loguru import logger
@@ -107,6 +107,44 @@ async def authenticate(
         apply_auth(request, item.kind, token)
 
 
+async def workflow_sources(
+    scope: TaskScope, task: AgentTask, attempt: ExecutionAttempt, op: ExternalOperation, run: Run
+) -> dict[str, Any]:
+    from cubeplex.services.orchestration.plan import resolve_fields
+
+    step = attempt.intent.get("supervisor_step")
+    selections = {}
+    if step:
+        if not task.parent_task_id:
+            raise PermissionError
+        parent, _ = await scope.load(task.parent_task_id)
+        if (
+            parent.cancelled
+            or parent.root_task_id != task.root_task_id
+            or parent.goal_revision != step["revision"]
+        ):
+            raise PermissionError
+        selections = step["inputs"]
+        values, deliveries = await resolve_fields(scope, parent, selections)
+        if sorted(deliveries.values()) != step["deliveries"] or fingerprint(values) != fingerprint(
+            attempt.intent["route"].get("inputs") or {}
+        ):
+            raise PermissionError
+    answers = (op.delivery or {}).get("answers", {})
+    sources = {}
+    for remote in run.validated or {}:
+        local = (run.mapping or {}).get(remote, remote)
+        if local in answers:
+            sources[remote] = {"source": "answer", "field": local}
+        elif local in selections:
+            sources[remote] = {"source": "result", **selections[local]}
+        elif local in run.inputs:
+            sources[remote] = {"source": "input", "field": local}
+        else:
+            sources[remote] = {"source": "query"}
+    return sources
+
+
 async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str) -> bool:
     key = attempt.intent["external_operation"]
 
@@ -130,7 +168,24 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                 raise PermissionError
             op.remote_id = remote_id
 
-    run = Run(attempt.intent["content"], key, on_started=record_remote_id)
+    async def progress(event: dict[str, Any]) -> None:
+        async with async_session_maker.begin() as db:
+            op = await owned_operation(db)
+            if op.state != "unknown":
+                raise PermissionError
+            delivery = op.delivery or {}
+            if adapter == "hermes":
+                event = {**event, "elapsed_ms": int((time.monotonic() - started) * 1000)}
+            events = delivery.get("workflow_events", [])
+            op.delivery = {
+                **delivery,
+                "workflow_events": [
+                    *events[-511:],
+                    {**event, "at": utc_isoformat(datetime.now(UTC))},
+                ],
+            }
+
+    run = Run(attempt.intent["content"], key, on_started=record_remote_id, on_progress=progress)
     state = "denied"
     output = None
     started = time.monotonic()
@@ -156,8 +211,16 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                     if await external_question(db, lease, actor, answer):
                         raise PermissionError("Approval required")
                 await audit(scope, op, "unknown")
+                if item.kind == "hermes" and not run.session:
+                    # Pin the fresh session before transmission for crash recovery.
+                    op.previous_id = op.remote_session = None
                 if item.kind == "workflow":
-                    op.delivery = {**(op.delivery or {}), "form_revision": fingerprint(run.form)}
+                    sources = await workflow_sources(scope, task, attempt, op, run)
+                    op.delivery = {
+                        **(op.delivery or {}),
+                        "form_revision": fingerprint(run.form),
+                        "input_sources": sources,
+                    }
                 op.delivery = {
                     **(op.delivery or {}),
                     "rpc": run.a2a_rpc,
@@ -196,6 +259,10 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
         async with client:
             if not await probe(client, item.kind, run, attachment=bool(object_key)):
                 if item.kind in dify.MODES:
+                    for name, field in run.missing.items():
+                        for key, detail in item.settings.get("field_descriptions", {}).items():
+                            if (run.mapping or {}).get(key, key) == name:
+                                field["description"] = detail
                     state = "needs_input" if run.missing and item.settings else "dify_binding"
                 raise PermissionError
             if object_key:

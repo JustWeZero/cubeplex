@@ -228,6 +228,10 @@
     "required": "必填",
     "optional": "选填",
     "maxLength": "最大长度",
+    "fieldHint": "字段说明",
+    "added": "新增字段",
+    "removed": "已移除字段",
+    "changed": "字段有变动",
     "workflowHint": "保存并测试连接以读取 Workflow 字段。映射留空沿用远端名称。",
     "invalidConnection": "请核对地址、密钥、权限和证书。",
     "authentication_failed": "认证失败",
@@ -2235,6 +2239,7 @@
     "summary": "汇总",
     "received": "已收到成果",
     "delivery": {
+      "workflowEvents": "工作流事件",
       "destination": "连接地址或证书",
       "credential": "凭据",
       "identity": "远端身份",

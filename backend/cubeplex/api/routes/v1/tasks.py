@@ -109,6 +109,9 @@ async def external_status(task_id: str, ctx: Member) -> dict[str, Any]:
             "state": op.state,
             "remote_id_received": op.remote_id is not None,
         }
+        for key in ("workflow_events", "input_sources"):
+            if key in (op.delivery or {}):
+                evidence[key] = (op.delivery or {})[key]
         evidence.update(verification(op))
         if op.state in ("target_changed", "needs_input"):
             evidence.update(await summary(scope, attempt, op))

@@ -99,6 +99,11 @@ class RoleRepository(ScopedRepository[AgentDefinition]):
             return {}
         fields = check["capabilities"].get("user_input_form", [])
         constraints = workflow_constraints(fields, connection.settings.get("input_mapping", {}))
+        mapping = connection.settings.get("input_mapping", {})
+        for remote, description in connection.settings.get("field_descriptions", {}).items():
+            local = mapping.get(remote, remote)
+            if local in constraints:
+                constraints[local]["description"] = description
         return {"input_fields": list(constraints), "input_constraints": constraints}
 
     async def published(

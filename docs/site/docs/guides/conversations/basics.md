@@ -295,6 +295,12 @@ Use the HTTPS API address of a self-hosted Dify deployment, for example `https:/
 
 Before submission, the worker checks `GET /info` and `GET /parameters`. Dify file inputs are unsupported.
 
+Test a Workflow connection again to compare its fields with the previous check. The editor marks added, changed and removed fields. Map remote names to local fields, add descriptions for missing inputs, then save and test again.
+
+Before sending, the worker checks required fields and types. A number can be `0` and a checkbox can be `false`. The supervisor can select individual values from authorized results in the same goal. The worker checks these sources again before submission and records the recipient and field origins in the task’s external status. Supply any remaining required fields in the task.
+
+Expand **Workflow events** to see the latest 512 public events, including node IDs, status and elapsed time when supplied. Times show when CubePlex received each event. If Dify sends no node events, no node progress appears. The final result retains the structured Workflow output.
+
 | Binding | Published app | Input and result |
 | --- | --- | --- |
 | `workflow` | Workflow | Map remote names to local names, e.g. `{"question":"query","limit":"n"}`. Unmapped names stay unchanged. `query` defaults to the message. Send `{"n":0}` in `inputs`. Text, numbers, booleans and options must match the current form. Unknown fields, invalid types, lengths or options block `/workflows/run`. |
@@ -320,6 +326,10 @@ Configure an isolated `multi_agent.broker_url` and run `uv run pytest tests/e2e/
 The test starts its own worker. It checks that CubePlex refuses and audits an unsupported attachment locally, then sends four commands. It assembles the three parts of `/stream`, continues with `/long` in the same A2A context under a new task ID and reads the long result by reference. It also checks rejection with `/error` and cancels `/delay 30` as soon as the remote task ID arrives. This verifies protocol continuity without relying on model memory.
 
 ### Use Hermes on an isolated network
+
+For a follow-up, pass the completed task's `continue_task_id` under the same goal, user and connection. CubePlex starts a fresh session for an independent goal or when the gateway does not advertise `X-Hermes-Session-Id` as its continuity header.
+
+Check `GET /tasks/{task_id}/external` in the workspace API. After acceptance, `workflow_events` records the wait and elapsed milliseconds. Gateways advertising tool progress over SSE also show tool starts and completions without arguments or drafts. If the stream drops, CubePlex queries the original run ID and checks the session before delivering the result. A stop acknowledgment alone does not confirm cancellation.
 
 Run the [Hermes API Server](https://hermesagent.com/docs/user-guide/features/api-server) as a separate process. The Desktop app alone does not guarantee that the Runs API is listening. For offline use, point Hermes and its auxiliary models at local providers, disable network tools and cloud fallbacks, and block outbound internet access. A loopback gateway can still use a cloud model if its profile allows it.
 
