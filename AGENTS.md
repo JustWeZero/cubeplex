@@ -244,3 +244,17 @@ re-running.
   other dead code, don't delete it.
 - No backwards-compat shims unless asked — project not publicly shipped; cut
   over cleanly.
+
+## Agent skills
+
+### Issue tracker
+
+Use GitHub Issues on the fork. See `docs/agents/issue-tracker.md` when available locally.
+
+### Triage labels
+
+Use the five default triage roles. See `docs/agents/triage-labels.md` when available locally.
+
+### Domain docs
+
+Use the single-context glossary and ADRs. See `docs/agents/domain.md` when available locally.
