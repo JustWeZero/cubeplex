@@ -123,11 +123,24 @@ def accepts_input(parameters: dict[str, Any], kind: str, run: Run) -> bool:
         if not valid_input(widget, spec, values[key]):
             return False
         result[name] = values[key]
-    if mapping.keys() - seen or run.inputs.keys() - set(mapping.values()):
+    if mapping.keys() - seen:
         return False
+    # A supervisor may supply the same value as both task text and a result reference.
+    # Keep the reference for provenance, but never override a conflicting binding.
+    redundant = run.inputs.keys() - set(mapping.values())
+    for name in redundant:
+        if (
+            run.mapping is None
+            or mapping.get(name) != "query"
+            or run.inputs[name] != run.text
+            or result.get(name) != run.text
+        ):
+            return False
     if missing:
         run.missing = missing
         return False
+    if redundant:
+        run.mapping = {**mapping, **{name: name for name in redundant}}
     run.validated = result
     return True
 

@@ -291,3 +291,19 @@ async def test_chatflow_never_publishes_reasoning_alone(answer: str) -> None:
     ) as client:
         with pytest.raises(ValueError):
             await dify.execute(client, "chatflow", Run("query", "op"))
+
+
+@pytest.mark.parametrize("kind", ["workflow", "chatflow"])
+def test_query_mapping_accepts_only_an_identical_redundant_result_field(kind: str) -> None:
+    form = {"user_input_form": [{"text-input": {"variable": "code", "required": True}}]}
+    mapping = {"code": "query"}
+    run = Run("verified", "op", mapping=mapping, inputs={"code": "verified"})
+    assert dify.accepts_input(form, kind, run)
+    assert run.validated == {"code": "verified"}
+    assert run.mapping == {"code": "code"}  # Preserve the delivered field as the source.
+    assert mapping == {"code": "query"}
+
+    for inputs in ({"code": "other"}, {"unmapped": "verified"}):
+        rejected = Run("verified", "op", mapping=mapping, inputs=inputs)
+        assert not dify.accepts_input(form, kind, rejected)
+        assert rejected.validated is None
