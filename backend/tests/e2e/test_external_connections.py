@@ -47,8 +47,13 @@ async def test_manage_connection(
         updated = await admin.patch(url, json={"api_key": "secret2", "enabled": True})
         assert updated.json()["last_check"] is None and "secret2" not in updated.text
         route.respond(json={"mode": "workflow"})
-        network.get("http://10.2.3.4/v1/parameters").respond(json={"user_input_form": []})
+        parameters = network.get("http://10.2.3.4/v1/parameters")
+        parameters.respond(json={"user_input_form": []})
+        await admin.post(url + "/check")
+        field = {"number": {"variable": "amount", "required": True}}
+        parameters.respond(json={"user_input_form": [field]})
         checked = (await admin.post(url + "/check")).json()
+        assert checked["capabilities"]["form_changes"] == {"amount": "added"}
         assert checked["revision"] == 2 and checked["capabilities"]["mode"] == "workflow"
         assert route.calls.last.request.headers["Authorization"] == "Bearer secret2"
     assert (await admin.get(url)).json()["last_check"] == checked

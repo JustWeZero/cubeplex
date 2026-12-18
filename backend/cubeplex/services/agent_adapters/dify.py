@@ -153,6 +153,22 @@ def _visible_answer(text: str) -> str:
     return "".join(visible).strip()
 
 
+def public_event(event: str, data: Any) -> dict[str, Any]:
+    result: dict[str, Any] = {"event": event}
+    if not isinstance(data, dict):
+        return result
+    node = data.get("node_id")
+    if event.startswith("node_") and isinstance(node, str) and re.fullmatch(r"[\w-]{1,100}", node):
+        result["node_id"] = node
+    status = data.get("status")
+    if status in ("running", "succeeded", "failed", "stopped", "partial-succeeded", "exception"):
+        result["status"] = status
+    elapsed = data.get("elapsed_time")
+    if type(elapsed) in (int, float) and 0 <= elapsed <= 86400 * 365:
+        result["elapsed_ms"] = round(elapsed * 1000)
+    return result
+
+
 async def execute(client: httpx.AsyncClient, kind: str, run: Run) -> str:
     body: dict[str, Any] = {"response_mode": "streaming", "user": run.actor or run.operation}
     if kind == "workflow":
@@ -181,6 +197,11 @@ async def execute(client: httpx.AsyncClient, kind: str, run: Run) -> str:
             if item.get("task_id") is not None:
                 await run.accept(item["task_id"])
             event = item.get("event")
+            if kind == "workflow" and run.on_progress and event in (
+                "workflow_started", "workflow_finished", "node_started", "node_finished",
+                "node_failed", "node_exception", "error",
+            ):
+                await run.on_progress(public_event(event, item.get("data")))
             if kind != "workflow":
                 if "conversation_id" in item or event == "message_end":
                     session = match_identifier(session, item.get("conversation_id"))

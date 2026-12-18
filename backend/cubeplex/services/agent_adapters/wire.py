@@ -83,6 +83,7 @@ class Run:
     stream_events: bool = False
     stoppable: bool = False
     a2a_rpc: bool = False
+    on_progress: Callable[[dict[str, Any]], Awaitable[None]] | None = None
     on_started: Callable[[str], Awaitable[None]] | None = None
 
     async def accept(self, value: object) -> str:
