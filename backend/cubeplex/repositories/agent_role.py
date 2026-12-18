@@ -92,7 +92,7 @@ class RoleRepository(ScopedRepository[AgentDefinition]):
         connection = await connections.authorized(connection_id, actor)
         check = connection.last_check or {}
         if (
-            connection.settings["kind"] != "workflow"
+            connection.settings["kind"] not in ("workflow", "chatflow")
             or check.get("revision") != connection.revision
             or not check.get("reachable")
         ):

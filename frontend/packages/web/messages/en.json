@@ -223,7 +223,7 @@
     "added": "Field added",
     "removed": "Field removed",
     "changed": "Field changed",
-    "workflowHint": "Save and test this connection to read Workflow fields. Leave a mapping blank to use the remote name.",
+    "workflowHint": "Save and test this connection to read the app’s input fields. Leave a mapping blank to use the remote name.",
     "invalidConnection": "Check the URL, key, access settings and certificate.",
     "authentication_failed": "Authentication failed",
     "forbidden_address": "Address denied",

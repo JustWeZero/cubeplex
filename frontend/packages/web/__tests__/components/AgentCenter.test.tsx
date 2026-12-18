@@ -112,7 +112,7 @@ it.each([
   },
 )
 
-it('maps Workflow fields without resending a saved key or starting a remote run', async () => {
+it.each(['workflow', 'chatflow'])('maps %s fields without sending saved keys', async (kind) => {
   const { OrganizationAgents } = await import('@/components/agents/AgentCenter')
   const writes: [string, string, unknown][] = []
   vi.stubGlobal('matchMedia', () => ({
@@ -129,7 +129,7 @@ it('maps Workflow fields without resending a saved key or starting a remote run'
         {
           id: 'conn',
           name: 'Planner',
-          kind: 'workflow',
+          kind,
           endpoint: 'https://private/v1',
           timeout_seconds: 20,
           description: 'Plan',
@@ -165,7 +165,7 @@ it('maps Workflow fields without resending a saved key or starting a remote run'
   fireEvent.change(await screen.findByLabelText(/department.*Sales.*Research/), {
     target: { value: 'team' },
   })
-  fireEvent.change(screen.getByLabelText('Field description ¡¤ department'), {
+  fireEvent.change(screen.getByLabelText('Field description Â· department'), {
     target: { value: 'Employee team' },
   })
   expect(screen.getByText(/task$/)).toBeTruthy()

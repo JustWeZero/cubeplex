@@ -238,7 +238,7 @@ JSON-RPC 适配器仅接受文本。使用 `HTTP+JSON` 时，若 `allow_attachme
 
 发送前检查 `GET /info` 和 `GET /parameters`。不支持 Dify 文件输入。
 
-再次测试 Workflow 连接可对比上一次检查的表单。编辑器会标出新增、变更和移除的字段。将远端名称映射到本地字段，补充缺失输入的字段说明后，保存并重新测试。
+再次测试 Workflow 或 Chatflow 连接可对比上一次检查的表单。编辑器会标出新增、变更和移除的字段。将远端名称映射到本地字段，补充缺失输入的字段说明后，保存并重新测试。
 
 发送前，执行器检查必填项和类型。数字可以是 `0`，复选框可以是 `false`。主智能体可从同一目标下已获授权的结果中选取单个原值。执行器会在提交前复核来源，并在任务的外部状态中记录接收者和各字段来源。仍缺少的必填项可在任务中补充。
 
@@ -247,10 +247,10 @@ JSON-RPC 适配器仅接受文本。使用 `HTTP+JSON` 时，若 `allow_attachme
 | 绑定类型 | 已发布应用 | 输入和结果 |
 | --- | --- | --- |
 | `workflow` | Workflow | 从远端名映射到本地名，例如 `{"question":"query","limit":"n"}`，未映射时保留原名。`query` 默认使用消息正文，在 `inputs` 中传入 `{"n":0}`。支持文本、数字、布尔和枚举。未知字段、类型、长度或选项与当前表单不符时阻止调用 `/workflows/run`。|
-| `chatflow` | Chatflow（`advanced-chat`） | 向 `/chat-messages` 发送问题。如果启动了工作流，Worker 会等到回答完成且工作流成功结束。 |
+| `chatflow` | Chatflow（`advanced-chat`） | 向 `/chat-messages` 发送委派问题（`query`）和校验通过的自定义字段（`inputs`）。如果启动了工作流，Worker 会等到回答完成且工作流成功结束。 |
 | `agent` | 新版 Agent（`agent`） | 使用 `/chat-messages`，用最后的完整回答替换流式片段。 |
 
-两种对话应用均可在成功回复后用 `continue_task_id` 续聊，Worker 会沿用远端用户和会话。即使 HTTP 状态为 200，仍可能出现[流内错误](https://docs.dify.ai/en/api-reference/guides/streaming)。流中断或仅收到停止回执时，远端状态保留为 `unknown`，不会发布不完整的回答。
+两种对话应用均可在成功回复后用 `continue_task_id` 续聊，Worker 会沿用远端用户和会话。独立委派即使任务同名也会新建会话。展开**工作流事件**可查看节点、远端报告的工具启动和回答进度。卡片隐藏工具参数、草稿和思考片段，只展示替换后的最终答复。即使 HTTP 状态为 200，仍可能出现[流内错误](https://docs.dify.ai/en/api-reference/guides/streaming)。流中断或仅收到停止回执时，远端状态保留为 `unknown`，不会发布不完整的回答。
 
 查看外部任务状态中的可选字段 `reason`。遇到 `dify_credentials` 时检查应用密钥和 Dify 访问限制，遇到 `dify_binding` 时检查 API 地址、应用模式、输入名称、必填字段及长度。遇到 `dify_quota` 时检查 Dify 和模型供应商的配额，遇到 `dify_concurrency` 时检查当前负载。遇到 `dify_provider`、`dify_model` 或 `dify_completion` 时检查已发布应用的模型设置。API 仅返回可识别的 [Dify 错误](https://docs.dify.ai/en/api-reference/guides/errors)类别，详细原因请查阅服务方的运行记录。
 

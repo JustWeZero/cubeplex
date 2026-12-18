@@ -214,7 +214,7 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                 if item.kind == "hermes" and not run.session:
                     # Pin the fresh session before transmission for crash recovery.
                     op.previous_id = op.remote_session = None
-                if item.kind == "workflow":
+                if item.kind in ("workflow", "chatflow"):
                     sources = await workflow_sources(scope, task, attempt, op, run)
                     op.delivery = {
                         **(op.delivery or {}),

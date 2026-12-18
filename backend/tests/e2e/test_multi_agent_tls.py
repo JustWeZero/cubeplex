@@ -339,6 +339,7 @@ async def test_connection_checks(endpoint: Endpoint, monkeypatch: pytest.MonkeyP
     assert (await check_connection(settings, "synthetic", 4, 1))["error"] == "connection_failed"
     assert endpoint.paths == [
         "/v1/info",
+        "/v1/parameters",
         "/v1/.well-known/agent-card.json",
         "/v1/capabilities",
         "/redirect/info",
