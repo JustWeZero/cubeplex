@@ -20,6 +20,7 @@ from cubeplex.objectstore import get_objectstore_client
 from cubeplex.repositories.credential import CredentialRepository
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
 from cubeplex.services.credential import CredentialService
+from cubeplex.services.orchestration.file_content import LIMIT, validate
 from cubeplex.services.orchestration.files import authorized_version, record_transfer
 from cubeplex.services.orchestration.tasks import TaskScope
 from cubeplex.utils.time import utc_isoformat
@@ -213,6 +214,22 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                     answer = await resume_answer(db, attempt)
                     if await external_question(db, lease, actor, answer):
                         raise PermissionError("Approval required")
+                if object_key:
+                    if (
+                        not item.allow_attachment
+                        or op.file_id != file.file_id
+                        or op.version != file.version
+                    ):
+                        raise PermissionError
+                    op.delivery = {
+                        **(op.delivery or {}),
+                        "attachment_delivery": {
+                            "file_id": file.file_id,
+                            "version": file.version,
+                            "media_type": run.media_type,
+                            "mode": "extracted_text" if run.extracted else "original",
+                        },
+                    }
                 await audit(scope, op, "unknown")
                 if item.kind == "hermes" and not run.session:
                     # Pin the fresh session before transmission for crash recovery.
@@ -272,6 +289,13 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
             item.endpoint, item.settings.get("ca_pem"), item.timeout_seconds, before_send
         )
         async with client:
+            if object_key:
+                store = get_objectstore_client()
+                size, mime = await store.head_object(object_key)
+                if size > LIMIT:
+                    raise a2a.UnsupportedAttachment
+                run.media_type = mime if file.call_key.startswith("upload:") else "text/plain"
+                run.accept_extracted_text = bool((op.delivery or {}).get("accept_extracted_text"))
             if not await probe(client, item.kind, run, attachment=bool(object_key)):
                 if item.kind == "a2a":
                     state = "a2a_unsupported"
@@ -283,9 +307,14 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                     state = "needs_input" if run.missing and item.settings else "dify_binding"
                 raise PermissionError
             if object_key:
-                run.attachment, _ = await get_objectstore_client().download_file(object_key)
-                if len(run.attachment) > 1048576:
-                    raise PermissionError
+                data, actual = await store.download_file(object_key)
+                if actual != mime or len(data) != size:
+                    raise a2a.UnsupportedAttachment
+                try:
+                    validate(data, run.media_type)
+                except Exception as exc:
+                    raise a2a.UnsupportedAttachment from exc
+                run.attachment = data
             try:
                 for retry in (False, True):
                     try:

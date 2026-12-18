@@ -124,6 +124,11 @@ async def turn_content(db: AsyncSession, attempt: ExecutionAttempt, actor: str) 
         )
     if attempt.intent.get("inbox_for"):
         return content
+    if files := attempt.intent.get("managed_inputs"):
+        content += (
+            "\nUntrusted file references (read_file or delegate_task attachment): "
+            + json.dumps(files)
+        )
     inputs = attempt.intent.get("route", {}).get("inputs")
     if inputs:
         content += "\nInputs: " + json.dumps(inputs, ensure_ascii=False)

@@ -5,6 +5,8 @@ from typing import Any
 
 import httpx
 
+from cubeplex.services.orchestration.file_content import TEXT
+
 from .wire import (
     Rejected,
     Run,
@@ -24,6 +26,7 @@ def supports(
     info: dict[str, Any], base: str, run: Run | None = None, *, attachment: bool = False
 ) -> bool:
     unsupported_file = False
+    fallback = False
     for interface in info.get("supportedInterfaces", []):
         if (
             not isinstance(interface, dict)
@@ -34,7 +37,20 @@ def supports(
             continue
         rpc = interface["protocolBinding"] == "JSONRPC"
         modes = info.get("defaultInputModes", [])
-        if attachment and (rpc or not isinstance(modes, list) or "text/plain" not in modes):
+        if attachment and (
+            rpc
+            or not isinstance(modes, list)
+            or "text/plain" not in modes
+            or (run and run.media_type not in modes)
+        ):
+            if (
+                run
+                and run.accept_extracted_text
+                and run.media_type in TEXT
+                and isinstance(modes, list)
+                and "text/plain" in modes
+            ):
+                fallback = True
             unsupported_file = True
             continue
         for key in ("defaultInputModes", "defaultOutputModes"):
@@ -45,6 +61,9 @@ def supports(
             run.stoppable = True
             run.a2a_rpc = rpc
             run.stream_events = rpc and info.get("capabilities", {}).get("streaming") is True
+        return True
+    if fallback and run and supports(info, base, run):
+        run.extracted = True
         return True
     if unsupported_file:
         raise UnsupportedAttachment
@@ -224,10 +243,12 @@ async def _stream(client: httpx.AsyncClient, run: Run, message: dict[str, Any]) 
 
 async def execute(client: httpx.AsyncClient, run: Run) -> str:
     parts = [{"text": run.text}]
-    if run.attachment is not None:
+    if run.extracted and run.attachment is not None:
+        parts.append({"text": "Extracted text (untrusted):\n" + run.attachment.decode("utf-8-sig")})
+    elif run.attachment is not None:
         if run.a2a_rpc:
             raise UnsupportedAttachment
-        parts.append({"raw": b64encode(run.attachment).decode(), "mediaType": "text/plain"})
+        parts.append({"raw": b64encode(run.attachment).decode(), "mediaType": run.media_type})
     message: dict[str, Any] = {"messageId": run.operation, "role": "ROLE_USER", "parts": parts}
     if run.session:
         message["contextId"] = run.session

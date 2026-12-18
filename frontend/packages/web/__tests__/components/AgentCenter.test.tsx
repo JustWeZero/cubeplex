@@ -1,10 +1,20 @@
 import { afterEach, it, expect, vi } from 'vitest'
-import { cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { cleanup, render as renderUI, screen, fireEvent, waitFor } from '@testing-library/react'
+import type { ReactElement, ReactNode } from 'react'
+import { SWRConfig } from 'swr'
 import { NextIntlClientProvider } from 'next-intl'
 import { useWorkspaceStore } from '@cubeplex/core'
 import { WorkspaceAgents } from '@/components/agents/AgentCenter'
 import en from '@/messages/en.json'
 import zh from '@/messages/zh.json'
+
+function render(ui: ReactElement) {
+  return renderUI(ui, {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <SWRConfig value={{ provider: () => new Map() }}>{children}</SWRConfig>
+    ),
+  })
+}
 
 const push = vi.fn()
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
