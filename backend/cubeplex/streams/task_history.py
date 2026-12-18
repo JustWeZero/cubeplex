@@ -96,6 +96,7 @@ async def timeline(
             .order_by(col(ConversationEvent.durable_seq))
         )
         items: list[dict[str, Any]] = []
+        outputs: dict[str, Any] = {}
         cursor = after
         while True:
             batch = (
@@ -128,7 +129,9 @@ async def timeline(
                         continue
                     data.update(delivery)
                 if "result_ref" in event.data:
-                    if await current_result(session, task, event):
+                    if envelope := await current_result(session, task, event):
+                        if limit is None:
+                            outputs[str(task.result_ref)] = envelope.get("data")
                         data["result_ref"] = task.result_ref
                     else:
                         complete = False
@@ -170,6 +173,26 @@ async def timeline(
         if limit is not None:
             return page
         replay = reconstruct(page)
+        # Only attempts already visible at this cursor can supply input or version.
+        nodes = {n["attempt_id"]: n.copy() for n in replay["nodes"]}
+        runs = await session.execute(
+            select(ExecutionAttempt, AgentRevision)
+            .outerjoin(
+                AgentRevision,
+                col(AgentRevision.id) == col(ExecutionAttempt.intent)["revision_id"].as_string(),
+            )
+            .where(col(ExecutionAttempt.id).in_(nodes.keys()))
+        )
+        for run, revision in runs:
+            node = nodes[run.id]
+            node.update(agent_id=run.agent_id, version=run.agent_version)
+            if revision and revision.agent_id == run.definition_id:
+                node.update(name=revision.snapshot.get("name"), version=revision.version)
+            if not run.intent.get("inbox_for"):
+                node["input"] = run.intent.get("content")
+            if node.get("result_ref") in outputs:
+                node["output"] = outputs[node["result_ref"]]
+        replay["nodes"] = list(nodes.values())
         if include_candidates:
             initial = next(
                 (e for e in items if e["task_id"] == root and e["type"] == "run_queued"), None

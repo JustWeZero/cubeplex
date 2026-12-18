@@ -33,6 +33,7 @@ import type {
 } from '@cubeplex/core'
 import { toast } from 'sonner'
 import { Loader2 } from 'lucide-react'
+import { ExecutionReplay } from './ExecutionReplay'
 import { ExecutionCard, executionHistory } from './ExecutionCard'
 import { UserMessage } from './UserMessage'
 import { SenderBadge } from './SenderBadge'
@@ -294,7 +295,7 @@ export function MessageList({
     contextTokens,
   } = useMessages(conversationId)
   const hasMoreOlder = useMessageStore((s) => s.hasMoreByConv[conversationId] ?? false)
-  const { messages, cards, detached, receipts } = useMemo(
+  const { messages, cards, detached, receipts, replayRoots } = useMemo(
     () => executionHistory(history, execution, hasMoreOlder),
     [history, execution, hasMoreOlder],
   )
@@ -868,6 +869,7 @@ export function MessageList({
             {historyRows.map((row) => {
               if (row.kind === 'assistant-run') {
                 const msg = row.merged
+                const replayRoot = row.messages.map((m) => replayRoots.get(m.id)).find(Boolean)
                 const anchor = anchorByMessageId.get(msg.id)
                 const isAnchor =
                   anchor !== undefined &&
@@ -925,6 +927,13 @@ export function MessageList({
                           contextTokens={isLastRun ? contextTokens : null}
                           pendingConfirmMap={pendingConfirmMap}
                           onSandboxConfirm={handleSandboxConfirm}
+                        />
+                      )}
+                      {workspaceId && replayRoot && (
+                        <ExecutionReplay
+                          key={JSON.stringify([workspaceId, conversationId, replayRoot])}
+                          workspaceId={workspaceId}
+                          root={replayRoot}
                         />
                       )}
                     </div>
