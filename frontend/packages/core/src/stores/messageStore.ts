@@ -2258,6 +2258,7 @@ function executionSnapshot(
   return {
     cursor,
     roots,
+    receivedAt: Date.now(),
     links: bootstrap.links,
     tasks: bootstrap.tasks,
     active_runs: runs,

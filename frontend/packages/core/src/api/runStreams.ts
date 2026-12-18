@@ -70,6 +70,7 @@ export interface ExecutionTask {
   inbox_summary?: boolean
   autonomous?: boolean
   external?: boolean
+  timing_live_seconds?: number
   timing?: { queue: number; execution: number; waiting: number; remaining: number } | null
   pause_reason?:
     | 'queue_timeout'
@@ -160,6 +161,7 @@ export async function submitTaskAction(
 }
 
 export interface ExecutionSnapshot {
+  receivedAt?: number
   links?: ExecutionLink[]
   tasks?: ExecutionTask[]
   cursor: string
