@@ -70,7 +70,7 @@ COPY --from=builder --chown=cubeplex:cubeplex /app/packages/web/public ./package
 # Rewrites the baked /api/* proxy destination with the runtime CUBEPLEX_API_URL
 # on start (Next bakes rewrites() at build time — see the script).
 COPY --chown=cubeplex:cubeplex deploy/images/frontend/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+RUN sed -i 's/\r$//' /entrypoint.sh && chmod +x /entrypoint.sh
 
 USER cubeplex
 

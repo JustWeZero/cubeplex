@@ -58,7 +58,13 @@ RUN pip install uv
 RUN python -m venv /app/.venv
 ENV PATH=/app/.venv/bin:$PATH
 
-COPY backend/pyproject.toml backend/uv.lock backend/requirements-frozen.txt ./
+# Compose can start from a clean checkout. Keep the host export for release/mirror builds.
+ARG EXPORT_LOCK=false
+COPY backend/pyproject.toml backend/uv.lock backend/requirements-frozen.tx[t] ./
+RUN if [ "$EXPORT_LOCK" = true ]; then \
+      uv export --frozen --no-hashes --no-dev --no-editable --no-emit-project \
+        > requirements-frozen.txt; \
+    fi
 RUN uv pip install -r requirements-frozen.txt
 
 COPY backend/cubeplex ./cubeplex
@@ -109,6 +115,13 @@ COPY --from=builder --chown=cubeplex:cubeplex /app /app
 # this is simpler and survives `--read-only-root-filesystem` callers.
 RUN mkdir -p /app/logs /app/cubeloop-traces /app/skills_cache \
     && chown -R cubeplex:cubeplex /app/logs /app/cubeloop-traces /app/skills_cache
+
+# The single-host installer generates these files after Compose creates containers.
+ARG MOUNT_SETTINGS=false
+RUN if [ "$MOUNT_SETTINGS" = true ]; then \
+      ln -s /settings/config.production.local.yaml /app/config.production.local.yaml && \
+      ln -s /settings/config.production.secrets.yaml /app/config.production.secrets.yaml; \
+    fi
 
 USER cubeplex
 

@@ -1,0 +1,3 @@
+name: cubeplex-arm64
+include:
+  - docker-compose-arm64.yaml
