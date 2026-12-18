@@ -75,7 +75,14 @@ export function executionHistory(
       receipts.add(link.result_attempt_id)
     }
   }
-  return { messages, cards, detached, receipts }
+  const answers = new Map<string, string>()
+  for (const message of messages) {
+    if (message.role !== 'assistant' || !message.run_id) continue
+    const task = runs.get(message.run_id)
+    if (task && !inProgress(task)) answers.set(task.root_task_id ?? task.task_id, message.id)
+  }
+  const replayRoots = new Map([...answers].map(([root, id]) => [id, root]))
+  return { messages, cards, detached, receipts, replayRoots }
 }
 
 interface Props {

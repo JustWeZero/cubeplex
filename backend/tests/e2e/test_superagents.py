@@ -674,6 +674,13 @@ async def test_direct_supervisor_delegates_to_workspace_preset(
             if event["attempt_id"] == queued["attempt_id"]
         )
         replay = task_url + "/replay"
+        recorded_calls = list(calls)
+        first = next(e for e in history["items"] if e["task_id"] == child["task_id"])
+        early = (await member.get(replay, params={"at": first["sequence"]})).json()
+        worker_step = next(n for n in early["nodes"] if n["task_id"] == child["task_id"])
+        assert worker_step["name"] == "Warehouse"
+        assert worker_step["input"] == "count stock" and worker_step["version"] == 1
+        assert "17 units" not in str(early) and "Available: 17" not in str(early)
         before = (await member.get(replay, params={"at": start - 1})).json()
         assert before["history_complete"] and queued["attempt_id"] not in str(before)
         resumed = (await member.get(replay, params={"at": start})).json()
@@ -683,6 +690,9 @@ async def test_direct_supervisor_delegates_to_workspace_preset(
         assert final["result_ref"] not in str(resumed)
         latest = (await member.get(replay)).json()
         assert latest["history_complete"] and final["result_ref"] in str(latest)
+        assert "Available: 17" in str(latest) and "17 units" in str(latest)
+        assert calls == recorded_calls
+        assert (await member.get(task_url + "/timeline")).json() == history
         assert (await member.get(path + "/results/" + final["result_ref"])).json()[
             "data"
         ] == "Available: 17"

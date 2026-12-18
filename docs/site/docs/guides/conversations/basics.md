@@ -247,6 +247,10 @@ Under `/api/v1/ws/{workspace_id}/conversations/{cid}`, request `GET /graph` for 
 
 Under `/api/v1/ws/{workspace_id}/tasks/{root_task_id}`, use `GET /timeline` to read committed events. Keep the first page's `through` and pass `next_cursor` as `after` for each following page. The default page size is 100 and the maximum is 500. Keep the live stream cursor separate. A gap can mean an event was filtered out. For a 409 response, refresh the snapshot and start again.
 
+Choose **Replay execution** below a final reply. Select a recorded event, drag the timeline or step backward and forward. Select a task to inspect its input, agent version and any output already available at that point. Playback starts paused. Choose 0.5×, 1×, 2× or 4×. **Skip long waits** shortens gaps over three seconds to one second before applying the speed. The elapsed times always show the original recording.
+
+Replay shows participants by default. **Include unused candidates** adds only candidates recorded at the start that you can still access. Missing history is marked. Replay reads saved events without calling models or external services or repeating actions.
+
 `GET /replay?at=42` shows the state through sequence 42 without running the task again. Omit `at` for the latest state. Add `include_candidates=true` to see other candidates recorded when the task started that you can still access. Every request checks current access. If `history_complete` is false, part of the execution was not recorded or is no longer available.
 
 Multi-agent share links show only completed root answers that were available when shared and remain accessible to the creator. Internal activity and files without a verified producer and version stay private.

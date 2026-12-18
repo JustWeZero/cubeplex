@@ -2217,6 +2217,23 @@
   "workspacesPage": {
     "title": "Workspaces"
   },
+  "executionReplay": {
+    "title": "Replay execution",
+    "play": "Play",
+    "pause": "Pause",
+    "speed": "Playback speed",
+    "skip": "Skip long waits",
+    "candidates": "Include unused candidates",
+    "input": "Input",
+    "output": "Output",
+    "events": "Events",
+    "elapsed": "Elapsed",
+    "delegate": "Delegated",
+    "update": "Task update",
+    "receipt": "Message delivered",
+    "approval": "Approval requested",
+    "resolved": "Approval resolved"
+  },
   "executionTasks": {
     "title": "Live execution",
     "graph": "Graph",
