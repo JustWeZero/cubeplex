@@ -1,6 +1,8 @@
 <details>
   <summary>Python 3</summary>
   <pre data-client="python" data-label="python">import json, os, uuid
+from http.client import IncompleteRead
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 env = os.environ
@@ -18,22 +20,69 @@ cid = call("/conversations?multi_agent=true&amp;superagent_id=" + agent, "POST")
 path = "/conversations/" + cid
 body = {"client_message_id": str(uuid.uuid4()), "content": "Delegate a review of order A."}
 root = call(path + "/messages", "POST", body)["task_id"]
+task = "/tasks/" + root
+if env.get("CUBEPLEX_SUPPLEMENT"):
+    current = call(task)
+    extra = {"kind": "supplement", "content": env["CUBEPLEX_SUPPLEMENT"],
+             "client_message_id": str(uuid.uuid4()), "goal_revision": current["goal_revision"],
+             "attempt_id": current["attempt_id"]}
+    call(task + "/inputs", "POST", extra)
+
+def history():
+    page = call(task + "/timeline")
+    events = []
+    complete = True
+    through = page["through"]
+    while True:
+        complete = complete and page["history_complete"]
+        events.extend(page["items"])
+        if not page["has_more"]:
+            return complete, events
+        page = call(task + "/timeline?through=" + through + "&amp;after=" + page["next_cursor"])
+
+def wait(cursor):
+    stream = Request(ws + path + "/stream", headers={**headers, "Last-Event-ID": cursor})
+    try:
+        with urlopen(stream, timeout=30) as r:
+            for line in r:
+                if not line.startswith(b"data:"):
+                    continue
+                event = json.loads(line[5:])
+                if event["type"] == "access_revoked":
+                    raise PermissionError("Access revoked")
+                if event["type"] == "snapshot_required" or event.get("sequence"):
+                    return
+    except HTTPError as error:
+        if error.code != 409:
+            raise
+    except (URLError, ConnectionError, TimeoutError, IncompleteRead):
+        return
+
 snap = call(path + "/bootstrap")
 while True:
     tasks = [t for t in snap["tasks"] if t["root_task_id"] == root]
-    if not tasks:
-        raise RuntimeError("No visible tasks")
+    if not any(t["task_id"] == root for t in tasks):
+        raise RuntimeError("Root unavailable")
     if all(t["status"] in ("completed", "failed", "cancelled") for t in tasks):
+        try:
+            complete, events = history()
+        except HTTPError as error:
+            if error.code != 409:
+                raise
+            snap = call(path + "/bootstrap")
+            continue
+        print("history_complete", complete)
+        for event in events:
+            print(event["sequence"], event["task_id"], event["type"])
         for t in tasks:
             print(t["task_id"], t["status"])
-            if t["result_ref"]:
-                print(json.dumps(call("/results/" + t["result_ref"])))
+            if t["task_id"] == root:
+                print(t["business_status"], t["unmet_requirements"])
+            ref = t.get("final_result_ref") or t["result_ref"]
+            if ref:
+                print(json.dumps(call("/results/" + ref)))
         break
-    stream = Request(ws + path + "/stream", headers={**headers, "Last-Event-ID": snap["cursor"]})
-    with urlopen(stream, timeout=30) as r:
-        for line in r:
-            if line.startswith(b"data:") and json.loads(line[5:]).get("sequence"):
-                break
+    wait(snap["cursor"])
     snap = call(path + "/graph?root_task_id=" + root)</pre>
 </details>
 <details>

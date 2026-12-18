@@ -15,6 +15,30 @@
           "Roles may run in parallel. Keep instance_id and each attempt_id. A specialist can be "
           "addressed directly and permissions may hide a parent. A null parent cannot identify "
           "the Supervisor.") }}</p>
+  <h2>{{ t("核对自主目标交付", "Verify autonomous delivery") }}</h2>
+  <p>{{ t(
+    "两次决策间根任务仍为 running，attempt_id 可以改变。继续按受理时的 task_id 查询。"
+    "例如要求同时查价格和库存，价格已返回但库存失败并收尾。根任务 status 为 failed，"
+    "business_status 为 partial。读取 unmet_requirements，用 final_result_ref 查询成果。"
+    "在 Web 中打开同一会话的根任务，对照最终答复、缺口和原始成果。单个分支成功不能证明目标完成。",
+    "Between decisions the root stays running and attempt_id can change. Keep the admitted task_id. "
+    "For example, require both price and stock. If only price is available when work closes, "
+    "the root reports status failed and business_status partial. Read unmet_requirements and "
+    "fetch final_result_ref from the results endpoint. Compare the reply, gaps and original "
+    "result with the same root in the Web conversation. One successful branch cannot prove "
+    "completion.") }}</p>
+  {{ api("GET", task + "/timeline") }}
+  {{ api("GET", task + "/replay") }}
+  <p>{{ t(
+    "用根任务 ID 查询时间线。has_more 为真时固定首页 through，传 next_cursor 作为 after。"
+    "用事件 sequence 作为 replay 的 at 参数。权限过滤可能造成跳号。history_complete 为 false 时"
+    "标明历史不全，以当前任务和授权成果为准。用大于当前会话游标的 through 可复现 409，"
+    "丢弃旧分页，刷新快照后重读。撤权时清空缓存并停止读取。",
+    "Read the timeline by root task ID. While has_more, keep the first through and pass next_cursor "
+    "as after. Replay with at set to an event sequence. Filtering can skip numbers. If "
+    "history_complete is false, mark history incomplete and rely on current tasks and authorized "
+    "results. A through beyond the conversation cursor reproduces 409. Discard the pages, "
+    "refresh the snapshot and start over. On revocation clear cached data and stop reading.") }}</p>
   <h2>{{ t("跟踪委派和后续汇总", "Track delegation and follow-up summaries") }}</h2>
   <ul>
     <li><code>root_task_id</code>{{ t(" 将同一目标下的任务分组。可用它筛选任务图。",
