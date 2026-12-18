@@ -159,7 +159,11 @@ class ExternalConnections:
             before = {next(iter(f.values()))["variable"]: f for f in previous}
             after = {next(iter(f.values()))["variable"]: f for f in fields}
             result["capabilities"]["form_changes"] = {
-                name: "added" if name not in before else "removed" if name not in after else "changed"
+                name: "added"
+                if name not in before
+                else "removed"
+                if name not in after
+                else "changed"
                 for name in sorted(before.keys() | after.keys())
                 if before.get(name) != after.get(name)
             }

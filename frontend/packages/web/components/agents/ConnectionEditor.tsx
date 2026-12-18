@@ -35,7 +35,11 @@ interface Check {
     | 'connection_failed'
     | 'incompatible'
     | null
-  capabilities: { profile_verified?: boolean; user_input_form?: Record<string, Field>[] }
+  capabilities: {
+    form_changes?: Record<string, 'added' | 'removed' | 'changed'>
+    profile_verified?: boolean
+    user_input_form?: Record<string, Field>[]
+  }
 }
 export interface Connection extends Audience {
   id: string
@@ -47,6 +51,7 @@ export interface Connection extends Audience {
   ca_pem: string | null
   remote_profile: string | null
   timeout_seconds: number
+  field_descriptions?: Record<string, string>
   input_mapping: Record<string, string>
   last_check: Check | null
   revision: number
@@ -170,6 +175,16 @@ export function ConnectionEditor({
                 ca_pem: ca.trim() || null,
                 remote_profile: value('remote') || null,
                 input_mapping: mapping,
+                field_descriptions: checked
+                  ? fields.length
+                    ? Object.fromEntries(
+                        fields.flatMap(([, field], i) => {
+                          const hint = value('hint' + i)
+                          return hint ? [[field.variable, hint]] : []
+                        }),
+                      )
+                    : (c.field_descriptions ?? {})
+                  : {},
                 ...audience(form),
                 ...(key || (!same && kind === 'a2a') ? { api_key: key } : {}),
               })
@@ -258,20 +273,38 @@ export function ConnectionEditor({
             <legend>{t('mapping')}</legend>
             <p className="text-muted-foreground">{t('workflowHint')}</p>
             {checked &&
+              Object.entries(c.last_check?.capabilities.form_changes ?? {}).map(
+                ([name, change]) => (
+                  <p key={name}>
+                    {name} �� {t(change)}
+                  </p>
+                ),
+              )}
+            {checked &&
               fields.map(([type, f], i) => (
-                <label key={i}>
-                  {[
-                    f.variable,
-                    f.label,
-                    type,
-                    t(f.required ? 'required' : 'optional'),
-                    f.max_length && t('maxLength') + ' ' + f.max_length,
-                    Array.isArray(f.options) && f.options.join(', '),
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                  <Input name={'field' + i} defaultValue={c.input_mapping[f.variable] ?? ''} />
-                </label>
+                <div key={f.variable}>
+                  <label>
+                    {[
+                      f.variable,
+                      f.label,
+                      type,
+                      t(f.required ? 'required' : 'optional'),
+                      f.max_length && t('maxLength') + ' ' + f.max_length,
+                      Array.isArray(f.options) && f.options.join(', '),
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                    <Input name={'field' + i} defaultValue={c.input_mapping[f.variable] ?? ''} />
+                  </label>
+                  <label>
+                    {t('fieldHint')} �� {f.variable}
+                    <Input
+                      name={'hint' + i}
+                      maxLength={512}
+                      defaultValue={c.field_descriptions?.[f.variable] ?? ''}
+                    />
+                  </label>
+                </div>
               ))}
           </fieldset>
         )}

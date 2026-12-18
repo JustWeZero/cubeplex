@@ -295,6 +295,12 @@ Use the HTTPS API address of a self-hosted Dify deployment, for example `https:/
 
 Before submission, the worker checks `GET /info` and `GET /parameters`. Dify file inputs are unsupported.
 
+Test a Workflow connection again to compare its fields with the previous check. The editor marks added, changed and removed fields. Map remote names to local fields, add descriptions for missing inputs, then save and test again.
+
+Before sending, the worker checks required fields and types. A number can be `0` and a checkbox can be `false`. The supervisor can select individual values from authorized results in the same goal. The worker checks these sources again before submission and records the recipient and field origins in the task’s external status. Supply any remaining required fields in the task.
+
+Expand **Workflow events** to see the latest 512 public events, including node IDs, status and elapsed time when supplied. Times show when CubePlex received each event. If Dify sends no node events, no node progress appears. The final result retains the structured Workflow output.
+
 | Binding | Published app | Input and result |
 | --- | --- | --- |
 | `workflow` | Workflow | Map remote names to local names, e.g. `{"question":"query","limit":"n"}`. Unmapped names stay unchanged. `query` defaults to the message. Send `{"n":0}` in `inputs`. Text, numbers, booleans and options must match the current form. Unknown fields, invalid types, lengths or options block `/workflows/run`. |

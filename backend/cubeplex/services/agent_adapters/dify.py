@@ -197,9 +197,19 @@ async def execute(client: httpx.AsyncClient, kind: str, run: Run) -> str:
             if item.get("task_id") is not None:
                 await run.accept(item["task_id"])
             event = item.get("event")
-            if kind == "workflow" and run.on_progress and event in (
-                "workflow_started", "workflow_finished", "node_started", "node_finished",
-                "node_failed", "node_exception", "error",
+            if (
+                kind == "workflow"
+                and run.on_progress
+                and event
+                in (
+                    "workflow_started",
+                    "workflow_finished",
+                    "node_started",
+                    "node_finished",
+                    "node_failed",
+                    "node_exception",
+                    "error",
+                )
             ):
                 await run.on_progress(public_event(event, item.get("data")))
             if kind != "workflow":
