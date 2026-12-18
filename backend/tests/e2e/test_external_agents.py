@@ -330,7 +330,7 @@ async def test_jsonrpc_poll_uses_same_vault_credential(
             if missing_task:
                 return httpx.Response(404)
             task["status"] = {"state": "TASK_STATE_COMPLETED"}
-            task["artifacts"] = [{"parts": [{"text": "Echo: local"}]}]
+            task["artifacts"] = [{"artifactId": "response", "parts": [{"text": "Echo: local"}]}]
             result = task
         return httpx.Response(200, json={"jsonrpc": "2.0", "id": packet["id"], "result": result})
 
@@ -428,3 +428,87 @@ async def test_inbound_only_admits_explicit_members_and_roles(
     )
     assert (await member.get(card)).status_code == 404
     assert (await member.get(task_url)).status_code == 404
+
+
+async def test_a2a_invoice_and_draft(
+    four_layer_admin_and_member: Clients,
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    import secrets
+
+    import respx
+
+    from cubeplex.workers.step import execute_step
+
+    _, (member, ws, _) = four_layer_admin_and_member
+    endpoint = "http://10.2.3.5:9999"
+    role, _, parent, _ = await connected_worker(
+        four_layer_admin_and_member, monkeypatch, "a2a", endpoint
+    )
+    tasks = f"/api/v1/ws/{ws}/tasks/"
+    receipt = secrets.token_hex(8)
+    sent: list[dict[str, Any]] = []
+    answer = f"Invoice INV-55 verified for CNY 1680, receipt {receipt}"
+    draft = f"Draft only: {receipt}, CAL-3. Approved 3 × 480 = 1440, excess 1680 − 1440 = 240."
+    interface = {"url": endpoint, "protocolBinding": "HTTP+JSON", "protocolVersion": "1.0"}
+    card = {"supportedInterfaces": [interface], "defaultInputModes": ["text/plain"]}
+
+    def service(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content)["message"])
+        task = {
+            "id": f"task-{len(sent)}",
+            "contextId": "case-55",
+            "status": {"state": "TASK_STATE_COMPLETED"},
+            "artifacts": [
+                {"artifactId": "response", "parts": [{"text": answer if len(sent) == 1 else draft}]}
+            ],
+        }
+        return httpx.Response(200, json={"task": task})
+
+    previous = None
+    for goal, fields, expected in (
+        ("Is this invoice genuine and what amount was billed?", {"invoice": "INV-55"}, answer),
+        (
+            "Draft only. Do not send.",
+            {
+                "proof": receipt,
+                "calculation": "CAL-3",
+                "nights": 3,
+                "limit": 480,
+                "amount": 1680,
+                "send": False,
+                "fee": 0,
+            },
+            draft,
+        ),
+    ):
+        body = {
+            "client_message_id": goal,
+            "agent_id": role,
+            "content": goal,
+            "inputs": fields,
+            "continue_task_id": previous,
+        }
+        response = await member.post(tasks + parent["task_id"] + "/external", json=body)
+        assert response.is_success, response.text
+        child = response.json()
+        with respx.mock as network:
+            network.get(endpoint + "/.well-known/agent-card.json").respond(json=card)
+            network.post(endpoint + "/message:send").mock(side_effect=service)
+            await execute_step(await claim_external(session_factory, child))
+        previous = child["task_id"]
+        assert (await member.get(tasks + previous)).json()["result"] == expected
+        evidence = (await member.get(tasks + previous + "/external")).json()
+        assert evidence["state"] == "success"
+        assert len(sent[-1]["parts"]) == 1
+        payload = sent[-1]["parts"][0]["text"]
+        assert goal in payload and "private" not in payload
+        assert "input_sources" in evidence
+        assert json.loads(payload) == {
+            "goal": goal,
+            "fields": fields,
+            "sources": evidence["input_sources"],
+        }
+        assert set(evidence["input_sources"]) == set(fields)
+    assert len(sent) == 2 and sent[1]["contextId"] == "case-55"

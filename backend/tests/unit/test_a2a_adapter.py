@@ -24,7 +24,7 @@ async def test_a2a_records_the_remote_operation_before_waiting_for_output() -> N
             return httpx.Response(200, json={"task": task})
         assert accepted == ["remote"]
         task["status"] = {"state": "TASK_STATE_COMPLETED"}
-        task["artifacts"] = [{"parts": [{"text": "published"}]}]
+        task["artifacts"] = [{"artifactId": "response", "parts": [{"text": "published"}]}]
         return httpx.Response(200, json=task)
 
     async with httpx.AsyncClient(
@@ -107,6 +107,7 @@ async def test_a2a_stream_appends_text_by_artifact_and_requires_terminal_status(
             submitted + artifact("partial", append=False, last=False) + terminal,
             submitted + artifact("wrong", append=False, last=True, task_id="other") + terminal,
             submitted + artifact("missing", append=True, last=True) + terminal,
+            chunks + artifact("overwrite", append=False, last=True) + terminal,
             chunks + terminal.replace('"ctx"', '"other"'),
             chunks + terminal.replace('"op"', '"other"'),
             "data: " + "x" * 4194304,
@@ -230,3 +231,29 @@ async def test_followup_rejects_a_different_context(binding: str, reply: str) ->
     assert run.session == "original"
     if reply == "poll":
         assert run.remote_id == "remote"
+
+
+@pytest.mark.parametrize("ids", [[], [None], ["one", "one"]])
+async def test_a2a_recovery_requires_unambiguous_artifacts(ids: list[str | None]) -> None:
+    def read(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "id": "task",
+                "contextId": "case",
+                "status": {"state": "TASK_STATE_COMPLETED"},
+                "artifacts": [
+                    {"artifactId": key, "parts": [{"text": "unverified"}]} for key in ids
+                ],
+            },
+        )
+
+    async with httpx.AsyncClient(
+        base_url="https://service", transport=httpx.MockTransport(read)
+    ) as client:
+        with pytest.raises(ValueError):
+            await a2a.query(client, Run("", "operation", "case", "task"))
+
+
+def test_a2a_does_not_offer_text_to_an_image_only_agent() -> None:
+    assert not a2a.supports({**card(), "defaultInputModes": ["image/png"]}, "https://service")

@@ -159,6 +159,8 @@ Record the remote run count, call `POST /{id}/check` twice and confirm the count
 
 For outbound A2A, a successful Agent Card check confirms the interface. The remote service can still reject or fail a task. Dify Chatflow and Agent replies omit `<think>…</think>` blocks. Replies with unmatched tags or no visible answer are withheld.
 
+For A2A tasks, include the goal and constraints (such as “draft only, do not send”) in the assignment. When you select fields, CubePlex sends one text part with JSON keys `goal`, `fields` and `sources`. It omits conversation history. Check `input_sources` on the external operation and compare the returned receipt with the remote record. For a follow-up, supply `continue_task_id` from a successful task with a context on the same connection and task tree. Unsupported interfaces or text formats return `a2a_unsupported`. An interrupted stream or inconsistent task, context or artifact identity leaves the result unconfirmed. Query the existing task before resubmitting.
+
 ## SuperAgent models and environment
 
 Use [DeepSeek Flash](#register-deepseek-flash) to verify the connection. The saved model test streams a reply, requests an `echo` call with `ping`, sends the result back with the call ID and checks for a final text response. These requests use the provider’s API quota. Run the test again after changing credentials or model settings.

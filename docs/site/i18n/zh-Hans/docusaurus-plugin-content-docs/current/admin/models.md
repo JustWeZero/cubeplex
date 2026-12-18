@@ -159,6 +159,8 @@ CLIProxyAPI 的模型列表会与 CubePlex 自带的 models.dev 供应商快照�
 
 出站 A2A 的 Agent Card 检查通过仅表示接口匹配，远端仍可能拒绝任务或执行失败。Dify Chatflow 和 Agent 的回复会去除 `<think>…</think>` 思考段。标签不配对或没有可见答案时，系统不交付该回复。
 
+委派 A2A 任务时，在任务描述中写明目标与约束（例如“仅拟稿，不发送”）。选取字段后，CubePlex 发送一段 JSON 文本，包含 `goal`、`fields`、`sources`，不附带会话历史。可查看外部操作的 `input_sources`，并将回执与远端记录核对。连续追问时，填写同一任务树、同一连接下已有上下文的成功任务 ID（`continue_task_id`）。接口或文本格式不支持时会返回 `a2a_unsupported`。流中断或任务、上下文、产物身份不一致时，结果保持待核实，请先查询原任务再决定是否重提。
+
 ## SuperAgent 模型和环境变量
 
 用 [DeepSeek Flash](#接入-deepseek-flash) 验证连接。测试已保存的模型时，系统会获取流式回复，请求以 `ping` 为参数调用 `echo` 工具，携带调用 ID 回传结果，再检查模型是否返回最终文本。这些请求会消耗提供商的 API 额度。更换密钥或修改模型配置后，请重新测试。

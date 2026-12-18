@@ -1,5 +1,6 @@
 import asyncio
 from base64 import b64encode
+from collections.abc import Iterable
 from typing import Any
 
 import httpx
@@ -36,6 +37,10 @@ def supports(
         if attachment and (rpc or not isinstance(modes, list) or "text/plain" not in modes):
             unsupported_file = True
             continue
+        for key in ("defaultInputModes", "defaultOutputModes"):
+            formats = info.get(key, ["text/plain"])
+            if not isinstance(formats, list) or "text/plain" not in formats:
+                return False
         if run:
             run.stoppable = True
             run.a2a_rpc = rpc
@@ -94,7 +99,11 @@ async def cancel(client: httpx.AsyncClient, run: Run) -> bool:
         result = await _rpc(client, run, "CancelTask", {"id": remote})
     else:
         result = await document(client, f"tasks/{remote}:cancel", {})
-    return result.get("id") == remote and result["status"]["state"] == "TASK_STATE_CANCELED"
+    return (
+        result.get("id") == remote
+        and result.get("contextId") == run.session
+        and result["status"]["state"] == "TASK_STATE_CANCELED"
+    )
 
 
 def _text(parts: list[dict[str, Any]]) -> str:
@@ -135,7 +144,28 @@ def _completed(task: dict[str, Any], run: Run) -> bool:
 
 
 def _output(task: dict[str, Any]) -> str:
-    return _text([part for artifact in task["artifacts"] for part in artifact["parts"]])
+    outputs: dict[str, str] = {}
+    for artifact in task["artifacts"]:
+        key = identifier(artifact.get("artifactId"))
+        if key in outputs:
+            raise ValueError("Duplicate artifact")
+        outputs[key] = _text(artifact["parts"])
+    return _visible(outputs.values())
+
+
+def _visible(outputs: Iterable[str]) -> str:
+    value = "\n".join(outputs)
+    if not value.strip():
+        raise ValueError("Empty task output")
+    return value
+
+
+async def _accept(task: dict[str, Any], run: Run) -> None:
+    # Persist context and task together, even if the stream disconnects immediately.
+    if task.get("contextId") is None and run.session is None:
+        _completed(task, run)  # A refusal can precede context allocation.
+    run.session = match_identifier(run.session, task.get("contextId"))
+    await run.accept(task["id"])
 
 
 async def _stream(client: httpx.AsyncClient, run: Run, message: dict[str, Any]) -> str:
@@ -158,7 +188,7 @@ async def _stream(client: httpx.AsyncClient, run: Run, message: dict[str, Any]) 
                 return _reply(result["message"], run)
             if "task" in result and not run.remote_id:
                 task = result["task"]
-                await run.accept(task["id"])
+                await _accept(task, run)
                 if _completed(task, run):
                     return _output(task)
                 continue
@@ -175,13 +205,15 @@ async def _stream(client: httpx.AsyncClient, run: Run, message: dict[str, Any]) 
                     continue
                 if not artifacts or incomplete:
                     raise ValueError("Incomplete artifact")
-                return "\n".join("".join(chunks) for chunks in artifacts.values())
+                return _visible("".join(chunks) for chunks in artifacts.values())
             artifact = update["artifact"]
             key = identifier(artifact["artifactId"])
             if update.get("append") is True:
                 if key not in incomplete:
                     raise ValueError("Unexpected artifact continuation")
             else:
+                if key in artifacts:
+                    raise ValueError("Duplicate artifact start")
                 artifacts[key] = []
                 incomplete.add(key)
             artifacts[key].append(_text(artifact["parts"]))
@@ -209,7 +241,7 @@ async def execute(client: httpx.AsyncClient, run: Run) -> str:
     if "message" in result:
         return _reply(result["message"], run)
     task = result["task"]
-    await run.accept(task["id"])
+    await _accept(task, run)
     while not _completed(task, run):
         await asyncio.sleep(1)
         task = await read_task(client, run)

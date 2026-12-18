@@ -1,6 +1,7 @@
 """Worker-only dispatch. Never replay a possibly transmitted request."""
 
 import asyncio
+import json
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -167,6 +168,8 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
             if op.state != "unknown" or op.remote_id not in (None, remote_id):
                 raise PermissionError
             op.remote_id = remote_id
+            if adapter == "a2a":
+                op.remote_session = run.session
 
     async def progress(event: dict[str, Any]) -> None:
         async with async_session_maker.begin() as db:
@@ -214,6 +217,10 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                 if item.kind == "hermes" and not run.session:
                     # Pin the fresh session before transmission for crash recovery.
                     op.previous_id = op.remote_session = None
+                if item.kind == "a2a":
+                    sources = await workflow_sources(scope, task, attempt, op, run)
+                    if sources:
+                        op.delivery = {**(op.delivery or {}), "input_sources": sources}
                 if item.kind == "workflow":
                     sources = await workflow_sources(scope, task, attempt, op, run)
                     op.delivery = {
@@ -245,6 +252,14 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                 **(attempt.intent.get("route", {}).get("inputs") or {}),
                 **(op.delivery or {}).get("answers", {}),
             }
+            if item.kind == "a2a" and run.inputs:
+                run.validated = run.inputs
+                sources = await workflow_sources(scope, task, attempt, op, run)
+                run.text = json.dumps(
+                    {"goal": run.text, "fields": run.inputs, "sources": sources},
+                    ensure_ascii=False,
+                    allow_nan=False,
+                )
             object_key = None
             if op.file_id and op.version:
                 if item.kind != "a2a" or not item.allow_attachment:
@@ -258,6 +273,8 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
         )
         async with client:
             if not await probe(client, item.kind, run, attachment=bool(object_key)):
+                if item.kind == "a2a":
+                    state = "a2a_unsupported"
                 if item.kind in dify.MODES:
                     for name, field in run.missing.items():
                         for key, detail in item.settings.get("field_descriptions", {}).items():
@@ -372,6 +389,6 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
             await audit(scope, op, "success")
             task.result = op.output
             return False
-        if op.state in ("rejected", "denied", "unsupported_file"):
+        if op.state in ("rejected", "denied", "unsupported_file", "a2a_unsupported"):
             await audit(scope, op, "failed")
     raise RuntimeError("External result unavailable")
