@@ -2218,6 +2218,15 @@
     "title": "Workspaces"
   },
   "executionTasks": {
+    "goalUsage": "Goal usage",
+    "trialUsage": "Trial usage",
+    "unknownUsage": "Unknown",
+    "estimate": "Estimated",
+    "partialEstimate": "Partial estimate",
+    "ioTokens": "Input / output",
+    "cacheTokens": "Cache read / write",
+    "compaction": "Compaction",
+    "llm_call": "Inference",
     "title": "Live execution",
     "graph": "Graph",
     "list": "List",

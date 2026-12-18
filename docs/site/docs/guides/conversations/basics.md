@@ -243,6 +243,14 @@ Drag the divider or expand the panel. On narrow screens the panel fills the scre
 
 Under `/api/v1/ws/{workspace_id}/conversations/{cid}`, request `GET /graph` for tasks, instances, attempts, and links. Add `?root_task_id=…` to restrict the graph or use `GET /runs/{run_id}/graph` for the root containing a run. Resume `GET /stream` with the decimal `cursor` as `Last-Event-ID`. Apply a fresh graph on updates. Deduplicate by `event_id` and advance only after applying the update. Discard cached data and reload on HTTP 409, `snapshot_required` or an access change.
 
+### Check usage for a goal
+
+Open the task or agent graph to see elapsed time and the number of visible delegations. In the trial log, open the graph for the draft you ran. Trial usage stays separate from published runs.
+
+Workspace admins can expand goal usage for tasks they can access. Authorized trial admins can do the same in a trial. Each provider request has a separate entry, including retries, fallback models and context compaction. Reopening a graph or resubmitting the same message does not create a request. Progress updates do not call a model. The supervisor reads short summaries and references, and access is checked again when it retrieves a result.
+
+Estimates are grouped by currency. Cached tokens are excluded from regular input when the provider reports them separately. Missing usage, unavailable prices and unreported external costs appear as unknown. A partial estimate includes only calls with enough information to calculate a cost. It is not an invoice.
+
 ### Read an earlier point in a task
 
 Under `/api/v1/ws/{workspace_id}/tasks/{root_task_id}`, use `GET /timeline` to read committed events. Keep the first page's `through` and pass `next_cursor` as `after` for each following page. The default page size is 100 and the maximum is 500. Keep the live stream cursor separate. A gap can mean an event was filtered out. For a 409 response, refresh the snapshot and start again.
