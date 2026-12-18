@@ -102,6 +102,27 @@
       "The examples deliberately close the stream and reconnect using the refreshed graph cursor. "
       "They read the whole visible tree. For approvals, cancellation and retries see ") }}
       <a href="#guide/controls">{{ t("任务状态与审批", "Task states and approvals") }}</a>{{ t("。", ".") }}</p>
+    <h3>{{ t("补充或更改自主目标", "Update an autonomous goal") }}</h3>
+    {{ api("POST", task + "/inputs") }}
+    <p>{{ t(
+      "取受理响应的 task_id 作为根。GET 当前根任务，填入它的 goal_revision 和 attempt_id。"
+      "对尚未结束的自主目标，用 supplement 补充信息，或用 change_goal 替换目标并递增修订号。"
+      "再次发送普通消息会创建新目标。",
+      "Use the admission task_id as the root. GET that task for its current goal_revision and "
+      "attempt_id. On an active autonomous root use supplement to add context or change_goal to "
+      "replace the goal and increment the revision. A new ordinary message starts another goal.") }}</p>
+    <pre data-label="application/json">{
+  "kind": "supplement", "content": "Include tax",
+  "goal_revision": 1, "attempt_id": "eat-00000000000001",
+  "client_message_id": "orders-extra-001"
+}</pre>
+    <p>{{ t(
+      "原样重发返回 200 和当前任务，不重复执行。同键改内容，或用新键提交旧修订，均返回 409。"
+      "重新读取根任务，确认仍需变更后，用当前版本和新键提交。已结束时另发新消息。",
+      "Resend unchanged for 200 and the current task without duplicate work. Changing content "
+      "under that key or using a stale revision with a new key returns 409. Read the root again. "
+      "If still needed, submit with current versions and a fresh key. For a finished goal send "
+      "a new message.") }}</p>
     <h2>{{ t("5. 运行示例", "5. Run an example") }}</h2>
     <p>{{ t(
       "在受信任的服务端设置以下环境变量。按顺序填入站点地址（含部署前缀，不含 /api/v1）、工作空间 ID、助手 ID 和个人密钥。"
@@ -126,6 +147,12 @@ CUBEPLEX_TOKEN</pre>
     <pre>python sample.py
 node sample.mjs
 pwsh -NoProfile -File sample.ps1</pre>
+    <p>{{ t(
+      "Python 示例可设置 CUBEPLEX_SUPPLEMENT=Include tax 向自主目标追加条件。它还读取授权时间线和部分成果。"
+      "Node.js 和 cURL 演示原有客户端如何等待整棵树结束，只读取成功任务的成果。",
+      "Optionally set CUBEPLEX_SUPPLEMENT to Include tax for the Python example with an "
+      "autonomous assistant. It also reads authorized history and partial results. Node.js and "
+      "cURL show how existing clients wait for the tree and read successful tasks only.") }}</p>
     {% include "api-clients.html" %}
   </article>
 

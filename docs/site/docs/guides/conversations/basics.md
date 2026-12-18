@@ -243,6 +243,14 @@ Drag the divider or expand the panel. On narrow screens the panel fills the scre
 
 Under `/api/v1/ws/{workspace_id}/conversations/{cid}`, request `GET /graph` for tasks, instances, attempts, and links. Add `?root_task_id=…` to restrict the graph or use `GET /runs/{run_id}/graph` for the root containing a run. Resume `GET /stream` with the decimal `cursor` as `Last-Event-ID`. Apply a fresh graph on updates. Deduplicate by `event_id` and advance only after applying the update. Discard cached data and reload on HTTP 409, `snapshot_required` or an access change.
 
+### Follow an autonomous goal from an API client
+
+Open `/docs/guide` on your CubePlex deployment. Its Python example uses the `task_id` returned by `POST /conversations/{cid}/messages` as the root. Keep that ID when the attempt changes. A root can stay `running` between decisions. The Node.js and cURL examples wait until every visible task in that tree is `completed`, `failed` or `cancelled`.
+
+To add details in the Python example, set `CUBEPLEX_SUPPLEMENT` to the extra text. Under the workspace prefix, `POST /tasks/{root_task_id}/inputs` accepts `kind` (`supplement` or `change_goal`), `content`, a unique `client_message_id` and the current task’s `goal_revision` and `attempt_id`. Changing the goal advances its revision. Retry an identical request with the same key to get the current task without repeating the change. On 409, read the task again and confirm the intended change before submitting a new key. Start a new goal after delivery.
+
+For a partial delivery the root returns `status: failed` for compatibility and `business_status: partial`. Read `unmet_requirements` and fetch `GET /results/{final_result_ref}`. Compare the reply and gaps with the same conversation in Web. When history is incomplete, rely on the current task and authorized result. Stop reading and clear cached results if access is revoked.
+
 ### Read an earlier point in a task
 
 Under `/api/v1/ws/{workspace_id}/tasks/{root_task_id}`, use `GET /timeline` to read committed events. Keep the first page's `through` and pass `next_cursor` as `after` for each following page. The default page size is 100 and the maximum is 500. Keep the live stream cursor separate. A gap can mean an event was filtered out. For a 409 response, refresh the snapshot and start again.
