@@ -222,7 +222,10 @@ async def stage_summary(attempt_id: str) -> None:
             encryption_backend=FernetBackend(parse_vault_keys(config.get("auth.vault_key"))),
             load_snapshot=partial(load_snapshot_and_release, selected=attempt.intent.get("model")),
             build_model=partial(
-                build_worker_model, stack=stack, selected=attempt.intent.get("model")
+                build_worker_model,
+                stack=stack,
+                selected=attempt.intent.get("model"),
+                meter=(attempt, actor, "compaction"),
             ),
         )
     if not result.compacted or not result.state:

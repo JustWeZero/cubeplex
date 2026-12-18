@@ -7,7 +7,7 @@ from typing import Any
 
 import httpx
 from cubeloop.errors import ContextLengthExceeded, ModelNotFound, RateLimited
-from cubeloop.providers.anthropic import CacheMarkerPolicy
+from cubeloop.providers.anthropic import AnthropicProvider, CacheMarkerPolicy
 from cubeloop.providers.base import ReasoningControl, chain_providers
 from cubeloop.providers.fallback import FallbackBoundModel
 from cubeloop.providers.openai import OpenAIProvider
@@ -19,6 +19,7 @@ from cubeplex.credentials.encryption import EncryptionBackend
 from cubeplex.llm.builder import build_chain_model
 from cubeplex.llm.resolver import parse_model_ref
 from cubeplex.llm.snapshot import LLMSnapshot, ModelPreset, load_llm_snapshot
+from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.services.orchestration.tls import multi_agent_ssl_context
 from cubeplex.workers.chat_stream import LocalChatClient
 from cubeplex.workers.responses_stream import LocalResponsesClient
@@ -68,6 +69,7 @@ def build_worker_model(
     preset: ModelPreset,
     *,
     stack: AsyncExitStack,
+    meter: tuple[ExecutionAttempt, str, str] | None = None,
     reasoning: ReasoningControl | None = None,
     selected: dict[str, Any] | None = None,
     cache_policy_factory: Callable[[str], CacheMarkerPolicy | None] | None = None,
@@ -98,6 +100,14 @@ def build_worker_model(
         params = {k: selected[k] for k in ("temperature", "max_tokens") if k in selected}
         model = replace(model, spec=model.spec.model_copy(update=params))
     for provider in chain_providers(model):
+        if meter:
+            from cubeplex.workers.usage import observe
+
+            observe(provider, snap, *meter)
+            # Keep retries visible to the bound model and its provider listeners.
+            if isinstance(provider, AnthropicProvider):
+                stack.push_async_callback(provider._client.close)
+                provider._client = provider._client.with_options(max_retries=0)
         if not isinstance(provider, OpenAIProvider | OpenAIResponsesProvider):
             continue
         # The pinned CubeLoop provider has no transport arguments on its constructor.
@@ -106,8 +116,9 @@ def build_worker_model(
         timeout = httpx.Timeout(client.timeout)
         timeout.read = read_timeout
         if allowed is None:
-            if timeout != client.timeout:
-                provider._client = client.with_options(timeout=timeout)
+            provider._client = client.with_options(
+                timeout=timeout, max_retries=0 if meter else client.max_retries
+            )
         else:
             sdk = LocalChatClient if isinstance(provider, OpenAIProvider) else LocalResponsesClient
             provider._client = sdk(

@@ -110,6 +110,7 @@ export function ExecutionGraph({
   )
   return (
     <section aria-label={t('graph')} className="my-2 text-foreground">
+      {scope.map((task) => (task.usage ? <GoalUsage key={task.task_id} task={task} /> : null))}
       <div className="mb-2 flex flex-wrap items-center gap-1">
         <Button size="sm" variant="ghost" aria-pressed={list} onClick={() => setList(!list)}>
           {list ? <Network aria-hidden /> : <List aria-hidden />}
@@ -297,5 +298,50 @@ export function ExecutionGraph({
         <p className="mt-1 text-xs text-muted-foreground">{t('partial')}</p>
       )}
     </section>
+  )
+}
+
+function GoalUsage({ task }: { task: ExecutionTask }) {
+  const t = useTranslations('executionTasks')
+  const usage = task.usage
+  if (!usage) return null
+  const summary = (
+    <>
+      {t(usage.trial ? 'trialUsage' : 'goalUsage')} · {usage.elapsed_ms} ms ·{' '}
+      {t('delegations', { count: usage.delegations })}
+    </>
+  )
+  if (!usage.calls) return <p className="mb-2 text-xs text-muted-foreground">{summary}</p>
+  const unknown = t('unknownUsage')
+  const totals = Object.entries(usage.totals_micro ?? {})
+    .map(([currency, amount]) => currency + ' ' + (amount / 1e6).toFixed(6))
+    .join(' · ')
+  const partial = usage.calls.some((call) => call.cost_micro == null)
+  return (
+    <details className="mb-2 text-xs tabular-nums">
+      <summary className="cursor-pointer break-words py-1">
+        {summary} · {t(partial && totals ? 'partialEstimate' : 'estimate')} {totals || unknown}
+      </summary>
+      <p className="break-words text-muted-foreground">{task.goal}</p>
+      <ol className="max-h-64 divide-y divide-border overflow-auto">
+        {usage.calls.map((call) => (
+          <li key={call.id} className="break-words py-2">
+            <p>
+              {t(call.kind)} · {call.provider} {call.model} · {call.status} ·{' '}
+              {call.cost_micro == null
+                ? unknown
+                : call.currency + ' ' + (call.cost_micro / 1e6).toFixed(6)}
+            </p>
+            <p className="text-muted-foreground">
+              {t('ioTokens')} {call.input ?? unknown} / {call.output ?? unknown} ·{' '}
+              {t('cacheTokens')} {call.cache_read ?? unknown} / {call.cache_write ?? unknown}
+            </p>
+            <p className="break-all font-mono text-muted-foreground">
+              {call.task_id} / {call.attempt_id} / {call.id}
+            </p>
+          </li>
+        ))}
+      </ol>
+    </details>
   )
 }

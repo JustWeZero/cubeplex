@@ -36,6 +36,13 @@ async def test_isolated_trial(
     history = (await admin.get(record)).json()
     assert history["tasks"][0]["status"] == "completed", history
     assert history["tasks"][0]["elapsed_ms"] >= 0
+    usage = history["tasks"][0].get("usage")
+    assert usage and usage["trial"] and usage["delegations"] == 0
+    assert len(usage["calls"]) == 2, usage
+    call = usage["calls"][0]
+    assert call["attempt_id"] == data["attempt_id"]
+    assert call["model"] == "same" and call["status"] == "success"
+    assert call["cost_micro"] is None and usage["totals_micro"] == {}
     assert "OK" in str(history["messages"])
     share = await admin.post("/api/v1/shares", json={"conversation_id": data["conversation_id"]})
     assert share.status_code == 404

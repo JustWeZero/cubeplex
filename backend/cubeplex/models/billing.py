@@ -22,6 +22,8 @@ class BillingEvent(CubeplexBase, OrgScopedMixin, table=True):
 
     user_id: str = Field(foreign_key="users.id", max_length=20, index=True)
     conversation_id: str = Field(foreign_key="conversations.id", max_length=20)
+    attempt_id: str | None = Field(default=None, max_length=20, index=True)
+    trial_id: str | None = Field(default=None, max_length=20)
     event_type: str = Field(max_length=32)  # "llm_call" | "sandbox_compute" | …
     cost_amount_micro: int = Field(default=0)  # amount × 10⁶ in `currency`
     currency: str = Field(default="USD", max_length=3)
@@ -58,6 +60,8 @@ class LlmBillingEvent(CubeplexBase, table=True):
     price_output_per_mtok_micro: int = Field(default=0)
     price_cache_read_per_mtok_micro: int = Field(default=0)
     price_cache_write_per_mtok_micro: int = Field(default=0)
+    usage_fields: str | None = Field(default=None, max_length=64)
+    price_known: bool | None = None
     parent_run_id: str | None = Field(
         default=None, max_length=64
     )  # External trace UUID for parent run; populated by the runtime if available

@@ -124,6 +124,8 @@ class TaskOut(BaseModel):
     """Current authorized attempt. Links to tasks outside the projection can be null."""
 
     task_id: str
+    elapsed_ms: int | None = None
+    usage: dict[str, Any] | None = None
     external: bool = False
     protocol: str | None = None
     inbox_summary: bool = False

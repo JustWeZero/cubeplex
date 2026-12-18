@@ -243,6 +243,14 @@ Drag the divider or expand the panel. On narrow screens the panel fills the scre
 
 Under `/api/v1/ws/{workspace_id}/conversations/{cid}`, request `GET /graph` for tasks, instances, attempts, and links. Add `?root_task_id=…` to restrict the graph or use `GET /runs/{run_id}/graph` for the root containing a run. Resume `GET /stream` with the decimal `cursor` as `Last-Event-ID`. Apply a fresh graph on updates. Deduplicate by `event_id` and advance only after applying the update. Discard cached data and reload on HTTP 409, `snapshot_required` or an access change.
 
+### Check usage for a goal
+
+Open the task or agent graph to see elapsed time and the number of visible delegations. In the trial log, open the graph for the draft you ran. Trial usage stays separate from published runs.
+
+Workspace admins can expand goal usage for tasks they can access. Authorized trial admins can do the same in a trial. Each provider request has a separate entry, including retries, fallback models and context compaction. Reopening a graph or resubmitting the same message does not create a request. Progress updates do not call a model. The supervisor reads short summaries and references, and access is checked again when it retrieves a result.
+
+Estimates are grouped by currency. Cached tokens are excluded from regular input when the provider reports them separately. Missing usage, unavailable prices and unreported external costs appear as unknown. A partial estimate includes only calls with enough information to calculate a cost. It is not an invoice.
+
 ### Follow an autonomous goal from an API client
 
 Open `/docs/guide` on your CubePlex deployment. Its Python example uses the `task_id` returned by `POST /conversations/{cid}/messages` as the root. Keep that ID when the attempt changes. A root can stay `running` between decisions. The Node.js and cURL examples wait until every visible task in that tree is `completed`, `failed` or `cancelled`.
@@ -254,6 +262,10 @@ For a partial delivery the root returns `status: failed` for compatibility and `
 ### Read an earlier point in a task
 
 Under `/api/v1/ws/{workspace_id}/tasks/{root_task_id}`, use `GET /timeline` to read committed events. Keep the first page's `through` and pass `next_cursor` as `after` for each following page. The default page size is 100 and the maximum is 500. Keep the live stream cursor separate. A gap can mean an event was filtered out. For a 409 response, refresh the snapshot and start again.
+
+Choose **Replay execution** below a final reply. Select a recorded event, drag the timeline or step backward and forward. Select a task to inspect its input, agent version and any output already available at that point. Playback starts paused. Choose 0.5×, 1×, 2× or 4×. **Skip long waits** shortens gaps over three seconds to one second before applying the speed. The elapsed times always show the original recording.
+
+Replay shows participants by default. **Include unused candidates** adds only candidates recorded at the start that you can still access. Missing history is marked. Replay reads saved events without calling models or external services or repeating actions.
 
 `GET /replay?at=42` shows the state through sequence 42 without running the task again. Omit `at` for the latest state. Add `include_candidates=true` to see other candidates recorded when the task started that you can still access. Every request checks current access. If `history_complete` is false, part of the execution was not recorded or is no longer available.
 

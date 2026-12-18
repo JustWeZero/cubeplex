@@ -65,7 +65,31 @@ export interface ExecutionRun {
   status: string
 }
 
+export interface ExecutionUsage {
+  elapsed_ms: number
+  delegations: number
+  trial: boolean
+  totals_micro?: Record<string, number>
+  calls?: {
+    id: string
+    task_id: string
+    attempt_id: string
+    provider: string
+    model?: string
+    kind: 'llm_call' | 'compaction' | 'external'
+    status: string
+    duration_ms?: number
+    input?: number | null
+    output?: number | null
+    cache_read?: number | null
+    cache_write?: number | null
+    currency?: string
+    cost_micro: number | null
+  }[]
+}
+
 export interface ExecutionTask {
+  usage?: ExecutionUsage | null
   protocol?: string | null
   inbox_summary?: boolean
   autonomous?: boolean

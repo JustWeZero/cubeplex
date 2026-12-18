@@ -284,6 +284,7 @@ it('returns an inbox answer to its own turn without repeating worker output or i
   const summary = {
     ...task('S'),
     inbox_summary: true,
+    status: 'completed' as const,
     goal: 'read_task_inbox',
     root_task_id: 'R',
     follows: 'R',
@@ -294,7 +295,7 @@ it('returns an inbox answer to its own turn without repeating worker output or i
     role: 'assistant' as const,
     content: [{ type: 'text' as const, text: '17' }],
   })
-  const { messages, cards, receipts } = executionHistory(
+  const { messages, cards, receipts, replayRoots } = executionHistory(
     [user('R'), user('C'), answer('C'), user('B'), user('S'), answer('S')],
     {
       cursor: '8',
@@ -315,6 +316,7 @@ it('returns an inbox answer to its own turn without repeating worker output or i
       ],
     },
   )
+  expect([...replayRoots]).toEqual([['S', 'R']])
   expect(messages).toEqual([user('R'), answer('S'), user('B')])
   expect(cards.get('R')).toEqual([root, child, summary])
   expect(receipts.has(child.attempt_id)).toBe(false)

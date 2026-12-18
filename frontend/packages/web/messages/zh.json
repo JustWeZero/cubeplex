@@ -2217,7 +2217,33 @@
   "workspacesPage": {
     "title": "工作区"
   },
+  "executionReplay": {
+    "title": "回放执行过程",
+    "play": "播放",
+    "pause": "暂停",
+    "speed": "播放速度",
+    "skip": "跳过长等待",
+    "candidates": "显示未调用的候选者",
+    "input": "输入",
+    "output": "输出",
+    "events": "事件",
+    "elapsed": "实际耗时",
+    "delegate": "委派",
+    "update": "任务更新",
+    "receipt": "消息送达",
+    "approval": "请求审批",
+    "resolved": "审批完成"
+  },
   "executionTasks": {
+    "goalUsage": "目标用量",
+    "trialUsage": "试运行用量",
+    "unknownUsage": "未知",
+    "estimate": "估算",
+    "partialEstimate": "部分可估算",
+    "ioTokens": "输入 / 输出",
+    "cacheTokens": "缓存读取 / 写入",
+    "compaction": "压缩",
+    "llm_call": "推理",
     "title": "实时调度图",
     "graph": "关系图",
     "list": "列表",
