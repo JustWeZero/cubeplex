@@ -20,10 +20,11 @@ from sqlmodel import col
 
 from cubeplex.agents.checkpointer import shared_checkpointer
 from cubeplex.models import Conversation, Membership, Role
-from cubeplex.models.agent_role import SupervisorTrial
+from cubeplex.models.agent_role import AgentDefinition, SupervisorTrial
 from cubeplex.models.conversation_participant import ConversationParticipant
 from cubeplex.models.public_id import generate_public_id
 from cubeplex.models.topic import Topic, TopicParticipant
+from cubeplex.repositories.agent_access import trial_permits
 from cubeplex.repositories.base import ScopedRepository
 from cubeplex.utils.time import utc_isoformat
 
@@ -76,12 +77,19 @@ class ConversationRepository(ScopedRepository[Conversation]):
                 )
                 .exists()
             )
-            visible |= and_(
-                admin,
-                cast(Any, Conversation.id).in_(
-                    trial.where(col(SupervisorTrial.actor_user_id) == self.user_id)
+            owned = trial.join(
+                AgentDefinition, col(AgentDefinition.id) == SupervisorTrial.agent_id
+            ).where(
+                col(SupervisorTrial.actor_user_id) == self.user_id,
+                col(AgentDefinition.workspace_id) == self.workspace_id,
+                col(AgentDefinition.org_id) == self.org_id,
+                (admin & (col(AgentDefinition.kind) == "supervisor"))
+                | (
+                    (col(AgentDefinition.kind) == "trial_supervisor")
+                    & trial_permits(self.org_id, self.workspace_id, self.user_id)
                 ),
             )
+            visible |= cast(Any, Conversation.id).in_(owned)
         topic_member_subq = (
             select(cast(Any, TopicParticipant.topic_id))
             .join(Topic, cast(Any, Topic.id) == TopicParticipant.topic_id)

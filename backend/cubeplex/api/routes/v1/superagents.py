@@ -379,6 +379,10 @@ async def trial_history(access: TrialAccess, before: str | None = None) -> list[
 
 @router.get(TRIALS + "/{trial_id}")
 async def trial_details(access: TrialAccess, trial_id: str, ctx: Admin) -> Data:
+    return await trial_snapshot(access, trial_id, ctx)
+
+
+async def trial_snapshot(access: Trials, trial_id: str, ctx: RequestContext) -> Data:
     item = await access.get(trial_id)
     revision = await access.s.roles.revision(item.agent_id, item.revision_id)
     snapshot = draft_of(revision.snapshot).model_dump()
@@ -390,4 +394,35 @@ async def trial_details(access: TrialAccess, trial_id: str, ctx: Admin) -> Data:
 
 @router.post(TRIALS + "/{trial_id}/messages")
 async def continue_trial(access: TrialAccess, trial_id: str, body: TrialMessage) -> Data:
+    return await access.send(body, trial_id)
+
+
+async def organization_trials(agent_id: str, org: Org, ctx: Member, s: Local) -> Trials:
+    if ctx.org_id != org.org:
+        raise HTTPException(403)
+    row = await org.definition(agent_id, ("supervisor",))
+    return Trials(s, row)
+
+
+OrgTrialAccess = Annotated[Trials, Depends(organization_trials)]
+ORG_TRIALS = A + "/{agent_id}/workspaces/{workspace_id}/trials"
+
+
+@router.post(ORG_TRIALS)
+async def start_org_trial(access: OrgTrialAccess, body: TrialMessage) -> Data:
+    return await access.send(body)
+
+
+@router.get(ORG_TRIALS)
+async def org_trial_history(access: OrgTrialAccess, before: str | None = None) -> list[Data]:
+    return await access.history(before)
+
+
+@router.get(ORG_TRIALS + "/{trial_id}")
+async def org_trial_details(access: OrgTrialAccess, trial_id: str, ctx: Member) -> Data:
+    return await trial_snapshot(access, trial_id, ctx)
+
+
+@router.post(ORG_TRIALS + "/{trial_id}/messages")
+async def continue_org_trial(access: OrgTrialAccess, trial_id: str, body: TrialMessage) -> Data:
     return await access.send(body, trial_id)

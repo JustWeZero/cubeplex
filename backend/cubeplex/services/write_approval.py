@@ -53,7 +53,7 @@ async def consent_policy(
     )
     roles = RoleRepository(db, org_id=attempt.org_id, workspace_id=attempt.workspace_id)
     profile = attempt.intent["superagent_id"]
-    live = await roles.for_use(profile, actor)
+    live = await roles.for_use(profile, actor, attempt.conversation_id)
     if not live or not (live.active_revision_id or source.intent.get("trial_id")):
         raise PermissionError
     confirm = False

@@ -95,7 +95,10 @@ async def resolve_instance_env(
     )
     if not assistant or not (await roles.policy(assistant)).permits(instance.actor_user_id):
         return []
-    role = await roles.get(assistant if instance.agent_id == "supervisor" else instance.agent_id)
+    key = assistant if instance.agent_id == "supervisor" else instance.agent_id
+    role = await roles.get(key)
+    if role and role.kind.startswith("trial_"):
+        role = await roles.for_use(key, instance.actor_user_id, instance.conversation_id)
     if not role or role.kind not in ("native", "supervisor"):
         return []
     policy = await roles.policy(role.id)

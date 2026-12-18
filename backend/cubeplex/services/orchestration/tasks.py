@@ -47,6 +47,9 @@ def describe(task: AgentTask, attempt: ExecutionAttempt) -> dict[str, Any]:
         "session_id": attempt.session_id,
         "agent_id": attempt.agent_id,
         "external": "external_operation" in attempt.intent,
+        "protocol": attempt.intent.get("connection_revisions", {})
+        .get(attempt.agent_id, {})
+        .get("protocol"),
         "status": "cancelled"
         if task.cancelled
         else (

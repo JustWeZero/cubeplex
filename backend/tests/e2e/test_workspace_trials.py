@@ -104,3 +104,60 @@ async def test_summary_trial_requires_consent_even_when_live_rules_allow(
         json={**answer, "answer_id": "reject", "answers": {"decision": "deny"}},
     )
     assert response.is_success, response.text
+
+
+async def test_org_trial_scoped_to_actor_workspace_and_session(
+    four_layer_admin_and_member: Pair, model: dict[str, str], session_factory: Sessions
+) -> None:
+    from cubeplex.models import Membership, Workspace
+    from cubeplex.repositories import WorkspaceRepository
+    from tests.e2e.test_superagents import A, publish
+    from tests.e2e.test_supervisor_delivery import call, tools_for
+
+    (admin, ws, actor), (member, _, _) = four_layer_admin_and_member
+    draft = {"name": "Hidden", "system_prompt": "trial", "model": model}
+    worker = await publish(admin, "/api/v1/admin/agents", draft)
+    source = (await admin.post(A, json={**draft, "worker_ids": [worker["id"]]})).json()
+    async with session_factory() as db:
+        workspace = await db.get(Workspace, ws)
+        assert workspace
+        other = await WorkspaceRepository(db).create(org_id=workspace.org_id, name="second")
+    path = f"{A}/{source['id']}/workspaces/{ws}/trials"
+    denied = path.replace(ws, other.id)
+    body = {"draft_version": 1, "client_message_id": "one", "content": "hello"}
+    assert (await admin.post(denied, json=body)).status_code == 403
+    result = await admin.post(path, json=body)
+    assert result.is_success, result.text
+    data = result.json()
+    record = path + "/" + data["trial_id"]
+    assert (await admin.get(record)).is_success
+    assert (await member.get(record)).status_code == 403
+    assert (await admin.post(path, json=body)).json() == data
+    base = f"/api/v1/ws/{ws}"
+    assert (await member.get(base + "/superagents")).json() == []
+    assert (await admin.get(base + "/superagents/manage")).json() == []
+    assert (await admin.get(A + "/" + source["id"])).json()["workspace_ids"] == []
+    tools = await tools_for(
+        session_factory, admin, await claim(session_factory, data["attempt_id"])
+    )
+    listing = await call(tools["list_agents"])
+    (candidate,) = listing["agents"]
+    assert candidate["name"] == "Hidden"
+    child = await call(tools["delegate_task"], agent_id=candidate["agent_id"], content="write")
+    assert child["task_id"]
+    assert (await admin.get(base + "/agents/" + candidate["agent_id"])).status_code == 404
+    assert (await admin.get(base + "/agents")).json() == []
+    async with session_factory.begin() as db:
+        membership = await db.get(Membership, (actor, ws))
+        assert membership
+        await db.delete(membership)
+    assert (await admin.get(record)).status_code == 403
+    assert (await admin.post(record + "/messages", json=body)).status_code == 403
+    async with session_factory.begin() as db:
+        db.add(Membership(user_id=actor, workspace_id=ws, role="member"))
+    assert (await admin.post(path, json=body)).status_code == 404
+    fresh = await admin.post(path, json={**body, "client_message_id": "fresh"})
+    assert fresh.is_success, fresh.text
+    assert fresh.json()["trial_id"] != data["trial_id"]
+    assert (await admin.get(record)).status_code == 404
+    assert (await admin.get(path + "/" + fresh.json()["trial_id"])).is_success

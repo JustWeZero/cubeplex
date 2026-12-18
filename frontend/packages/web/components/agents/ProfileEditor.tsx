@@ -1,6 +1,6 @@
 'use client'
 
-import { WorkspaceTrials } from './WorkspaceTrials'
+import { WorkspaceTrials, OrganizationTrials } from './WorkspaceTrials'
 import { CandidateBoard } from './CandidateBoard'
 import { DraftConflict, profileRequest } from '@/lib/api/agents'
 import { useState, useRef, useEffect } from 'react'
@@ -365,6 +365,14 @@ export function ProfileEditor({
   return (
     <>
       {editor}
+      {auto && root === '/api/v1/admin' && (
+        <OrganizationTrials
+          key={source.id}
+          id={source.id}
+          version={version}
+          disabled={pending || !!saving || !!failure}
+        />
+      )}
       {auto && root.startsWith('/api/v1/ws/') && (
         <WorkspaceTrials
           key={source.id}

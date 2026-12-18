@@ -2,7 +2,12 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslations } from 'next-intl'
-import { answerWorkerQuestion, createApiClient, type ExecutionSnapshot } from '@cubeplex/core'
+import {
+  answerWorkerQuestion,
+  useWorkspaceStore,
+  createApiClient,
+  type ExecutionSnapshot,
+} from '@cubeplex/core'
 import { AskUserCard } from '@/components/chat/AskUserCard'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -20,19 +25,57 @@ type RecordView = ExecutionSnapshot &
     snapshot: { name: string; system_prompt: string }
   }
 
+type TrialProps = { id: string; version: number; disabled: boolean }
+
+export function OrganizationTrials(props: TrialProps) {
+  const t = useTranslations('agentCenter')
+  const spaces = useWorkspaceStore((state) => state.workspaces)
+  const [ws, setWs] = useState('')
+  return (
+    <>
+      <label>
+        {t('trialWorkspace')}
+        <select
+          className="block w-full rounded-md border bg-background p-2 text-sm"
+          aria-label={t('trialWorkspace')}
+          value={ws}
+          onChange={(e) => setWs(e.target.value)}
+        >
+          <option value="">—</option>
+          {spaces.map((space) => (
+            <option key={space.id} value={space.id}>
+              {space.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {spaces.some((space) => space.id === ws) && (
+        <WorkspaceTrials
+          key={ws}
+          {...props}
+          root={'/api/v1/ws/' + encodeURIComponent(ws)}
+          path={
+            '/api/v1/admin/superagents/' +
+            props.id +
+            '/workspaces/' +
+            encodeURIComponent(ws) +
+            '/trials'
+          }
+        />
+      )}
+    </>
+  )
+}
+
 export function WorkspaceTrials({
   root,
   id,
   version,
   disabled,
-}: {
-  root: string
-  id: string
-  version: number
-  disabled: boolean
-}) {
+  path = root + '/superagents/' + id + '/trials',
+}: TrialProps & { root: string; path?: string }) {
   const t = useTranslations('agentCenter')
-  const path = root + '/superagents/' + id + '/trials'
+
   const client = useMemo(() => {
     const c = createApiClient('')
     c.setWorkspaceId(decodeURIComponent(root.split('/').at(-1)!))

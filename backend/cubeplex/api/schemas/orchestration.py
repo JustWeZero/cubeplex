@@ -125,6 +125,7 @@ class TaskOut(BaseModel):
 
     task_id: str
     external: bool = False
+    protocol: str | None = None
     inbox_summary: bool = False
     autonomous: bool = False
     root_task_id: str | None = Field(description="Root of this delegation tree.")

@@ -316,7 +316,7 @@ class Profiles:
         revision_id = attempt.intent.get("profile_revision_id")
         if not key or not revision_id:
             raise HTTPException(404)
-        role = await self.roles.for_use(key, self.actor)
+        role = await self.roles.for_use(key, self.actor, attempt.conversation_id)
         if not role:
             raise HTTPException(404)
         revision = await self.roles.revision(key, revision_id)
@@ -348,18 +348,30 @@ class Profiles:
         workers = []
         for key in sorted(revision.snapshot.get("worker_ids", [])):
             try:
-                workers.append(await self.worker(key, bool(role.source_agent_id), revisions))
+                bindings = revision.snapshot.get("trial_workers")
+                if bindings is not None:
+                    workers.append(
+                        await self.worker(
+                            bindings[key], False, revisions, role.draft["conversation"]
+                        )
+                    )
+                else:
+                    workers.append(await self.worker(key, bool(role.source_agent_id), revisions))
             except (ValueError, HTTPException):
                 continue
         return workers
 
     async def worker(
-        self, key: str, source: bool, revisions: dict[str, str] | None = None
+        self,
+        key: str,
+        source: bool,
+        revisions: dict[str, str] | None = None,
+        conversation: str | None = None,
     ) -> AgentDefinition:
         role = (
             await self.dist.resolve(key, self.actor)
             if source
-            else await self.roles.for_use(key, self.actor)
+            else await self.roles.for_use(key, self.actor, conversation)
         )
         if (
             not role

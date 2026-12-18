@@ -167,7 +167,7 @@ async def resolve_operation(
     if attempt.intent.get("role_kind") != "external":
         raise HTTPException(404)
     roles = RoleRepository(db, org_id=org, workspace_id=ws)
-    role = await roles.for_use(attempt.agent_id, actor)
+    role = await roles.for_use(attempt.agent_id, actor, attempt.conversation_id)
     if (
         not role
         or role.kind != "external"
@@ -178,7 +178,9 @@ async def resolve_operation(
     rev = await roles.revision(role.id, attempt.intent["revision_id"])
     if rev.snapshot["connection_id"] != target:
         raise HTTPException(404)
-    supervisor = await roles.for_use(attempt.intent["superagent_id"], actor)
+    supervisor = await roles.for_use(
+        attempt.intent["superagent_id"], actor, attempt.conversation_id
+    )
     if not supervisor or supervisor.kind != "supervisor":
         raise HTTPException(404)
     profile = await roles.revision(supervisor.id, attempt.intent["profile_revision_id"])

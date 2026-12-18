@@ -66,6 +66,7 @@ export interface ExecutionRun {
 }
 
 export interface ExecutionTask {
+  protocol?: string | null
   inbox_summary?: boolean
   autonomous?: boolean
   external?: boolean

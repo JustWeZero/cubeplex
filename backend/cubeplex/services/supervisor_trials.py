@@ -8,9 +8,16 @@ from sqlmodel import col
 
 from cubeplex.llm.snapshot import load_llm_snapshot
 from cubeplex.models import Conversation
-from cubeplex.models.agent_role import AgentDefinition, AgentRevision, SupervisorTrial
+from cubeplex.models.agent_role import (
+    AgentDefinition,
+    AgentPolicy,
+    AgentRevision,
+    OrganizationAgent,
+    OrganizationAgentRevision,
+    SupervisorTrial,
+)
 from cubeplex.models.conversation_participant import ConversationParticipant
-from cubeplex.services.agent_profiles import Data, Profiles, Strict, draft_of
+from cubeplex.services.agent_profiles import Data, Definition, Profile, Profiles, Strict, draft_of
 from cubeplex.services.conversation_execution import (
     ConversationExecutionService,
     ExecutionConflictError,
@@ -39,21 +46,33 @@ def describe(trial: SupervisorTrial) -> Data:
 
 
 class Trials:
-    def __init__(self, s: Profiles, row: AgentDefinition):
+    def __init__(self, s: Profiles, row: Definition):
         self.s = s
         self.row = row
+        assert s.ws
+        self.ws = s.ws
 
     def query(self) -> Select[tuple[SupervisorTrial]]:
-        return select(SupervisorTrial).filter_by(
+        stmt = select(SupervisorTrial).filter_by(
             org_id=self.s.org,
             workspace_id=self.s.ws,
             actor_user_id=self.s.actor,
-            agent_id=self.row.id,
         )
+        if isinstance(self.row, OrganizationAgent):
+            return stmt.join(
+                AgentDefinition, col(SupervisorTrial.agent_id) == AgentDefinition.id
+            ).where(
+                col(AgentDefinition.kind) == "trial_supervisor",
+                col(AgentDefinition.draft)["source"].as_string() == self.row.id,
+            )
+        return stmt.filter_by(agent_id=self.row.id)
 
     async def get(self, key: str) -> SupervisorTrial:
-        trial = await self.s.db.scalar(self.query().filter_by(id=key))
-        if not trial:
+        trial = await self.s.db.scalar(self.query().where(col(SupervisorTrial.id) == key))
+        if not trial or (
+            isinstance(self.row, OrganizationAgent)
+            and not (await self.s.roles.policy(trial.agent_id)).permits(self.s.actor)
+        ):
             raise HTTPException(404)
         return trial
 
@@ -64,13 +83,114 @@ class Trials:
         rows = await self.s.db.scalars(stmt.order_by(col(SupervisorTrial.id).desc()).limit(50))
         return [describe(row) for row in rows]
 
+    async def bind_source(
+        self, source: OrganizationAgent, conversation: str, data: Data
+    ) -> AgentDefinition:
+        s = self.s
+        # Keep the distribution FK empty. Only an exact trial conversation can
+        # resolve this internal kind to a usable role.
+        role = AgentDefinition(
+            org_id=s.org,
+            workspace_id=self.ws,
+            kind="trial_" + source.kind,
+            draft_version=source.draft_version,
+            draft={
+                "source": source.id,
+                "conversation": conversation,
+                "policy_revision": source.policy_revision,
+            },
+        )
+        s.db.add(role)
+        await s.db.flush()
+        s.db.add(
+            AgentPolicy(
+                org_id=s.org,
+                workspace_id=self.ws,
+                agent_id=role.id,
+                member_access="selected",
+                allowed_user_ids=[s.actor],
+                allowed_tools=data.get("tools", []),
+            )
+        )
+        await s.db.flush()
+        if not (await s.roles.policy(role.id)).permits(s.actor):
+            raise HTTPException(403, "Trial access denied")
+        return role
+
+    async def organization_snapshot(
+        self, source: OrganizationAgent, conversation: str
+    ) -> tuple[AgentDefinition, Data]:
+        s = self.s
+        draft = draft_of(source.draft)
+        assert isinstance(draft, Profile)
+        if (
+            not draft.policy.enabled
+            or draft.policy.member_access == "none"
+            or (
+                draft.policy.member_access == "selected"
+                and s.actor not in draft.policy.allowed_user_ids
+            )
+        ):
+            raise HTTPException(403)
+        # Check resources as the tester in the target workspace. Resolve the
+        # candidates below without asking the distribution service for a grant.
+        data = await s.checked(source, draft.model_copy(update={"worker_ids": []}))
+        bindings = {}
+        for key in sorted(draft.worker_ids):
+            if key in bindings:
+                raise HTTPException(422, "Duplicate worker")
+            try:
+                worker = await s.sources.locked(key)
+            except LookupError as exc:
+                raise HTTPException(422, "Unknown worker") from exc
+            if worker.kind not in ("native", "external") or not worker.active_revision_id:
+                raise HTTPException(422, "Publish the worker first")
+            pinned = await s.db.get(OrganizationAgentRevision, worker.active_revision_id)
+            if not pinned or pinned.agent_id != worker.id:
+                raise HTTPException(422)
+            snapshot = await s.checked(worker, draft_of(pinned.snapshot))
+            if snapshot.get("mcp_identities") != pinned.snapshot.get("mcp_identities"):
+                raise HTTPException(422, "Worker MCP tools changed")
+            role = await self.bind_source(worker, conversation, pinned.snapshot)
+            revision = AgentRevision(
+                org_id=s.org,
+                workspace_id=self.ws,
+                agent_id=role.id,
+                version=-1,
+                name=pinned.name,
+                notes="",
+                snapshot=pinned.snapshot,
+                source_revision_id=pinned.id,
+            )
+            role.active_revision_id = revision.id
+            s.db.add(revision)
+            bindings[key] = role.id
+        data.update(worker_ids=draft.worker_ids, trial_workers=bindings)
+        data["risk_rules"].update(
+            {bindings[k]: v for k, v in draft.risk_rules.items() if k in bindings}
+        )
+        return await self.bind_source(source, conversation, data), data
+
     async def start(self, body: TrialMessage) -> SupervisorTrial:
         s, row = self.s, self.row
-        prior = await s.db.scalar(self.query().filter_by(client_message_id=body.client_message_id))
+        prior = await s.db.scalar(
+            self.query().where(col(SupervisorTrial.client_message_id) == body.client_message_id)
+        )
         if prior:
             return prior
         draft = draft_of(row.draft)
-        data = await s.checked(row, draft)
+        conv = Conversation(
+            org_id=s.org,
+            workspace_id=self.ws,
+            creator_user_id=s.actor,
+            title=draft.name,
+            multi_agent=True,
+        )
+        if isinstance(row, OrganizationAgent):
+            row, data = await self.organization_snapshot(row, conv.id)
+        else:
+            data = await s.checked(row, draft)
+        conv.superagent_id = row.id
         # Instances reference real immutable revisions. Reserve negative versions for
         # trial-only snapshots, never reachable from publication or restore.
         minimum = await s.db.scalar(
@@ -80,24 +200,16 @@ class Trials:
         )
         revision = AgentRevision(
             org_id=s.org,
-            workspace_id=row.workspace_id,
+            workspace_id=self.ws,
             agent_id=row.id,
             version=min(0, minimum or 0) - 1,
             name=draft.name,
             notes="",
             snapshot=data,
         )
-        conv = Conversation(
-            org_id=s.org,
-            workspace_id=row.workspace_id,
-            creator_user_id=s.actor,
-            title=draft.name,
-            superagent_id=row.id,
-            multi_agent=True,
-        )
         trial = SupervisorTrial(
             org_id=s.org,
-            workspace_id=row.workspace_id,
+            workspace_id=self.ws,
             actor_user_id=s.actor,
             agent_id=row.id,
             draft_version=row.draft_version,
@@ -111,7 +223,7 @@ class Trials:
         s.db.add(
             ConversationParticipant(
                 org_id=s.org,
-                workspace_id=row.workspace_id,
+                workspace_id=self.ws,
                 conversation_id=conv.id,
                 user_id=s.actor,
             )
@@ -132,12 +244,12 @@ class Trials:
             from cubeplex.repositories.agent_role import InstanceRepository
 
             instances = await InstanceRepository(
-                s.db, org_id=s.org, workspace_id=row.workspace_id
+                s.db, org_id=s.org, workspace_id=self.ws
             ).for_actor(trial.conversation_id, s.actor)
             route.recipient_instance_id = next(
                 i.id for i in instances if i.agent_id == "supervisor"
             )
-        service = ConversationExecutionService(s.db, org_id=s.org, workspace_id=row.workspace_id)
+        service = ConversationExecutionService(s.db, org_id=s.org, workspace_id=self.ws)
         try:
             result = await service.admit_user_message(
                 conversation_id=trial.conversation_id,

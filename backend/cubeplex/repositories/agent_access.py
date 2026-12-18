@@ -2,10 +2,10 @@
 
 from sqlalchemy import ColumnElement, and_, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped
+from sqlalchemy.orm import Mapped, aliased
 from sqlmodel import col
 
-from cubeplex.models import ExecutionAttempt, Membership, Workspace
+from cubeplex.models import ExecutionAttempt, Membership, OrganizationMembership, Workspace
 from cubeplex.models.agent_role import AgentDefinition, AgentPolicy, OrganizationAgent
 
 
@@ -49,6 +49,64 @@ def source_permits(org: str, ws: str, actor: str) -> ColumnElement[bool]:
     )
 
 
+def trial_permits(org: str, ws: str, actor: str) -> ColumnElement[bool]:
+    binding = col(AgentDefinition.draft)
+    local = aliased(AgentDefinition)
+    restriction = aliased(AgentPolicy)
+    active = (
+        select(col(OrganizationAgent.id))
+        .join(
+            OrganizationMembership, col(OrganizationMembership.org_id) == OrganizationAgent.org_id
+        )
+        .join(Workspace, col(Workspace.org_id) == OrganizationAgent.org_id)
+        .join(Membership, col(Membership.workspace_id) == Workspace.id)
+        .where(
+            col(OrganizationAgent.id) == binding["source"].as_string(),
+            col(OrganizationAgent.org_id) == org,
+            col(OrganizationAgent.enabled),
+            col(OrganizationAgent.policy_revision) == binding["policy_revision"].as_integer(),
+            or_(
+                col(OrganizationAgent.member_access) == "all",
+                and_(
+                    col(OrganizationAgent.member_access) == "selected",
+                    cast(col(OrganizationAgent.allowed_user_ids), JSONB).contains([actor]),
+                ),
+            ),
+            col(OrganizationMembership.user_id) == actor,
+            col(OrganizationMembership.created_at) <= col(AgentDefinition.created_at),
+            col(OrganizationMembership.role).in_(["admin", "owner"]),
+            col(Workspace.id) == ws,
+            col(Workspace.archived_at).is_(None),
+            col(Workspace.deletion_pending_at).is_(None),
+            col(Membership.user_id) == actor,
+            col(Membership.created_at) <= col(AgentDefinition.created_at),
+        )
+        .correlate(AgentDefinition)
+        .exists()
+    )
+    # A workspace restriction on a previously distributed role still applies.
+    denied = (
+        select(col(local.id))
+        .join(restriction, col(restriction.agent_id) == local.id)
+        .where(
+            col(local.org_id) == org,
+            col(local.workspace_id) == ws,
+            col(local.source_agent_id) == binding["source"].as_string(),
+            or_(
+                ~col(restriction.enabled),
+                col(restriction.member_access) == "none",
+                and_(
+                    col(restriction.member_access) == "selected",
+                    ~cast(col(restriction.allowed_user_ids), JSONB).contains([actor]),
+                ),
+            ),
+        )
+        .correlate(AgentDefinition)
+        .exists()
+    )
+    return and_(active, ~denied)
+
+
 def policy_permits(org: str, ws: str, actor: str) -> ColumnElement[bool]:
     users = col(AgentPolicy.allowed_user_ids)
     mode = col(AgentPolicy.member_access)
@@ -67,6 +125,7 @@ def policy_permits(org: str, ws: str, actor: str) -> ColumnElement[bool]:
             col(AgentDefinition.workspace_id) == ws,
             col(AgentDefinition.id) == AgentPolicy.agent_id,
             or_(col(AgentDefinition.source_agent_id).is_(None), source),
+            or_(~col(AgentDefinition.kind).startswith("trial"), trial_permits(org, ws, actor)),
         )
         .correlate(AgentPolicy)
         .exists()

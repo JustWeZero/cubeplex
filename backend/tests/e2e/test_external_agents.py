@@ -38,6 +38,9 @@ async def test_explicit_external_admission(
     task = sent.json()
     status = f"{base}/tasks/{task['task_id']}/external"
     assert (await member.post(url, json=body)).json() == task
+    graph = (await member.get(f"{base}/conversations/{cid}/graph")).json()
+    step = next(t for t in graph["tasks"] if t["attempt_id"] == task["attempt_id"])
+    assert step.get("protocol") == "a2a"
     initial = (await member.get(status)).json()
     assert initial["state"] == "pending" and not initial["remote_id_received"]
     assert initial.keys() == {"operation_id", "target", "state", "remote_id_received"}
