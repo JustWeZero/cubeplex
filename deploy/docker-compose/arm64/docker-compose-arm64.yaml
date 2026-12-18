@@ -1,0 +1,197 @@
+name: cubeplex-arm64
+
+x-service: &service
+  platform: linux/arm64
+  restart: unless-stopped
+  depends_on:
+    init: {condition: service_completed_successfully}
+
+x-health: &health
+  interval: 5s
+  timeout: 5s
+  retries: 36
+
+x-redis: &redis
+  <<: *service
+  image: redis:7-alpine
+  command: [redis-server, /settings/redis.conf]
+  healthcheck:
+    <<: *health
+    test: [CMD-SHELL, 'REDISCLI_AUTH=$$(cat /settings/password) redis-cli ping | grep PONG']
+
+x-app: &app
+  platform: linux/arm64
+  image: cubeplex-arm64-backend:local
+  pull_policy: never
+  environment:
+    ENV_FOR_DYNACONF: production
+    CUBEPLEX_MULTI_AGENT__STOP_GRACE_SECONDS: "1320"
+  extra_hosts: ["host.docker.internal:host-gateway"]
+  volumes:
+    - ./state/config/app:/settings:ro
+    - ./state/data/app:/app/logs
+    - ./state/data/traces:/app/cubeloop-traces
+  entrypoint:
+    - /usr/bin/tini
+    - --
+    - sh
+    - -ec
+    - |
+      for file in config.production.local.yaml config.production.secrets.yaml; do
+        ln -sf "/settings/$$file" "/app/$$file"
+      done
+      exec "$$@"
+    - start
+
+x-worker: &worker
+  <<: *app
+  restart: unless-stopped
+  stop_grace_period: 1320s
+  depends_on:
+    backend-migrate: {condition: service_completed_successfully}
+    redis: {condition: service_healthy}
+    broker: {condition: service_healthy}
+    opensandbox-server: {condition: service_healthy}
+  healthcheck: &worker-health
+    test: [CMD, python, -m, cubeplex.workers.readiness, worker]
+    interval: 30s
+    timeout: 10s
+    start_period: 30s
+
+services:
+  init:
+    platform: linux/arm64
+    image: cubeplex-arm64-backend:local
+    pull_policy: never
+    build:
+      context: ../../..
+      dockerfile: deploy/images/backend/Dockerfile
+      args:
+        EXPORT_LOCK: "true"
+        APT_MIRROR_HOST: ${APT_MIRROR_HOST:-}
+    user: "0:0"
+    volumes:
+      - ./state:/state
+      - ./init.py:/setup/arm64/init.py:ro
+      - ../config/opensandbox.toml.example:/setup/config/opensandbox.toml.example:ro
+      - type: bind
+        source: ../config/config.production.local.yaml.example
+        target: /setup/config/config.production.local.yaml.example
+        read_only: true
+    command: [python, /setup/arm64/init.py, /state]
+
+  postgres:
+    <<: *service
+    stop_grace_period: 2m
+    image: cubeplex/postgresql-pgroonga-pgvector:18.7-pgroonga4.1.0-pgvector0.8.7
+    environment:
+      POSTGRES_USER: cubeplex
+      POSTGRES_DB: cubeplex
+      POSTGRES_PASSWORD_FILE: /settings/password
+      PGDATA: /var/lib/postgresql/18/docker
+    volumes:
+      - ./state/config/postgres:/settings:ro
+      - ./state/data/postgres:/var/lib/postgresql
+    healthcheck:
+      <<: *health
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, cubeplex, -d, cubeplex]
+
+  redis:
+    <<: *redis
+    volumes:
+      - ./state/config/redis:/settings:ro
+      - ./state/data/redis:/data
+
+  broker:
+    <<: *redis
+    volumes:
+      - ./state/config/broker:/settings:ro
+      - ./state/data/broker:/data
+
+  rustfs:
+    <<: *service
+    image: rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    environment:
+      RUSTFS_ACCESS_KEY: cubeplex
+      RUSTFS_SECRET_KEY_FILE: /settings/password
+      RUSTFS_VOLUMES: /data
+    volumes:
+      - ./state/config/rustfs:/settings:ro
+      - ./state/data/rustfs:/data
+    healthcheck:
+      <<: *health
+      test: [CMD, curl, -fsS, http://127.0.0.1:9000/health]
+
+  opensandbox-server:
+    <<: *service
+    image: opensandbox/server:release-1.1.1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./state/config/sandbox:/etc/opensandbox:ro
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    healthcheck:
+      <<: *health
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request as u; u.urlopen('http://127.0.0.1:8090/health', timeout=3)
+
+  backend-migrate:
+    <<: *app
+    depends_on:
+      postgres: {condition: service_healthy}
+      rustfs: {condition: service_healthy}
+    volumes:
+      - ./state/config/app:/settings:ro
+      - ./bucket.py:/bucket.py:ro
+    command: [sh, -ec, 'python /bucket.py && exec python -m cubeplex.scripts.lifecycle_upgrade']
+
+  backend:
+    <<: *worker
+    command: [python, main.py]
+    ports: ["8000:8000"]
+    healthcheck:
+      <<: *health
+      start_period: 30s
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)
+
+  dispatcher:
+    <<: *worker
+    command: [python, -m, cubeplex.services.execution_dispatch]
+    healthcheck:
+      <<: *worker-health
+      test: [CMD, python, -m, cubeplex.workers.readiness, dispatcher]
+
+  interactive:
+    <<: *worker
+    command: [celery, -A, cubeplex.workers.celery_app:app, worker, -P, prefork,
+              -Q, interactive, -c, "2", -l, INFO]
+
+  worker:
+    <<: *worker
+    command: [celery, -A, cubeplex.workers.celery_app:app, worker, -P, prefork,
+              -Q, "agent,external,background,maintenance", -c, "2", -l, INFO]
+
+  frontend:
+    platform: linux/arm64
+    restart: unless-stopped
+    image: cubeplex-arm64-frontend:local
+    pull_policy: never
+    build:
+      context: ../../..
+      dockerfile: deploy/images/frontend/Dockerfile
+      args:
+        NPM_REGISTRY: ${NPM_REGISTRY:-}
+    depends_on:
+      backend: {condition: service_healthy}
+    environment:
+      CUBEPLEX_API_URL: http://backend:8000
+      CUBEPLEX_AGENT_PREVIEW_TIMEOUT_SECONDS: "1260"
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+    ports: ["3000:3000"]

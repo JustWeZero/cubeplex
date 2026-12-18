@@ -11,6 +11,73 @@ Tempo + 可选 OpenSandbox）。它使用和 Kubernetes 部署模式完全相同
 编排方式不同。`scripts/up.sh` 会带上这两个文件，除非 `.env` 里
 `TEMPO_ENABLED=false`。
 
+## 在 ARM64 单机上部署多智能体开发分支
+
+准备一台全新的 Linux ARM64 服务器，安装 Docker Engine、BuildKit 和支持 `include` 的
+Docker Compose v2.20.3 或更高版本，使用标准 Docker 套接字。服务器需能访问 Docker Hub、
+GHCR、GitHub、Debian、PyPI 和 npm。在包含本部署文件的
+`feat/2026-12-15-multi-agent-orchestration` 分支源码根目录执行
+
+```bash
+cd deploy/docker-compose/arm64
+docker compose up -d
+```
+
+本目录的 `compose.yaml` 自动加载 `docker-compose-arm64.yaml`。无需复制模板、在宿主机安装
+Python 或预先构建应用镜像。首次启动从当前源码构建前后端，并在构建时导出锁定的 Python 依赖。
+沙箱运行镜像为 `ghcr.io/cubeplexai/cubeplex-sandbox:v0.11.0`。OpenSandbox 可访问宿主机
+Docker 套接字，按需拉取运行镜像，请使用可信主机。本方案不包含 Tempo 和 Docling。
+如需使用镜像源，启动前可设置 `APT_MIRROR_HOST`（主机名）和 `NPM_REGISTRY`（完整 URL）。
+
+用 `docker compose ps -a` 和 `curl -fsS http://localhost:8000/health/ready` 检查启动结果。
+一次性任务 `init` 和 `backend-migrate` 应以状态码 0 退出，后者会创建 RustFS 存储桶并执行数据库迁移。
+在服务器上访问 `http://localhost:3000`。默认 HTTP 端口 3000 和 8000 监听所有网卡，首次启动前请限制访问。
+远程使用时，在 `state/config/app/config.production.local.yaml` 中设置 `production.api.public_url`、
+`production.public_base_url` 和 `production.frontend_base_url`。对公网开放前请启用 HTTPS，
+并设置 `production.auth.cookie_secure: true`。
+
+- `state/config/` 保存自动生成的 JWT、CSRF、Fernet、数据库、Redis、RustFS 和 OpenSandbox
+  凭据及可编辑的服务配置。重启会保留已有文件。配置缺失时请恢复匹配的备份。
+- `state/data/` 保存 PostgreSQL、Redis、独立 Redis 消息队列、RustFS 对象、应用日志和本地追踪数据。
+  两个 Redis 实例均启用 AOF。备份前用 `docker compose down` 停止服务，再整体备份 `state/`。
+  妥善保管备份，恢复时保留数字用户 ID、组 ID 和文件权限。
+- 对话前，参考 `../config/config.production.secrets.yaml.example`，在
+  `state/config/app/config.production.secrets.yaml` 中添加自己的 `production.llm` 提供商和模型预设。
+  调度器和两组 worker 自动启动。确认健康后，在本地配置 YAML 的
+  `production.multi_agent.workspace_ids` 中加入工作区 ID，开启多智能体编排。
+  详见 [worker 配置](./backend-config.md#独立会话-worker)。
+  用 `docker compose up -d --force-recreate` 应用配置修改。更新源码后运行
+  `docker compose up -d --build`。
+
+### 准备完全离线的 ARM64 服务器
+
+在**联网准备机**上安装 Python 3.11+、Docker Engine 28+（API 1.48+）和 Compose，
+确保能原生或通过模拟构建 ARM64 镜像。从源码根目录执行
+
+```bash
+cd deploy/docker-compose/arm64
+python3 export_offline.py
+```
+
+Windows 上请将 Docker 切到 Linux 容器模式，执行 `python export_offline.py`。
+可用位置参数指定新的输出目录。只想预览文件和镜像清单时可加 `--plan preview`，不会下载或导出镜像。
+脚本从当前源码构建前后端，关闭远程 MCP 图标，拉取 PostgreSQL、Redis、RustFS、
+OpenSandbox Server、沙箱、execd 和 egress，再执行一次
+`docker image save --platform linux/arm64`，检查归档内的标签和架构。
+脚本为固定摘要的 RustFS 镜像添加本地标签以便导入。请为 Docker 缓存和未压缩的归档预留磁盘空间。
+
+将生成的 **整个 `offline/` 目录** 复制到离线 ARM64 服务器，在目录内执行
+
+```bash
+docker load -i images.tar
+docker compose up -d
+docker compose ps -a
+```
+
+离线 Compose 文件已移除构建步骤并禁止拉取镜像。目标机只需 Docker Engine 和 Compose。
+请一起保留生成的脚本、模板和 `state/`。按上文配置内网模型服务。
+归档不含业务数据、凭据或模型权重。每次打包使用新目录，切勿覆盖已有部署的 `state/`。
+
 ## 1. 前置依赖
 
 | 项 | 要求 |

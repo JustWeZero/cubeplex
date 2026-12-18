@@ -58,7 +58,13 @@ RUN pip install uv
 RUN python -m venv /app/.venv
 ENV PATH=/app/.venv/bin:$PATH
 
-COPY backend/pyproject.toml backend/uv.lock backend/requirements-frozen.txt ./
+# Compose can start from a clean checkout. Keep the host export for release/mirror builds.
+ARG EXPORT_LOCK=false
+COPY backend/pyproject.toml backend/uv.lock backend/requirements-frozen.tx[t] ./
+RUN if [ "$EXPORT_LOCK" = true ]; then \
+      uv export --frozen --no-hashes --no-dev --no-editable --no-emit-project \
+        > requirements-frozen.txt; \
+    fi
 RUN uv pip install -r requirements-frozen.txt
 
 COPY backend/cubeplex ./cubeplex

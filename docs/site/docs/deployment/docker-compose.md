@@ -11,6 +11,84 @@ OpenSandbox) on a single host. It uses the same container images as the
 Kubernetes deployment mode — only the orchestration differs. `scripts/up.sh`
 passes both files unless `.env` has `TEMPO_ENABLED=false`.
 
+## ARM64 single host from the orchestration branch
+
+Use a fresh Linux ARM64 host with Docker Engine, BuildKit, Docker Compose v2.20.3+
+(with `include`), and the standard Docker socket. Allow outbound access to Docker Hub,
+GHCR, GitHub, Debian, PyPI and npm. From the repository root of
+`feat/2026-12-15-multi-agent-orchestration` containing this deployment, run
+
+```bash
+cd deploy/docker-compose/arm64
+docker compose up -d
+```
+
+The local `compose.yaml` includes `docker-compose-arm64.yaml`. No template copying,
+host Python or prebuilt application images are needed. The first run builds the frontend
+and backend from the checkout, including an export of the locked Python dependencies.
+The sandbox runtime uses `ghcr.io/cubeplexai/cubeplex-sandbox:v0.11.0`.
+OpenSandbox has access to the host Docker socket and pulls runtime images on demand.
+Use a trusted host. This stack omits Tempo and Docling.
+For mirrors, optionally set `APT_MIRROR_HOST` (hostname) and `NPM_REGISTRY` (full URL) before startup.
+
+Check `docker compose ps -a` and `curl -fsS http://localhost:8000/health/ready`.
+The one-shot `init` and `backend-migrate` should exit with code 0. The latter creates the
+RustFS bucket and runs schema migrations. Visit `http://localhost:3000` on the server.
+The default HTTP ports 3000 and 8000 bind to all interfaces. Restrict access before
+first boot. For remote use, set `production.api.public_url`, `production.public_base_url`
+and `production.frontend_base_url` in `state/config/app/config.production.local.yaml`.
+Use HTTPS and set `production.auth.cookie_secure: true` before public access.
+
+- `state/config/` holds the generated JWT, CSRF, Fernet, database, Redis, RustFS
+  and OpenSandbox credentials and editable service configuration. Existing files survive
+  restarts. If configuration is incomplete, restore the matching backup.
+- `state/data/` holds PostgreSQL, Redis, the separate Redis broker, RustFS objects,
+  application logs and local traces. Both Redis instances use AOF. Stop the stack with
+  `docker compose down` before backing up the whole `state/` directory. Protect the backup
+  and preserve numeric ownership and permissions when restoring it.
+- Before chatting, add your own `production.llm` providers and model presets to
+  `state/config/app/config.production.secrets.yaml` using the example in
+  `../config/config.production.secrets.yaml.example`. The dispatcher and both worker pools
+  start automatically. After they are healthy, add your workspace ID to
+  `production.multi_agent.workspace_ids` in the local YAML to enable orchestration.
+  See [worker configuration](./backend-config.md#independent-conversation-workers).
+  Apply changes with `docker compose up -d --force-recreate`. After updating the source,
+  use `docker compose up -d --build`.
+
+### Prepare a fully offline ARM64 server
+
+On an **online** machine with Python 3.11+, Docker Engine 28+ (API 1.48+),
+Compose and ARM64 build support (native or emulated), run from the repository root
+
+```bash
+cd deploy/docker-compose/arm64
+python3 export_offline.py
+```
+
+On Windows use `python export_offline.py` with Docker in Linux container mode.
+An optional positional argument selects a new output directory. Use
+`--plan preview` to inspect the files and image list without downloading or saving.
+The script builds the checked-out frontend and backend with remote MCP icons disabled,
+pulls PostgreSQL, Redis, RustFS, OpenSandbox Server, the sandbox, execd and egress,
+then runs one `docker image save --platform linux/arm64`. It checks every tag and
+image architecture. The pinned RustFS digest receives a local tag for import.
+Allow enough disk space for Docker's cache and the uncompressed archive.
+
+Transfer the **entire** generated `offline/` directory to the isolated ARM64 host.
+Inside that directory run
+
+```bash
+docker load -i images.tar
+docker compose up -d
+docker compose ps -a
+```
+
+This Compose file has no build steps and disables image pulls. The server only needs
+Docker Engine and Compose. Keep the generated scripts, templates and `state/`
+together. Use an internal model endpoint and follow the configuration instructions
+above. The archive excludes data, credentials and model weights. Use a new output
+directory for each build. Never overwrite an existing installation's `state/`.
+
 ## 1. Prerequisites
 
 | Item | Requirement |

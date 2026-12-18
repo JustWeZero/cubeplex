@@ -13,3 +13,5 @@ tmp
 **/.venv
 **/.env
 **/.next
+deploy/docker-compose/arm64/state
+deploy/docker-compose/arm64/offline
