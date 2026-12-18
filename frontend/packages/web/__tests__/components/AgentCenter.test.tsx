@@ -324,8 +324,15 @@ it('autosaves the same candidates across canvas and list', async () => {
       <OrganizationAgents id="main" edit />
     </NextIntlClientProvider>,
   )
-  const add = await screen.findByRole('button', { name: 'Add Writer' })
-  fireEvent.click(add)
+  await screen.findByRole('button', { name: 'Add Writer' })
+  fireEvent.change(screen.getByLabelText(en.agentCenter.workerSearch), {
+    target: { value: 'unmatched' },
+  })
+  expect(screen.getByText(en.agentCenter.noMatches)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: en.agentCenter.clearSearch }))
+  expect(writes).toEqual([])
+  fireEvent.click(screen.getByRole('button', { name: 'Add Writer' }))
+  expect(screen.getByText(en.agentCenter.allSelected)).toBeTruthy()
   await waitFor(() => expect(writes).toEqual([['3', ['missing', 'writer']]]))
   fireEvent.click(screen.getByRole('button', { name: 'List' }))
   fireEvent.click(screen.getByRole('button', { name: 'Remove Writer' }))

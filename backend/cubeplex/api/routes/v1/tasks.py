@@ -97,7 +97,7 @@ async def external(
 async def external_status(task_id: str, ctx: Member) -> dict[str, Any]:
     async with db.async_session_maker() as session:
         scope = TaskScope(session, ctx)
-        _, attempt = await scope.load(task_id)
+        task, attempt = await scope.load(task_id)
         op = await Operations(session, org_id=ctx.org_id, workspace_id=ctx.workspace_id).lookup(
             task_id
         )
@@ -113,6 +113,10 @@ async def external_status(task_id: str, ctx: Member) -> dict[str, Any]:
             if key in (op.delivery or {}):
                 evidence[key] = (op.delivery or {})[key]
         evidence.update(verification(op))
+        if evidence.get("verification") == "automatic" and (
+            task.cancelled or attempt.status not in {"failed", "reconciling"}
+        ):
+            evidence["verification"] = "manual"
         if op.state in ("target_changed", "needs_input"):
             evidence.update(await summary(scope, attempt, op))
         elif op.state == "unsupported_file":

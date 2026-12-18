@@ -10,6 +10,7 @@ from sqlmodel import col, select
 
 from cubeplex.llm.snapshot import LLMSnapshot
 from cubeplex.models import AgentTask, ExecutionAttempt
+from cubeplex.repositories.agent_role import RoleRepository
 from cubeplex.services.orchestration.delegation import Assignment, Delegate, handoff
 from cubeplex.services.orchestration.results import authorized_result
 from cubeplex.services.orchestration.tasks import TaskScope
@@ -85,7 +86,6 @@ async def dispatch_step(
             or failed.agent_id == proposal.agent_id
         ):
             raise PermissionError("Expected a failed lookup in this goal")
-        from cubeplex.repositories.agent_role import RoleRepository
 
         roles = RoleRepository(scope.db, org_id=parent.org_id, workspace_id=parent.workspace_id)
         profile = await roles.revision(
@@ -127,8 +127,25 @@ async def dispatch_step(
             raise PermissionError("Only read and draft steps can continue a conversation")
         await authorized_result(scope, prior.result_ref, parent)
         identity.append(continue_task_id)
-    if not external:
-        identity.extend([parent.goal_revision, sorted(deliveries.values())])
+    source = await scope.db.get(ExecutionAttempt, parent.attempt_id)
+    if not source:
+        raise PermissionError
+
+    roles = RoleRepository(scope.db, org_id=parent.org_id, workspace_id=parent.workspace_id)
+    profile = await roles.revision(
+        source.intent["superagent_id"], source.intent["profile_revision_id"]
+    )
+    risk = profile.snapshot.get("risk_rules", {}).get(proposal.agent_id)
+    if not external or risk in {"read", "draft"}:
+        identity.extend(
+            [
+                parent.goal_revision,
+                fields or proposal.content.strip(),
+                required,
+                replaces,
+                sorted(deliveries.values()),
+            ]
+        )
     key = sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     # The decision holds the conversation lock. Follow the stable child through retries.
     existing = await scope.db.scalar(
@@ -158,7 +175,8 @@ async def dispatch_step(
             raise PermissionError("Expected a current dependency in this goal")
     if existing:
         task, attempt = await scope.load(existing)
-        if attempt.intent["supervisor_step"].get("replaces") != replaces:
+        step = attempt.intent["supervisor_step"]
+        if step.get("replaces") != replaces or step.get("required") != required:
             raise PermissionError("Cannot change the purpose of an approved task")
         if sorted(task.start_after) != starts or sorted(task.submit_after) != submits:
             raise PermissionError("Cannot replace approved dependencies")
@@ -191,11 +209,10 @@ async def dispatch_step(
             "continue_task_id": continue_task_id,
             "inputs": fields,
             "deliveries": sorted(deliveries.values()),
+            "step_id": child["task_id"],
             "key": key,
         },
     }
-    source = await scope.db.get(ExecutionAttempt, parent.attempt_id)
-    if source:
-        source.intent = {**source.intent, "idle_decisions": 0}
+    source.intent = {**source.intent, "idle_decisions": 0}
     await scope.db.flush()
     return child

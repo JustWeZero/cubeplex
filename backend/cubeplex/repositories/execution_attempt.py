@@ -100,6 +100,11 @@ class ExecutionAttemptRepository:
             data={"status": attempt.status},
         )
 
+        if attempt.autonomous and attempt.status in {"completed", "failed", "cancelled"}:
+            from cubeplex.services.orchestration.dependencies import finish_root
+
+            await finish_root(self.db, attempt)
+
     async def _recover(self, queue: str, now: datetime) -> None:
         rows = await self.db.execute(
             select(ExecutionAttempt, ExecutionDispatch, ConversationExecutionAdmission)
@@ -498,7 +503,7 @@ class ExecutionAttemptRepository:
         return True
 
     async def finish_verified(
-        self, task: AgentTask, attempt: ExecutionAttempt, output: str
+        self, task: AgentTask, attempt: ExecutionAttempt, output: str | None
     ) -> None:
         """Publish only while the waiting attempt still owns this task and admission."""
         if task.cancelled or attempt.status != "reconciling":
@@ -511,8 +516,9 @@ class ExecutionAttemptRepository:
         if admission.run_finished_at or not await permitted(self.db, attempt, admission):
             return
         now = self.clock()
+        status: Literal["completed", "failed"] = "completed" if output is not None else "failed"
         if not await service.record_run_terminal_outcome(
-            admission_id=admission.id, attempt_id=attempt.id, status="completed", now=now
+            admission_id=admission.id, attempt_id=attempt.id, status=status, now=now
         ):
             return
         if not await service.record_run_finished(
@@ -520,5 +526,5 @@ class ExecutionAttemptRepository:
         ):
             raise RuntimeError("Admission changed during reconciliation")
         task.result = output
-        attempt.status = "completed"
+        attempt.status = status
         await self._event(attempt, admission.actor_user_id)

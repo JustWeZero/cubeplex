@@ -28,8 +28,7 @@ from cubeplex.services.agent_profiles import (
     draft_of,
 )
 from cubeplex.services.profile_distribution import Confirm, Target, distribution
-from cubeplex.services.supervisor_trials import TrialMessage, Trials, describe
-from cubeplex.streams.conversation_view import ConversationView
+from cubeplex.services.supervisor_trials import TrialMessage, Trials
 
 router = APIRouter(tags=["superagents"])
 Session = Annotated[AsyncSession, Depends(get_session)]
@@ -379,17 +378,7 @@ async def trial_history(access: TrialAccess, before: str | None = None) -> list[
 
 @router.get(TRIALS + "/{trial_id}")
 async def trial_details(access: TrialAccess, trial_id: str, ctx: Admin) -> Data:
-    return await trial_snapshot(access, trial_id, ctx)
-
-
-async def trial_snapshot(access: Trials, trial_id: str, ctx: RequestContext) -> Data:
-    item = await access.get(trial_id)
-    revision = await access.s.roles.revision(item.agent_id, item.revision_id)
-    snapshot = draft_of(revision.snapshot).model_dump()
-    info = describe(item)
-    await access.s.db.commit()
-    state = await ConversationView(info["conversation_id"], ctx).snapshot(trial_details=True)
-    return {**info, "snapshot": snapshot, **state}
+    return await access.snapshot(trial_id, ctx)
 
 
 @router.post(TRIALS + "/{trial_id}/messages")
@@ -420,7 +409,7 @@ async def org_trial_history(access: OrgTrialAccess, before: str | None = None) -
 
 @router.get(ORG_TRIALS + "/{trial_id}")
 async def org_trial_details(access: OrgTrialAccess, trial_id: str, ctx: Member) -> Data:
-    return await trial_snapshot(access, trial_id, ctx)
+    return await access.snapshot(trial_id, ctx)
 
 
 @router.post(ORG_TRIALS + "/{trial_id}/messages")

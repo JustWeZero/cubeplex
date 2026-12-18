@@ -45,6 +45,13 @@ export function CandidateBoard({
   const drag = useRef<string | null>(null)
   const [positions, place] = useState<Record<string, Point>>({})
   const pool = new Map(workers.map((w) => [w.id, w]))
+  const available = workers.filter((worker) => !ids.includes(worker.id))
+  const matches = available.filter((worker) =>
+    [worker.name, worker.description, worker.draft?.description, worker.id]
+      .join(' ')
+      .toLowerCase()
+      .includes(search.trim().toLowerCase()),
+  )
   const worker = pool.get(selected)
   const details = worker?.draft
   const labels = (id: string) =>
@@ -126,37 +133,39 @@ export function CandidateBoard({
               }}
             />
             <div className="max-h-64 overflow-y-auto">
-              {workers
-                .filter(
-                  (w) =>
-                    !ids.includes(w.id) &&
-                    [w.name, w.description, w.draft?.description, w.id]
-                      .join(' ')
-                      .toLowerCase()
-                      .includes(search.trim().toLowerCase()),
-                )
-                .map((w) => (
-                  <Button
-                    type="button"
-                    className="w-full cursor-grab justify-start"
-                    variant="ghost"
-                    key={w.id}
-                    draggable
-                    onDragStart={(e) => {
-                      drag.current = w.id
-                      e.dataTransfer.setData('text/plain', w.id)
-                    }}
-                    onDragEnd={() => {
-                      drag.current = null
-                    }}
-                    aria-label={t('addWorker', { name: w.name })}
-                    onClick={() => add(w.id)}
-                  >
-                    <Plus />
-                    <span className="truncate">{w.name}</span>
-                  </Button>
-                ))}
-              {!workers.length && <p>{t('empty')}</p>}
+              {matches.map((w) => (
+                <Button
+                  type="button"
+                  className="w-full cursor-grab justify-start"
+                  variant="ghost"
+                  key={w.id}
+                  draggable
+                  onDragStart={(e) => {
+                    drag.current = w.id
+                    e.dataTransfer.setData('text/plain', w.id)
+                  }}
+                  onDragEnd={() => {
+                    drag.current = null
+                  }}
+                  aria-label={t('addWorker', { name: w.name })}
+                  onClick={() => add(w.id)}
+                >
+                  <Plus />
+                  <span className="truncate">{w.name}</span>
+                </Button>
+              ))}
+              {!matches.length && (
+                <div role="status">
+                  <p>
+                    {t(!workers.length ? 'empty' : available.length ? 'noMatches' : 'allSelected')}
+                  </p>
+                  {search && (
+                    <Button type="button" variant="ghost" size="sm" onClick={() => setSearch('')}>
+                      {t('clearSearch')}
+                    </Button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         )}

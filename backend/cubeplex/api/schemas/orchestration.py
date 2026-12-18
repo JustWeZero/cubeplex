@@ -141,6 +141,8 @@ class TaskOut(BaseModel):
     agent_id: str = Field(description="supervisor or a published specialist ID.")
     status: AttemptStatus
     business_status: str | None = None
+    step_id: str | None = None
+    pending_actions: list[dict[str, str]] = Field(default_factory=list)
     final_result_ref: str | None = None
     unmet_requirements: list[str] = Field(default_factory=list)
     pause_reason: str | None = None

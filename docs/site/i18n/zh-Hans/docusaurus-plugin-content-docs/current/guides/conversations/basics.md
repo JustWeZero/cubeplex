@@ -250,7 +250,9 @@ A2A 入站默认关闭。工作空间管理员可为私有原生 Worker 调用 `
 
 派发器会在五分钟内按已知的 A2A 任务 ID 或 Hermes 运行 ID 进行只读查询。若仍未获得可信回执，`verification` 变为 `manual`。自主任务保持核实状态，依赖该结果的工作不能继续。你可以取消任务及其子任务。
 
-发起人必须仍有权访问原 Worker 和连接。向 `POST /tasks/{child_id}/reconcile` 提交状态响应中的当前 `operation_id`、`state_version`、唯一的 `client_message_id` 和 `action`。使用 `query` 再次查询，或使用 `record` 登记结论 `conclusion`（`executed`、`not_executed` 或 `unknown`）和依据 `evidence_ref`（如回执编号）。请勿在依据中填写密钥。同一请求重试时复用消息 ID。版本冲突返回 409。人工记录保留操作人和时间，不能作为下游所需的结果。取消后收到的依据不会恢复任务。
+发起人必须仍有权访问原 Worker 和连接。向 `POST /tasks/{child_id}/reconcile` 提交状态响应中的当前 `operation_id`、`state_version`、唯一的 `client_message_id` 和 `action`。使用 `query` 再次查询，或使用 `record` 登记结论 `conclusion`（`executed`、`not_executed` 或 `unknown`）和依据 `evidence_ref`（如回执编号）。请勿在依据中填写密钥。同一请求重试时复用消息 ID。版本冲突返回 409。人工记录保留操作人和时间。没有支持查询的远端 ID 时，直接进入人工核验。自主任务等待核验时，登记 `executed` 或 `not_executed` 会结束操作核验。由于没有收到结果，本地任务会标为失败，下游步骤不能把回执当作结果。登记 `unknown` 会保留待核验状态。
+
+根任务通过 `pending_actions` 列出待处理步骤。没有分支可继续时，查看 `business_status` 是否为 `waiting_confirmation` 或 `reconciling`。时间线中的 `operation_reconciled` 包含依据引用。每个结束的自主根任务会有一条 `execution_finished` 事件，包含业务状态、可用的最终结果引用、未满足项和统计。取消后收到的依据不会恢复任务。
 
 如需允许已认证的入站请求，请设置 `public_base_url`，使用同一工作空间 API 下的 `/tasks/{parent_id}/a2a/{agent_id}`。父任务所有者可通过 `GET /.well-known/agent-card.json` 读取能力卡，通过 `POST /message:send` 发送一个 `ROLE_USER` 文本片段，通过 `GET /tasks/{id}` 轮询，通过 `POST /tasks/{id}:cancel` 取消。此接口不接受文件或推送通知。开放生产流量前，请在目标部署上验证这些行为。
 

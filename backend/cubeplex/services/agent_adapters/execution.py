@@ -30,6 +30,8 @@ from .network import apply_auth, connection_client
 from .registry import Binding, Operations, fingerprint, resolve_operation
 from .wire import Rejected, Run
 
+VERIFICATION_WINDOW = timedelta(minutes=5)
+
 
 async def operation(db: AsyncSession, lease: ExecutionLease, key: str) -> ExternalOperation:
     op = await Operations(db, org_id=lease.org_id, workspace_id=lease.workspace_id).get(key)
@@ -248,7 +250,7 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                 op.delivery = {
                     **(op.delivery or {}),
                     "rpc": run.a2a_rpc,
-                    "verify_until": utc_isoformat(datetime.now(UTC) + timedelta(minutes=5)),
+                    "verify_until": utc_isoformat(datetime.now(UTC) + VERIFICATION_WINDOW),
                 }
                 op.state = state = "unknown"
             if run.remote_id:
@@ -401,7 +403,7 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                 if state == "unknown":
                     op.delivery = {
                         **(op.delivery or {}),
-                        "verify_until": utc_isoformat(datetime.now(UTC) + timedelta(minutes=5)),
+                        "verify_until": utc_isoformat(datetime.now(UTC) + VERIFICATION_WINDOW),
                     }
                 if state in ("target_changed", "needs_input"):
                     op.delivery = {

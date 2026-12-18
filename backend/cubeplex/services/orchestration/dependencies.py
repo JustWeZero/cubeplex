@@ -37,6 +37,59 @@ async def changed(db: AsyncSession, task: AgentTask, a: ExecutionAttempt, **extr
     )
 
 
+async def finish_root(db: AsyncSession, attempt: ExecutionAttempt) -> None:
+    if not attempt.autonomous or not attempt.task_id:
+        return
+    task = await db.get(AgentTask, attempt.task_id)
+    if not task or task.parent_task_id or task.attempt_id != attempt.id:
+        return
+    if not task.cancelled and (
+        attempt.awaiting_result or attempt.status not in {"completed", "failed", "cancelled"}
+    ):
+        return
+    from cubeplex.models.conversation_event import ConversationEvent
+
+    # All terminal writers already hold the conversation lock.
+    if await db.scalar(
+        select(ConversationEvent.id).where(
+            ConversationEvent.conversation_id == task.conversation_id,
+            ConversationEvent.task_id == task.id,
+            ConversationEvent.event_type == "execution_finished",
+        )
+    ):
+        return
+    delivery = attempt.intent.get("delivery", {})
+    status = "cancelled" if task.cancelled else attempt.status
+    data: dict[str, Any] = {
+        "status": status,
+        "schema_version": 1,
+        "goal_revision": task.goal_revision,
+        "business_status": "stopped"
+        if status == "cancelled"
+        else delivery.get("business_status", status),
+        "unmet_requirements": delivery.get("unmet_requirements", []),
+        "stats": {
+            "workers": len(delivery.get("agents", [])),
+            "sources": len(delivery.get("sources", [])),
+            "artifacts": len(delivery.get("artifacts", [])),
+        },
+    }
+    if task.result_ref and delivery and not task.cancelled:
+        data.update(result_ref=task.result_ref, final_result_ref=task.result_ref)
+    await append_event(
+        db,
+        task.conversation_id,
+        event_type="execution_finished",
+        actor_user_id=task.actor_user_id,
+        task_id=task.id,
+        attempt_id=attempt.id,
+        session_id=attempt.session_id,
+        run_id=attempt.run_id,
+        instance_id=attempt.instance_id,
+        data=data,
+    )
+
+
 async def invalidate_waiters(db: AsyncSession, source: AgentTask) -> None:
     """A cancelled or replaced revision can never supply its promised result."""
     rows = await db.execute(

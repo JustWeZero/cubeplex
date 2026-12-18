@@ -30,6 +30,7 @@ from tests.e2e.test_superagents import publish
         "read",
         "recover",
         "stop",
+        "manual",
     ],
 )
 async def test_write_requires_current_consent(
@@ -71,7 +72,7 @@ async def test_write_requires_current_consent(
     parent = goal.json()
     from tests.e2e.test_supervisor_delivery import call, claim, tools_for
 
-    if case in ("recover", "stop"):
+    if case in ("recover", "stop", "manual"):
         from cubeplex.config import config
 
         monkeypatch.setitem(config.multi_agent, "supervisor_ready", False)
@@ -82,8 +83,13 @@ async def test_write_requires_current_consent(
     tools = await tools_for(session_factory, member, root_lease)
     receipt = await call(tools["delegate_task"], agent_id=worker, content="Send invoice 109")
     replay = await call(tools["delegate_task"], agent_id=worker, content="Please send invoice 109")
-    assert replay["task_id"] == receipt["task_id"]
-    if case == "deny":
+    if case == "read":
+        assert replay["task_id"] != receipt["task_id"]
+        retry = await call(tools["delegate_task"], agent_id=worker, content="Send invoice 109")
+        assert retry["task_id"] == receipt["task_id"]
+    else:
+        assert replay["task_id"] == receipt["task_id"]
+    if case in ("deny", "manual"):
         async with session_factory.begin() as db:
             assert await ExecutionAttemptRepository(db).finish(root_lease, "completed")
     child = (await member.get(f"{base}/tasks/{receipt['task_id']}")).json()
@@ -145,7 +151,7 @@ async def test_write_requires_current_consent(
             }
         )
         sent = network.post(endpoint + "/message:send").respond(400)
-        if case in ("recover", "stop"):
+        if case in ("recover", "stop", "manual"):
             sent.respond(
                 json={
                     "task": {
@@ -163,21 +169,28 @@ async def test_write_requires_current_consent(
             await execute_step(resumed)
             await execute_step(resumed)
             assert sent.call_count == int(case == "approve")
-        if case not in ("approve", "recover", "stop"):
+        if case not in ("approve", "recover", "stop", "manual"):
             assert not network.calls
-    if case in ("recover", "stop"):
+    if case in ("recover", "stop", "manual"):
         from cubeplex.services.agent_adapters.reconciliation import recover
 
         path = f"{base}/tasks/{child['task_id']}"
         status = (await member.get(path)).json()
         assert status["status"] == "reconciling"
+        if case == "manual":
+            root = (await member.get(f"{base}/tasks/{parent['task_id']}")).json()
+            assert root["business_status"] == root["status"] == "reconciling"
+            assert root["pending_actions"] == [{"kind": "reconcile", "task_id": child["task_id"]}]
         assert status["result_ref"] is None
         if case == "stop":
             stopped = await member.post(
                 path + "/cancel", json={k: child[k] for k in ("attempt_id", "goal_revision")}
             )
             assert stopped.is_success, stopped.text
+        if case in ("stop", "manual"):
             op = (await member.get(path + "/external")).json()
+            if case == "stop":
+                assert op["verification"] == "manual"
             command = {
                 "client_message_id": "after-stop",
                 "operation_id": op["operation_id"],
@@ -189,8 +202,28 @@ async def test_write_requires_current_consent(
             recorded = await member.post(path + "/reconcile", json=command)
             assert recorded.is_success, recorded.text
             assert recorded.json()["records"][-1]["evidence_ref"] == "receipt-109"
-            assert (await member.get(path)).json()["status"] == "cancelled"
+            final = (await member.get(path)).json()
+            assert final["status"] == ("cancelled" if case == "stop" else "failed")
+            assert final["result_ref"] is None
+            if case == "manual":
+                assert recorded.json()["verification"] == "verified"
+                events = (await member.get(f"{base}/tasks/{parent['task_id']}/timeline")).json()[
+                    "items"
+                ]
+                (event,) = [e for e in events if e["type"] == "operation_reconciled"]
+                assert event["data"]["evidence_ref"] == "receipt-109"
             return
+        # Recovery must honor the same fallback window as the status reader.
+        from cubeplex.models import ExternalOperation
+
+        evidence = (await member.get(path + "/external")).json()
+        async with session_factory.begin() as db:
+            operation = await db.get(ExternalOperation, evidence["operation_id"])
+            assert operation and operation.delivery
+            operation.delivery = {
+                k: v for k, v in operation.delivery.items() if k != "verify_until"
+            }
+        assert (await member.get(path + "/external")).json()["verification"] == "automatic"
         with respx.mock as network:
             network.get(endpoint + "/tasks/invoice").respond(
                 json={

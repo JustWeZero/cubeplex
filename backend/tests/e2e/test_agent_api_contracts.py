@@ -642,6 +642,9 @@ async def _partial_delivery(
         for e in timeline["items"]
         if e["task_id"] == task_id and e["type"] == "task_updated"
     ]
+    (finished,) = [e["data"] for e in timeline["items"] if e["type"] == "execution_finished"]
+    for key in ("business_status", "final_result_ref", "unmet_requirements"):
+        assert finished[key] == final[key]
     assert events[-1] == final["status"] == "failed"
     assert not {"failed", "completed", "cancelled"}.intersection(events[:-1])
     return str(final["final_result_ref"])

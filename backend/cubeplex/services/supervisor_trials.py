@@ -2,10 +2,8 @@ from datetime import UTC, datetime
 
 from fastapi import HTTPException
 from pydantic import Field
-from sqlalchemy import func, select
-from sqlalchemy.sql import Select
-from sqlmodel import col
 
+from cubeplex.auth.context import RequestContext
 from cubeplex.llm.snapshot import load_llm_snapshot
 from cubeplex.models import Conversation
 from cubeplex.models.agent_role import (
@@ -13,10 +11,10 @@ from cubeplex.models.agent_role import (
     AgentPolicy,
     AgentRevision,
     OrganizationAgent,
-    OrganizationAgentRevision,
     SupervisorTrial,
 )
 from cubeplex.models.conversation_participant import ConversationParticipant
+from cubeplex.repositories.supervisor_trial import TrialRepository
 from cubeplex.services.agent_profiles import Data, Definition, Profile, Profiles, Strict, draft_of
 from cubeplex.services.conversation_execution import (
     ConversationExecutionService,
@@ -26,6 +24,7 @@ from cubeplex.services.conversation_execution import (
     UserMessageIntent,
     WorkerQueueFullError,
 )
+from cubeplex.streams.conversation_view import ConversationView
 from cubeplex.utils.time import utc_isoformat
 
 
@@ -52,23 +51,19 @@ class Trials:
         assert s.ws
         self.ws = s.ws
 
-    def query(self) -> Select[tuple[SupervisorTrial]]:
-        stmt = select(SupervisorTrial).filter_by(
-            org_id=self.s.org,
-            workspace_id=self.s.ws,
-            actor_user_id=self.s.actor,
-        )
-        if isinstance(self.row, OrganizationAgent):
-            return stmt.join(
-                AgentDefinition, col(SupervisorTrial.agent_id) == AgentDefinition.id
-            ).where(
-                col(AgentDefinition.kind) == "trial_supervisor",
-                col(AgentDefinition.draft)["source"].as_string() == self.row.id,
-            )
-        return stmt.filter_by(agent_id=self.row.id)
+        self.repo = TrialRepository(s.db, s.org, self.ws, s.actor, row)
+
+    async def snapshot(self, trial_id: str, ctx: RequestContext) -> Data:
+        item = await self.get(trial_id)
+        revision = await self.s.roles.revision(item.agent_id, item.revision_id)
+        snapshot = draft_of(revision.snapshot).model_dump()
+        info = describe(item)
+        await self.s.db.commit()
+        state = await ConversationView(info["conversation_id"], ctx).snapshot(trial_details=True)
+        return {**info, "snapshot": snapshot, **state}
 
     async def get(self, key: str) -> SupervisorTrial:
-        trial = await self.s.db.scalar(self.query().where(col(SupervisorTrial.id) == key))
+        trial = await self.repo.find(key)
         if not trial or (
             isinstance(self.row, OrganizationAgent)
             and not (await self.s.roles.policy(trial.agent_id)).permits(self.s.actor)
@@ -77,11 +72,7 @@ class Trials:
         return trial
 
     async def history(self, before: str | None) -> list[Data]:
-        stmt = self.query()
-        if before:
-            stmt = stmt.where(col(SupervisorTrial.id) < before)
-        rows = await self.s.db.scalars(stmt.order_by(col(SupervisorTrial.id).desc()).limit(50))
-        return [describe(row) for row in rows]
+        return [describe(row) for row in await self.repo.history(before)]
 
     async def bind_source(
         self, source: OrganizationAgent, conversation: str, data: Data
@@ -145,7 +136,7 @@ class Trials:
                 raise HTTPException(422, "Unknown worker") from exc
             if worker.kind not in ("native", "external") or not worker.active_revision_id:
                 raise HTTPException(422, "Publish the worker first")
-            pinned = await s.db.get(OrganizationAgentRevision, worker.active_revision_id)
+            pinned = await self.repo.published(worker.id)
             if not pinned or pinned.agent_id != worker.id:
                 raise HTTPException(422)
             snapshot = await s.checked(worker, draft_of(pinned.snapshot))
@@ -173,9 +164,7 @@ class Trials:
 
     async def start(self, body: TrialMessage) -> SupervisorTrial:
         s, row = self.s, self.row
-        prior = await s.db.scalar(
-            self.query().where(col(SupervisorTrial.client_message_id) == body.client_message_id)
-        )
+        prior = await self.repo.prior(body.client_message_id)
         if prior:
             return prior
         draft = draft_of(row.draft)
@@ -193,11 +182,7 @@ class Trials:
         conv.superagent_id = row.id
         # Instances reference real immutable revisions. Reserve negative versions for
         # trial-only snapshots, never reachable from publication or restore.
-        minimum = await s.db.scalar(
-            select(func.min(col(AgentRevision.version))).where(
-                col(AgentRevision.agent_id) == row.id
-            )
-        )
+        minimum = await self.repo.minimum(row.id)
         revision = AgentRevision(
             org_id=s.org,
             workspace_id=self.ws,
@@ -276,7 +261,7 @@ class Trials:
             raise HTTPException(422, str(exc)) from exc
         attempt = result.attempt
         assert attempt
-        conv = await s.db.get(Conversation, trial.conversation_id)
+        conv = await self.repo.conversation(trial.conversation_id)
         assert conv
         response = {
             **describe(trial),

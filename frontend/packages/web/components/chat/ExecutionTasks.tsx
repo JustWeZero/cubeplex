@@ -368,12 +368,11 @@ function TaskTiming({ task, execution }: { task: ExecutionTask; execution: Execu
   }, [until])
   const delta = receivedAt ? Math.max(0, Math.floor((now - receivedAt) / 1000)) : 0
   const elapsed = Math.min(limit, delta)
-  const timing = task.timing && { ...task.timing }
-  if (timing) {
-    if (task.status === 'queued') timing.queue += elapsed
-    if (task.status === 'running') timing.execution += elapsed
-    if (task.status === 'waiting') timing.waiting += elapsed
-    timing.remaining = Math.max(0, timing.remaining - Math.min(running, delta))
+  const timing = task.timing && {
+    queue: task.timing.queue + (task.status === 'queued' ? elapsed : 0),
+    execution: task.timing.execution + (task.status === 'running' ? elapsed : 0),
+    waiting: task.timing.waiting + (task.status === 'waiting' ? elapsed : 0),
+    remaining: Math.max(0, task.timing.remaining - Math.min(running, delta)),
   }
   return (
     <p className="mt-1 text-xs text-muted-foreground">
@@ -511,7 +510,10 @@ function TaskRow({
         </summary>
         {Array.from(attempts, ([id, run]) => (
           <p className="break-words" key={id}>
-            {run.created_at} · {id} · {run.status}
+            {run.created_at} · {id}{' '}
+            {run.status &&
+              t.has(run.status as ExecutionTask['status']) &&
+              ' · ' + t(run.status as ExecutionTask['status'])}
           </p>
         ))}
       </details>
@@ -614,15 +616,17 @@ function TaskRow({
   )
 }
 
+type WorkflowLabels = (typeof import('@/messages/en.json'))['executionTasks']['delivery']
+
 interface Delivery {
   state: string
   target_revision?: string
   changes?: Array<'destination' | 'credential' | 'identity' | 'protocol' | 'inputs'>
   workflow_events?: Array<{
-    event: string
+    event: keyof WorkflowLabels['events'] | 'tool.started' | 'tool.completed' | 'run.waiting'
     at: string
     node_id?: string
-    status?: string
+    status?: keyof WorkflowLabels['states']
     elapsed_ms?: number
   }>
   missing?: Record<
@@ -665,6 +669,18 @@ function ExternalDelivery({
     }
   }, [client, path, task.status, version])
   if (!data) return null
+  if (data.state === 'error')
+    return (
+      <Button size="xs" onClick={() => refresh((v) => v + 1)}>
+        {t('refresh')}
+      </Button>
+    )
+  const eventLabel = (event: NonNullable<Delivery['workflow_events']>[number]['event']) => {
+    if (event === 'tool.started') return t('events.tool_started')
+    if (event === 'tool.completed') return t('events.tool_completed')
+    if (event === 'run.waiting') return t('events.run_waiting')
+    return t.has(`events.${event}`) ? t(`events.${event}`) : t('workflowEvents')
+  }
   const progress = data.workflow_events?.length ? (
     <details>
       <summary>{t('workflowEvents')}</summary>
@@ -674,8 +690,8 @@ function ExternalDelivery({
             {[
               new Date(e.at).toLocaleTimeString(),
               e.node_id,
-              e.event,
-              e.status,
+              eventLabel(e.event),
+              e.status && t.has(`states.${e.status}`) && t(`states.${e.status}`),
               e.elapsed_ms != null && e.elapsed_ms + ' ms',
             ]
               .filter(Boolean)
@@ -692,12 +708,6 @@ function ExternalDelivery({
         {progress}
         <p role="status">{t('unknown')}</p>
       </>
-    )
-  if (data.state === 'error')
-    return (
-      <Button size="xs" onClick={() => refresh((v) => v + 1)}>
-        {t('refresh')}
-      </Button>
     )
   if (task.status !== 'waiting' || !data.target_revision)
     return (

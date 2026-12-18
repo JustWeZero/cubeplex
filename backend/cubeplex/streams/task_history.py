@@ -133,6 +133,7 @@ async def timeline(
                         if limit is None:
                             outputs[str(task.result_ref)] = envelope.get("data")
                         data["result_ref"] = task.result_ref
+                        final_fields(event, data, envelope)
                     else:
                         complete = False
                 if task.parent_task_id in tasks:
@@ -322,11 +323,35 @@ def reconstruct(page: dict[str, Any]) -> dict[str, Any]:
 
 
 def event_fields(event: ConversationEvent) -> dict[str, Any]:
-    return {
+    data = {
         k: event.data[k]
         for k in ("status", "agent_id", "goal_revision", "kind", "approval_id")
         if k in event.data and isinstance(event.data[k], (str, int))
     }
+    if event.event_type == "operation_reconciled":
+        keys = (
+            "operation_id",
+            "state",
+            "state_version",
+            "actor",
+            "at",
+            "action",
+            "conclusion",
+            "evidence_ref",
+        )
+        data.update({k: event.data[k] for k in keys if k in event.data})
+    if event.event_type == "execution_finished":
+        final_keys = ("business_status", "schema_version", "stats")
+        data.update({k: event.data[k] for k in final_keys if k in event.data})
+        if "result_ref" not in event.data:
+            data["unmet_requirements"] = event.data.get("unmet_requirements", [])
+    return data
+
+
+def final_fields(event: ConversationEvent, data: dict[str, Any], envelope: dict[str, Any]) -> None:
+    if event.event_type == "execution_finished":
+        data["final_result_ref"] = data["result_ref"]
+        data["unmet_requirements"] = envelope.get("unmet_requirements", [])
 
 
 async def current_result(
@@ -350,6 +375,11 @@ async def current_result(
 async def live_fields(
     session: AsyncSession, view: ConversationView, event: ConversationEvent
 ) -> dict[str, Any]:
+    if event.event_type in {
+        "execution_finished",
+        "operation_reconciled",
+    } and not await session.scalar(view.attempts().where(ExecutionAttempt.id == event.attempt_id)):
+        return {}
     data = event_fields(event)
     if event.event_type in {"approval_requested", "approval_resolved"}:
         data.update(
@@ -363,6 +393,7 @@ async def live_fields(
         task = await session.get(AgentTask, event.task_id)
         if task and (envelope := await current_result(session, task, event)):
             data["result_ref"] = task.result_ref
+            final_fields(event, data, envelope)
             if "result" in event.data:
                 data["result"] = envelope
     if event.event_type == "inbox_updated":

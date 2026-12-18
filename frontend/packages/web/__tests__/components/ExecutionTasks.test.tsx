@@ -463,3 +463,43 @@ it('groups delegations, keeps candidates scoped and preserves the selected draft
   expect(screen.getByDisplayValue('retain this')).toBeTruthy()
   expect(screen.queryByText('Wait before starting')).toBeNull()
 })
+
+it('retries a completed task and translates recovered workflow evidence', async () => {
+  const client = createApiClient('')
+  client.setWorkspaceId('ws')
+  const receivedAt = Date.now()
+  let calls = 0
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (!url.includes('/external')) return Response.json([])
+    if (!calls++) return new Response(null, { status: 503 })
+    return Response.json({
+      state: 'success',
+      workflow_events: [
+        { event: 'node_finished', status: 'succeeded', at: new Date().toISOString() },
+      ],
+    })
+  })
+  const view = (a: ExecutionTask) => (
+    <NextIntlClientProvider locale="en" messages={en}>
+      <ExecutionTasks
+        client={client}
+        workspaceId="ws"
+        conversationId="conv"
+        execution={{
+          receivedAt,
+          tasks: [a],
+          roots: [],
+          active_runs: [],
+          pending_approvals: [],
+          cursor: '1',
+        }}
+        renderApproval={() => null}
+      />
+    </NextIntlClientProvider>
+  )
+
+  render(view({ ...task('A'), external: true, status: 'completed' }))
+  fireEvent.click(await screen.findByText(en.executionTasks.delivery.refresh))
+  await screen.findByText(/Node finished · Succeeded/)
+  expect(calls).toBe(2)
+})

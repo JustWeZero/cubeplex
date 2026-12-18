@@ -1,7 +1,7 @@
 """Read-only checks on a previously transmitted operation."""
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 import httpx
@@ -21,7 +21,7 @@ from cubeplex.streams.conversation_events import append_event
 from cubeplex.utils.time import utc_isoformat
 
 from . import a2a, hermes
-from .execution import audit, authenticate
+from .execution import VERIFICATION_WINDOW, audit, authenticate
 from .network import connection_client
 from .registry import Binding, Operations, fingerprint, resolve_operation
 from .wire import Run
@@ -45,9 +45,10 @@ def verification(op: ExternalOperation) -> dict[str, Any]:
     until = (
         datetime.fromisoformat(delivery["verify_until"])
         if "verify_until" in delivery
-        else op.updated_at + timedelta(minutes=5)
+        else op.updated_at + VERIFICATION_WINDOW
     )
-    phase = "automatic" if datetime.now(UTC) < until else "manual"
+    can_poll = op.remote_id and delivery.get("revisions", {}).get("protocol") in ("hermes", "a2a")
+    phase = "automatic" if can_poll and datetime.now(UTC) < until else "manual"
     return {
         "verification": phase if op.state == "unknown" else "verified",
         "verify_until": utc_isoformat(until),
@@ -164,6 +165,17 @@ async def reconcile(ctx: RequestContext, task_id: str, body: Check) -> None:
             if not task.cancelled and attempt.status == "reconciling":
                 await audit(TaskScope(db, ctx), op, "success")
                 await ExecutionAttemptRepository(db).finish_verified(task, attempt, output)
+        elif (
+            body.action == "record"
+            and body.conclusion in {"executed", "not_executed"}
+            and not task.cancelled
+            and attempt.status == "reconciling"
+        ):
+            # A receipt settles transmission, but is never a worker result.
+            op.state = "success" if body.conclusion == "executed" else "rejected"
+            await ExecutionAttemptRepository(db).finish_verified(task, attempt, None)
+            if attempt.status == "reconciling":
+                raise HTTPException(409)
         await append_event(
             db,
             task.conversation_id,
@@ -175,6 +187,7 @@ async def reconcile(ctx: RequestContext, task_id: str, body: Check) -> None:
             run_id=attempt.run_id,
             instance_id=attempt.instance_id,
             data={
+                **record,
                 "operation_id": op.id,
                 "state": op.state,
                 "state_version": body.state_version + 1,
@@ -194,9 +207,12 @@ async def recover() -> None:
             JOIN execution_attempts a ON a.id=op.attempt_id
             WHERE op.state='unknown' AND op.remote_id IS NOT NULL
                 AND a.status IN ('reconciling','failed') AND NOT t.cancelled
-                AND (op.delivery->>'verify_until')::timestamptz > now()
+                AND op.delivery->'revisions'->>'protocol' IN ('a2a', 'hermes')
+                AND COALESCE((op.delivery->>'verify_until')::timestamptz,
+                             op.updated_at + CAST(:window AS interval)) > now()
             ORDER BY op.updated_at, op.id LIMIT 16
-        """)
+        """),
+                {"window": VERIFICATION_WINDOW},
             )
         ).all()
     for key, actor in rows:
@@ -209,6 +225,10 @@ async def recover() -> None:
                     or verification(op)["verification"] != "automatic"
                 ):
                     continue
+                op.delivery = {
+                    **(op.delivery or {}),
+                    "verify_until": verification(op)["verify_until"],
+                }
                 op.updated_at = datetime.now(UTC)
                 user = await db.get(User, actor)
                 if not user or not user.is_active:

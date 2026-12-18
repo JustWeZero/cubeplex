@@ -36,6 +36,7 @@ def describe(task: AgentTask, attempt: ExecutionAttempt) -> dict[str, Any]:
         "final_result_ref": task.result_ref if delivery else None,
         "reason": step.get("reason"),
         "required": step.get("required"),
+        "step_id": step.get("step_id"),
         "task_id": task.id,
         "root_task_id": task.root_task_id,
         "parent_task_id": task.parent_task_id,
@@ -88,6 +89,38 @@ async def explain_queue(db: AsyncSession, items: list[dict[str, Any]]) -> None:
         queued[attempt_id]["queue_wait"] = stages[status]
 
 
+def pending_actions(
+    item: dict[str, Any], root: ExecutionAttempt, branches: Sequence[ExecutionAttempt]
+) -> None:
+    if not root.awaiting_result or item["status"] == "cancelled":
+        return
+    awaited = root.intent["awaited_task_ids"]
+    children = [a for a in branches if a.task_id in awaited]
+    actions = [
+        {
+            "task_id": a.task_id,
+            "kind": "reconcile"
+            if a.status == "reconciling"
+            else "limit"
+            if a.intent.get("pause_reason")
+            else "approval",
+        }
+        for a in children
+        if a.status in {"waiting", "reconciling"}
+    ]
+    item["pending_actions"] = actions
+    if (
+        not actions
+        or root.status != "completed"
+        or any(a.status in {"queued", "running"} for a in children)
+    ):
+        return
+    if any(a.status == "waiting" for a in children):
+        item.update(business_status="waiting_confirmation", status="waiting")
+    else:
+        item.update(business_status="reconciling", status="reconciling")
+
+
 async def task_views(
     db: AsyncSession, attempts: Sequence[ExecutionAttempt]
 ) -> list[dict[str, Any]]:
@@ -106,6 +139,7 @@ async def task_views(
     for item in items:
         attempt = by_id[item["attempt_id"]]
         if attempt.intent.get("autonomous"):
+            pending_actions(item, attempt, [a for a in attempts if a.id in tasks])
             root = item["root_task_id"]
             if root not in budgets:
                 budgets[root] = await limits.remaining(db, attempt, now)
@@ -177,6 +211,13 @@ class TaskScope:
             item.update(limits.project(attempt, now, await limits.remaining(self.db, attempt, now)))
         await explain_queue(self.db, [item])
         view = ConversationView(task.conversation_id, self.ctx)
+        if attempt.awaiting_result:
+            branches = await self.db.scalars(
+                view.attempts()
+                .join(AgentTask, col(ExecutionAttempt.id) == AgentTask.attempt_id)
+                .where(AgentTask.root_task_id == task.id)
+            )
+            pending_actions(item, attempt, branches.all())
         ids = await self.db.scalars(
             view.attempts()
             .join(AgentTask, col(ExecutionAttempt.id) == AgentTask.attempt_id)
@@ -219,6 +260,10 @@ class TaskScope:
                 now=datetime.now(UTC),
             )
             task.cancelled = True
+            if attempt.autonomous:
+                from cubeplex.services.orchestration.dependencies import finish_root
+
+                await finish_root(self.db, attempt)
             cancelled.append(task)
             if attempt.status == "completed":
                 from cubeplex.services.orchestration.dependencies import changed
