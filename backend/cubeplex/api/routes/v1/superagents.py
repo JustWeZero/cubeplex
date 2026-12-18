@@ -49,6 +49,15 @@ def workspace(ctx: Member, session: Session, backend: Backend) -> Profiles:
     return Profiles(session, backend, ctx.org_id, ctx.user.id, ctx.workspace_id)
 
 
+def catalog_profiles(ctx: Member, session: Session, backend: Backend) -> Profiles:
+    # Catalogs traverse shared connections in different orders (Python vs DB collation).
+    # Reading availability needs no reservation for a subsequent publish or dispatch.
+    return Profiles(
+        session, backend, ctx.org_id, ctx.user.id, ctx.workspace_id, lock_connections=False
+    )
+
+
+Catalog = Annotated[Profiles, Depends(catalog_profiles)]
 Org = Annotated[Profiles, Depends(organization)]
 Local = Annotated[Profiles, Depends(workspace)]
 
@@ -209,7 +218,7 @@ def workspace_routes(path: str, kind: str) -> None:
     LocalRow = Annotated[AgentDefinition, Depends(lookup)]
 
     @router.get(path)
-    async def catalog(ctx: Member, s: Local) -> list[Data]:
+    async def catalog(ctx: Member, s: Catalog) -> list[Data]:
         await s.dist.refresh_catalog(s.actor, kind)
         await s.db.commit()
         result = []
@@ -220,7 +229,7 @@ def workspace_routes(path: str, kind: str) -> None:
         return result
 
     @router.get(path + "/manage")
-    async def management(ctx: Admin, s: Local) -> list[Data]:
+    async def management(ctx: Admin, s: Catalog) -> list[Data]:
         await s.dist.refresh_catalog(s.actor, kind)
         await s.db.commit()
         result = []

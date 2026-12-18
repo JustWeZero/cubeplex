@@ -1,3 +1,5 @@
+import asyncio
+
 import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -75,8 +77,6 @@ async def test_distribution(
     assert (await admin.put(dist, json=plan)).status_code == 422
     assert (await member.get(path)).json() == []
     approved = {**plan, "confirmed_ids": [worker["id"]]}
-    import asyncio
-
     concurrent = await asyncio.gather(
         admin.put(dist, json=approved), admin.put(dist, json=approved)
     )
@@ -1712,19 +1712,168 @@ async def test_a2a_candidate_details(
                 "supportedInterfaces": [interface],
                 "skills": [{"id": "calculate", "description": "private"}, {"id": {"bad": 1}}],
                 "defaultInputModes": ["text/plain"],
-                "defaultOutputModes": ["application/json"],
+                "defaultOutputModes": ["text/plain", "application/json"],
             }
         )
         check = await admin.post(url + "/check")
         assert check.json()["error"] is None, check.text
     published = path + f"/superagents/{agent['id']}/workers"
-    for response in (await member.get(published), await admin.get(workers + "/manage")):
+    for response in (
+        await member.get(published),
+        await member.get(workers),
+        await admin.get(workers + "/manage"),
+    ):
         assert response.json()[0]["a2a"] == {
             "skills": ["calculate"],
             "inputs": ["text/plain"],
-            "outputs": ["application/json"],
+            "outputs": ["text/plain", "application/json"],
         }
         assert endpoint not in response.text and "private" not in response.text
     assert key not in (await member.get(published)).text
     assert (await admin.patch(url, json={"timeout_seconds": 22})).is_success
     assert "calculate" not in (await member.get(published)).text
+
+
+async def wait_for_connection_lock(db: AsyncSession, request: asyncio.Task[httpx.Response]) -> None:
+    from sqlalchemy import text
+
+    blocked = text(
+        "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted "
+        "AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))"
+    )
+    async with asyncio.timeout(10):
+        while not await db.scalar(blocked):
+            assert not request.done(), "request completed before the connection lock was released"
+            await asyncio.sleep(0.01)
+
+
+async def test_external_execution_serializes_revocation(
+    four_layer_admin_and_member: Pair,
+    model: dict[str, str],
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi import HTTPException
+
+    from cubeplex.models import ExecutionAttempt
+    from cubeplex.services.agent_adapters.registry import resolve_operation
+
+    (admin, _, _), (_, _, actor) = four_layer_admin_and_member
+    url, _, _, root, _ = await external_task(
+        four_layer_admin_and_member, model, monkeypatch, "workflow"
+    )
+    target = url.rsplit("/", 1)[-1]
+    async with asyncio.timeout(20), asyncio.TaskGroup() as tasks:
+        async with session_factory.begin() as db:
+            attempt = await db.get(ExecutionAttempt, root["attempt_id"])
+            assert attempt
+            await resolve_operation(db, attempt, actor, target)
+            revoke = tasks.create_task(admin.patch(url, json={"member_access": "none"}))
+            await wait_for_connection_lock(db, revoke)
+    assert revoke.result().status_code == 200
+    async with session_factory.begin() as db:
+        attempt = await db.get(ExecutionAttempt, root["attempt_id"])
+        assert attempt
+        with pytest.raises(HTTPException) as denied:
+            await resolve_operation(db, attempt, actor, target)
+        assert denied.value.status_code == 404
+
+
+async def test_concurrent_catalog_reads(
+    four_layer_admin_and_member: Pair,
+    model: dict[str, str],
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cubeplex.config import config
+    from cubeplex.models import mixins
+    from cubeplex.models.external_connection import WorkspaceConnection
+    from cubeplex.models.public_id import PREFIX_AGENT_DEFINITION
+
+    (admin, ws, _), _ = four_layer_admin_and_member
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    path = f"/api/v1/ws/{ws}"
+    keys: list[str] = []
+    revisions: dict[str, object] = {}
+    generate = mixins.generate_public_id
+    # Python puts X first, PostgreSQL en_US puts it last.
+    stem = generate(PREFIX_AGENT_DEFINITION)[:-1]
+    letters = iter("Xcde")
+
+    def worker_id(prefix: str) -> str:
+        return stem + next(letters) if prefix == PREFIX_AGENT_DEFINITION else generate(prefix)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mixins, "generate_public_id", worker_id)
+        for i, kind in enumerate(("workflow", "chatflow", "a2a", "a2a")):
+            name = f"Gateway {i}"
+            response = await admin.post(
+                path + "/external-agents",
+                json={
+                    "name": name,
+                    "endpoint": f"https://10.0.0.{i + 1}/v1",
+                    "kind": kind,
+                    "api_key": "hidden",
+                    "enabled": True,
+                    "member_access": "all",
+                },
+            )
+            assert response.status_code == 201, response.text
+            keys.append(response.json()["id"])
+            worker = await publish(
+                admin,
+                path + "/external-workers",
+                {"name": name, "connection_id": keys[-1], "description": "lookup"},
+            )
+            revisions[str(worker["id"])] = worker["active_revision_id"]
+    agent = await publish(
+        admin,
+        path + "/superagents",
+        {
+            "name": "Dispatcher",
+            "system_prompt": "Dispatch",
+            "model": model,
+            "worker_ids": list(revisions),
+            "dispatch_mode": "autonomous",
+        },
+    )
+
+    async def refresh() -> None:
+        paths = ("superagents", "superagents/manage", "external-workers", "external-workers/manage")
+        async with asyncio.timeout(15):
+            results = await asyncio.gather(*(admin.get(f"{path}/{route}") for route in paths))
+        for route, result in zip(paths, results, strict=True):
+            assert result.status_code == 200, result.text
+            expected = (
+                {str(agent["id"]): agent["active_revision_id"]}
+                if route.startswith("superagents")
+                else revisions
+            )
+            assert {
+                item["id"]: item["active_revision_id"]
+                for item in result.json()
+                if item["id"] in expected and item["available"]
+            } == expected
+
+    await refresh()
+    supervisor = f"{path}/superagents/{agent['id']}"
+    candidates = await admin.get(supervisor + "/workers")
+    assert {row["id"] for row in candidates.json()} == set(revisions)
+
+    # Even with bytewise collation, every catalog must finish before a writer commits.
+    async with asyncio.timeout(25), asyncio.TaskGroup() as tasks:
+        async with session_factory.begin() as db:
+            connection = await db.get(WorkspaceConnection, keys[0], with_for_update=True)
+            assert connection
+            connection.settings = {**connection.settings, "enabled": False}
+            connection.revision += 1
+            await db.flush()
+            await refresh()
+
+            # Publishing must wait for that same change and then reject the disabled worker.
+            publishing = tasks.create_task(admin.post(supervisor + "/publish"))
+            await wait_for_connection_lock(db, publishing)
+    assert publishing.result().status_code == 422
+    detail = (await admin.get(supervisor)).json()
+    assert not detail["available"]
+    assert detail["active_revision_id"] == agent["active_revision_id"]

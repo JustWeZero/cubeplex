@@ -101,7 +101,10 @@ class Profiles:
         org: str,
         actor: str,
         ws: str | None = None,
+        *,
+        lock_connections: bool = True,
     ):
+        self.lock_connections = lock_connections
         self.db, self.backend, self.org, self.actor, self.ws = db, backend, org, actor, ws
         self.sources = OrganizationAgents(db, org, actor)
         self.roles = RoleRepository(db, org_id=org, workspace_id=ws or "")
@@ -155,7 +158,7 @@ class Profiles:
         ws = self.ws if isinstance(row, AgentDefinition) and not row.source_agent_id else None
         try:
             connection = await Connections(self.db, self.org, ws).authorized(
-                data["connection_id"], self.actor if self.ws else None
+                data["connection_id"], self.actor if self.ws else None, lock=self.lock_connections
             )
         except (ValueError, HTTPException):
             return {}
@@ -239,7 +242,7 @@ class Profiles:
         data = draft.model_dump()
         if isinstance(draft, External):
             await Connections(self.db, self.org, ws).authorized(
-                draft.connection_id, self.actor if self.ws else None
+                draft.connection_id, self.actor if self.ws else None, lock=self.lock_connections
             )
             return data
         if not draft.model:

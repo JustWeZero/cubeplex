@@ -56,9 +56,9 @@ class Connections:
             raise HTTPException(404)
         return row
 
-    async def authorized(self, key: str, actor: str | None) -> Connection:
+    async def authorized(self, key: str, actor: str | None, *, lock: bool = True) -> Connection:
         """Organization authoring checks the binding before a workspace actor exists."""
-        conn = await self.get(key, lock=True)
+        conn = await self.get(key, lock=lock)
         secret = await self.db.scalar(
             select(Credential.value_revision).where(
                 Credential.org_id == self.org_id,
