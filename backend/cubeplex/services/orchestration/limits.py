@@ -86,9 +86,16 @@ async def requeue(db: AsyncSession, attempt: ExecutionAttempt, now: datetime) ->
 def project(attempt: ExecutionAttempt, now: datetime, budget: float) -> dict[str, Any]:
     if not attempt.intent.get("autonomous"):
         return {}
+    live = attempt.status in {"queued", "running", "waiting"}
+    reason = attempt.intent.get("pause_reason")
+    if not live and "intervals" not in attempt.intent:
+        return {"pause_reason": reason, "timing": None}
     records = intervals(attempt, now)
     return {
-        "pause_reason": attempt.intent.get("pause_reason"),
+        "pause_reason": reason,
+        "timing_live_seconds": max(0, ceil((attempt.deadline - now).total_seconds()))
+        if live and not reason
+        else 0,
         "timing": {
             "queue": int(elapsed(records, "queued")),
             "execution": int(elapsed(records, "running")),

@@ -2255,6 +2255,7 @@
       "choose": "Select a value",
       "confirm": "Confirm and send"
     },
+    "timingUnavailable": "Timing unavailable",
     "timing": "Queued {queue}s · Executing {execution}s · Waiting for you {waiting}s · Goal budget left {remaining}s",
     "queue_timeout": "The queue timed out. Review completed steps before retrying.",
     "input_timeout": "The question expired. Request a new question to continue.",

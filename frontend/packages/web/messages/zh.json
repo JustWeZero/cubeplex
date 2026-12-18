@@ -2255,6 +2255,7 @@
       "choose": "请选择",
       "confirm": "确认并发送"
     },
+    "timingUnavailable": "暂无计时记录",
     "timing": "排队 {queue} 秒 · 执行 {execution} 秒 · 等待你 {waiting} 秒 · 目标剩余 {remaining} 秒",
     "queue_timeout": "排队超时。请查看已完成的步骤后再重试。",
     "input_timeout": "补充信息的期限已过。请重新发起提问。",

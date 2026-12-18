@@ -367,6 +367,6 @@ Use a fresh `HERMES_HOME` and working directory in an offline test environment. 
 
 ## Autonomous execution limits
 
-Each task card shows queue, execution and user wait times for the current attempt, plus execution time left for the goal. Each attempt can execute for 15 minutes. The goal can execute for 30 minutes across attempts. Overlapping branches count once, including time waiting for a remote operation to respond. Restarting a worker does not reset the clocks.
+Each task card shows queue, execution and user wait times for the current attempt, plus execution time left for the goal. Each attempt can execute for 15 minutes. The goal can execute for 30 minutes across attempts. Overlapping branches count once, including time waiting for a remote operation to respond. Restarting a worker does not reset the clocks. The active timer updates every second until its deadline. Older attempts without recorded times show “Timing unavailable”.
 
 A full queue rejects new requests with HTTP 429. Accepted work waits up to 15 minutes per queue period. Each question or approval allows 24 hours. Expired answers are rejected and a write requires fresh confirmation. After three decisions without new evidence, steps or delivery, review completed results and retry where available. A retry cannot replenish the goal budget. Start a new goal when that budget is exhausted.
