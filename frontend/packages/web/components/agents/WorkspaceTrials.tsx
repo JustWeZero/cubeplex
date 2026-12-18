@@ -4,10 +4,13 @@ import { useEffect, useMemo, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import {
   answerWorkerQuestion,
-  useWorkspaceStore,
+  stopAllConversationWork,
+  useAuthStore,
   createApiClient,
-  type ExecutionSnapshot,
+  type Workspace,
 } from '@cubeplex/core'
+import useSWR from 'swr'
+import { TrialLog, type TrialExecution } from './TrialLog'
 import { AskUserCard } from '@/components/chat/AskUserCard'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -19,25 +22,31 @@ type Trial = {
   draft_version: number
   created_at: string
 }
-type RecordView = ExecutionSnapshot &
+type RecordView = TrialExecution &
   Trial & {
     messages: Array<{ role: string; content: Array<{ type: string; text?: string }> | string }>
     snapshot: { name: string; system_prompt: string }
   }
 
-type TrialProps = { id: string; version: number; disabled: boolean }
+type TrialProps = { id: string; version: number; disabled: boolean; onEdit?: () => void }
 
 export function OrganizationTrials(props: TrialProps) {
   const t = useTranslations('agentCenter')
-  const spaces = useWorkspaceStore((state) => state.workspaces)
+  const user = useAuthStore((s) => s.user?.id)
+  const {
+    data: spaces = [],
+    error,
+    isLoading,
+  } = useSWR(['trialWorkspaces', user], () => profileRequest<Workspace[]>('/api/v1/workspaces'))
   const [ws, setWs] = useState('')
   return (
     <>
       <label>
         {t('trialWorkspace')}
         <select
-          className="block w-full rounded-md border bg-background p-2 text-sm"
+          className="block w-full rounded-md border border-border bg-background p-2 text-sm"
           aria-label={t('trialWorkspace')}
+          disabled={isLoading}
           value={ws}
           onChange={(e) => setWs(e.target.value)}
         >
@@ -49,6 +58,12 @@ export function OrganizationTrials(props: TrialProps) {
           ))}
         </select>
       </label>
+      {error && (
+        <p role="alert" className="text-danger-fg">
+          {t('trialFailure')}
+        </p>
+      )}
+      {!error && !isLoading && !spaces.length && <p>{t('trialNoWorkspace')}</p>}
       {spaces.some((space) => space.id === ws) && (
         <WorkspaceTrials
           key={ws}
@@ -72,6 +87,7 @@ export function WorkspaceTrials({
   id,
   version,
   disabled,
+  onEdit,
   path = root + '/superagents/' + id + '/trials',
 }: TrialProps & { root: string; path?: string }) {
   const t = useTranslations('agentCenter')
@@ -113,7 +129,10 @@ export function WorkspaceTrials({
         setCurrent(value)
         if (value.active_runs.length) timer = setTimeout(load, 2000)
       } catch {
-        if (live) fail(true)
+        if (live) {
+          setCurrent(undefined)
+          fail(true)
+        }
       }
     }
     void load()
@@ -123,6 +142,20 @@ export function WorkspaceTrials({
     }
   }, [path, selected, refresh])
   const continuing = view?.draft_version === version
+  async function stop() {
+    if (!view) return
+    setBusy(true)
+    fail(false)
+    try {
+      await stopAllConversationWork(client, view.conversation_id, view.execution_generation)
+      setCurrent(undefined)
+      update((n) => n + 1)
+    } catch {
+      fail(true)
+    } finally {
+      setBusy(false)
+    }
+  }
   async function send() {
     setBusy(true)
     fail(false)
@@ -147,17 +180,18 @@ export function WorkspaceTrials({
     }
   }
   return (
-    <details className="rounded-lg border p-3 text-sm">
+    <details className="mt-3 rounded-lg border border-border p-3 text-sm">
       <summary className="cursor-pointer font-medium">{t('trial')}</summary>
       <div className="mt-3 grid gap-3">
         <p>{t('trialWarning')}</p>
         <select
           disabled={busy}
-          className="rounded-md border bg-background p-2"
+          className="rounded-md border border-border bg-background p-2"
           aria-label={t('trialHistory')}
           value={selected}
           onChange={(e) => {
             select(e.target.value)
+            setInput('')
             fail(false)
             setCurrent(undefined)
           }}
@@ -172,32 +206,56 @@ export function WorkspaceTrials({
         </select>
         {view && (
           <>
-            <details>
-              <summary>
-                {t('trialSnapshot')} · {view.snapshot.name}
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="rounded bg-muted px-2 py-1">{t('trialCurrent', { version })}</span>
+              {!continuing && <span className="text-warning-fg">{t('trialOlder')}</span>}
+              {onEdit && (
+                <Button
+                  type="button"
+                  className="ml-auto"
+                  size="sm"
+                  variant="outline"
+                  onClick={onEdit}
+                >
+                  {t('trialEdit')}
+                </Button>
+              )}
+            </div>
+            <details className="min-w-0 rounded-lg border border-border bg-sunken p-2">
+              <summary className="cursor-pointer break-words">
+                {t('trialSnapshot')} · {t('draftNumber', { version: view.draft_version })} ·{' '}
+                {view.snapshot.name}
               </summary>
               <pre className="max-h-48 overflow-auto whitespace-pre-wrap">
                 {JSON.stringify(view.snapshot, null, 2)}
               </pre>
             </details>
-            <div className="max-h-72 space-y-2 overflow-auto" role="log">
-              {view.messages.map((m, i) => (
-                <p key={i} className="whitespace-pre-wrap break-words">
-                  <strong>{m.role} </strong>
-                  {typeof m.content === 'string'
-                    ? m.content
-                    : m.content
-                        .filter((b) => b.type === 'text')
-                        .map((b) => b.text)
-                        .join(' ')}
-                </p>
-              ))}
-              {view.tasks?.map((task) => (
-                <p key={task.task_id} className="text-muted-foreground">
-                  {task.agent_id} · {task.status}
-                </p>
-              ))}
-            </div>
+            <TrialLog
+              key={view.trial_id}
+              client={client}
+              view={view}
+              supervisor={view.snapshot.name}
+            >
+              <div className="max-h-56 space-y-2 overflow-auto" role="log">
+                {view.messages.map((m, i) => (
+                  <p key={i} className="rounded-md bg-sunken p-2 whitespace-pre-wrap break-words">
+                    <span className="mb-1 block text-xs font-medium text-muted-foreground">
+                      {m.role === 'user'
+                        ? t('trialYou')
+                        : m.role === 'assistant'
+                          ? view.snapshot.name
+                          : m.role}
+                    </span>
+                    {typeof m.content === 'string'
+                      ? m.content
+                      : m.content
+                          .filter((b) => b.type === 'text')
+                          .map((b) => b.text)
+                          .join(' ')}
+                  </p>
+                ))}
+              </div>
+            </TrialLog>
             {view.pending_approvals.map(
               (a) =>
                 a.payload?.kind === 'ask' && (
@@ -237,7 +295,12 @@ export function WorkspaceTrials({
             {t('trialFailure')}
           </p>
         )}
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          {!!view?.active_runs.length && (
+            <Button type="button" disabled={busy} variant="outline" onClick={stop}>
+              {t('trialStop')}
+            </Button>
+          )}
           <Button
             type="button"
             disabled={
@@ -257,6 +320,7 @@ export function WorkspaceTrials({
               disabled={busy}
               variant="outline"
               onClick={() => {
+                setCurrent(undefined)
                 select('')
                 setInput('')
                 fail(false)
