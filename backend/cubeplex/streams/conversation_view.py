@@ -4,7 +4,6 @@ import asyncio
 import json
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import HTTPException
@@ -25,6 +24,7 @@ from cubeplex.repositories import ConversationRepository
 from cubeplex.repositories.agent_access import attempt_permits
 from cubeplex.services.history_window import load_history_window
 from cubeplex.streams import worker_fragments
+from cubeplex.streams.execution_usage import add_usage
 from cubeplex.utils.time import utc_isoformat
 
 
@@ -136,6 +136,8 @@ class ConversationView:
             visible = {task["task_id"] for task in tasks}
             for task in tasks:
                 project_links(task, visible)
+
+            await add_usage(session, self.ctx, tasks, attempts, trial_details=trial_details)
             relations = await links(session, tasks)
             roots = [
                 {
@@ -181,32 +183,12 @@ class ConversationView:
                 # Resolve worker names from the revisions admitted in this conversation,
                 # including private organization bindings that have no catalog entry.
                 revisions: dict[str, str] = {}
-                by_attempt = {a.id: a for a in attempts}
                 for row in attempts:
                     if row.is_supervisor:
                         revisions.update(row.intent.get("worker_revisions", {}))
                 workers: list[dict[str, Any]] = []
                 await add_candidates(session, self.ctx, workers, revisions)
                 trial["workers"] = workers
-                ends = {
-                    admission.id: admission.run_terminal_at or admission.run_finished_at
-                    for admission in await session.scalars(
-                        select(ConversationExecutionAdmission).where(
-                            col(ConversationExecutionAdmission.id).in_(
-                                [a.admission_id for a in attempts]
-                            )
-                        )
-                    )
-                }
-                now = datetime.now(UTC)
-                for task in tasks:
-                    attempt = by_attempt[task["attempt_id"]]
-                    end = ends.get(attempt.admission_id)
-                    if task["status"] not in ("completed", "failed", "cancelled"):
-                        end = now
-                    if end:
-                        elapsed = (end - attempt.created_at).total_seconds()
-                        task["elapsed_ms"] = max(0, round(elapsed * 1000))
             history = await load_history_window(
                 session,
                 self.conversation_id,

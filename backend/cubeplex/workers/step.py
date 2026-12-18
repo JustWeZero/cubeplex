@@ -178,6 +178,7 @@ async def _prompt(
         model = build_worker_model(
             snap,
             execution.model_preset(),
+            meter=(attempt, actor, "llm_call"),
             selected=selected,
             stack=stack,
             cache_policy_factory=lambda slug: (
@@ -210,7 +211,11 @@ async def _prompt(
             window = model.spec.context_window or 128000
         compaction = InstanceCompaction(
             build_worker_model(
-                snap, resolve_task_preset(snap, "compaction"), stack=stack, selected=selected
+                snap,
+                resolve_task_preset(snap, "compaction"),
+                stack=stack,
+                selected=selected,
+                meter=(attempt, actor, "compaction"),
             ),
             window,
         )
