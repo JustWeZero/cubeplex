@@ -343,9 +343,19 @@ async def test_expired_bearer_cannot_reopen_a_workspace(
     assert (await member.post(keys, json=body)).status_code == 422
 
 
-@pytest.mark.parametrize("language", ["python", "javascript", "curl"])
+@pytest.mark.parametrize(
+    ("language", "autonomous"),
+    [
+        ("python", False),
+        ("javascript", False),
+        ("curl", False),
+        ("python", True),
+        ("javascript", True),
+    ],
+)
 async def test_guide_clients_resume_after_supervisor_finishes(
     language: str,
+    autonomous: bool,
     four_layer_admin_and_member: Clients,
     session_factory: async_sessionmaker[AsyncSession],
     model: dict[str, str],
@@ -418,6 +428,29 @@ async def test_guide_clients_resume_after_supervisor_finishes(
         conflict = await api.post(url, json={**payload, "content": "Another"})
         assert conflict.status_code == 409
         contract(spec, CONVERSATION + "/messages", "post", 409).validate(conflict.json())
+        workers = []
+        if autonomous:
+            for name in ("Stock", "Price"):
+                created = await admin.post(
+                    base + "/agents",
+                    json={"name": name, "model_id": "pro", "system_prompt": name},
+                )
+                worker_id = created.json()["id"]
+                assert (
+                    await admin.post(f"{base}/agents/{worker_id}/publish", json={"name": "v1"})
+                ).is_success
+                workers.append(worker_id)
+            dispatcher = await publish(
+                admin,
+                base + "/superagents",
+                {
+                    **profile,
+                    "name": "Dispatcher",
+                    "worker_ids": workers,
+                    "dispatch_mode": "autonomous",
+                },
+            )
+            agent = dispatcher["id"]
         streams: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
 
         async def observe(scope: Scope, receive: Receive, send: Send) -> None:
@@ -447,10 +480,13 @@ async def test_guide_clients_resume_after_supervisor_finishes(
                 api,
                 role,
                 session_factory,
+                workers,
             )
         finally:
             server.should_exit = True
             await serving
+        if autonomous:
+            return
         await _complete(session_factory, receipt, "Private")
         task_url = base + f"/tasks/{receipt['task_id']}"
         result = base + "/results/" + (await api.get(task_url)).json()["result_ref"]
@@ -473,6 +509,7 @@ async def _run_example(
     api: httpx.AsyncClient,
     role: str,
     sessions: async_sessionmaker[AsyncSession],
+    workers: list[str],
 ) -> None:
     commands = {
         "python": [sys.executable, "sample.py"],
@@ -491,6 +528,9 @@ async def _run_example(
         "CUBEPLEX_TOKEN": token,
         "NO_PROXY": "127.0.0.1",
     }
+    env.pop("CUBEPLEX_SUPPLEMENT", None)
+    if workers and name == "python":
+        env["CUBEPLEX_SUPPLEMENT"] = "Include tax"
     process = subprocess.Popen(
         command, cwd=tmp_path, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
     )
@@ -507,6 +547,29 @@ async def _run_example(
             (root,) = snap["tasks"]
             task_id = root["task_id"]
             base = f"/api/v1/ws/{ws}"
+            if workers:
+                if name == "python":
+                    assert "Include tax" in root["goal"]
+                reference = await _partial_delivery(
+                    api,
+                    sessions,
+                    workers,
+                    base,
+                    task_id,
+                    conversation,
+                    streams,
+                    start,
+                )
+                stdout, stderr = await asyncio.to_thread(process.communicate, timeout=15)
+                assert process.returncode == 0, stderr.decode(errors="replace").replace(
+                    token, "***"
+                )
+                assert f"{task_id} failed".encode() in stdout
+                if name == "python":
+                    assert reference.encode() in stdout
+                    assert b"partial" in stdout and b"Stock missing" in stdout
+                    assert b"Price 17" in stdout and b"task_updated" in stdout
+                return
             child = await api.post(
                 f"{base}/tasks/{task_id}/delegate",
                 json={"agent_id": role, "client_message_id": "audit", "content": "audit"},
@@ -525,3 +588,60 @@ async def _run_example(
         if process.poll() is None:
             process.kill()
             process.wait()
+
+
+async def _partial_delivery(
+    api: httpx.AsyncClient,
+    sessions: async_sessionmaker[AsyncSession],
+    workers: list[str],
+    base: str,
+    task_id: str,
+    conversation: str,
+    streams: asyncio.Queue[tuple[str, str]],
+    start: str,
+) -> str:
+    from tests.e2e.test_supervisor_delivery import call, claim, tools_for
+
+    path = f"{base}/tasks/{task_id}"
+    for index, worker in enumerate(workers):
+        task = (await api.get(path)).json()
+        lease = await claim(sessions, task["attempt_id"])
+        tools = await tools_for(sessions, api, lease)
+        child = await call(
+            tools["delegate_task"],
+            agent_id=worker,
+            content="lookup",
+            reason="Stock missing" if index == 0 else "Price",
+        )
+        async with sessions.begin() as db:
+            assert await ExecutionAttemptRepository(db).finish(lease, "completed")
+        waiting = (await api.get(path)).json()
+        assert waiting["status"] == "running"
+        cursor = (await api.get(conversation + "/graph")).json()["cursor"]
+        while int(start) < int(cursor):
+            resumed, start = await streams.get()
+            assert resumed == conversation
+        row = (await api.get(base + "/tasks/" + child["task_id"])).json()
+        if index == 0:
+            owned = await claim(sessions, row["attempt_id"])
+            async with sessions.begin() as db:
+                repo = ExecutionAttemptRepository(db)
+                assert await repo.start(owned)
+                assert await repo.finish(owned, "failed")
+        else:
+            await _complete(sessions, row, "Price 17")
+    await _complete(sessions, (await api.get(path)).json(), "Price 17")
+    final = (await api.get(path)).json()
+    assert final["business_status"] == "partial"
+    web = (await api.get(conversation + "/bootstrap")).json()
+    reply = [m for m in web["messages"] if m["role"] == "assistant"]
+    assert "Stock missing" in str(reply) and "Price 17" in str(reply)
+    timeline = (await api.get(path + "/timeline")).json()
+    events = [
+        e["data"]["status"]
+        for e in timeline["items"]
+        if e["task_id"] == task_id and e["type"] == "task_updated"
+    ]
+    assert events[-1] == final["status"] == "failed"
+    assert not {"failed", "completed", "cancelled"}.intersection(events[:-1])
+    return str(final["final_result_ref"])

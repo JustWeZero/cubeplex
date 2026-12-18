@@ -194,6 +194,14 @@ Worker 提问时，刷新后仍可看到问题表单。点击**提交**将答复
 
 估算费用按币种汇总。提供方单独报告缓存用量时，普通输入不重复计入缓存命中的部分。缺失的用量、无法取得的单价和外部服务未上报的费用显示为未知。部分估算仅包含信息足够的调用，实际费用以账单为准。
 
+### 用 API 客户端跟踪自主目标
+
+打开当前部署的 `/docs/guide`。Python 示例用 `POST /conversations/{cid}/messages` 返回的 `task_id` 作为根任务 ID。执行尝试变化后继续使用该 ID。两次决策间根任务可能保持 `running`。Node.js 和 cURL 示例会等到这棵树的所有可见任务都进入 `completed`、`failed` 或 `cancelled`。
+
+在 Python 示例中设置 `CUBEPLEX_SUPPLEMENT` 即可补充信息。工作空间前缀下的 `POST /tasks/{root_task_id}/inputs` 接受 `kind`（`supplement` 或 `change_goal`）、`content`、唯一的 `client_message_id` 和当前任务的 `goal_revision`、`attempt_id`。改目标会递增修订号。原样重发同一键可取回当前任务，不会重复变更。收到 409 时重新读取任务，确认仍需变更后再用新键提交。交付后请新建目标。
+
+部分完成时，根任务返回兼容旧客户端的 `status: failed` 和 `business_status: partial`。读取 `unmet_requirements` 并调用 `GET /results/{final_result_ref}`，与 Web 同一会话的答复和缺口对照。历史不完整时以当前任务和授权成果为准。撤权后停止读取并清空缓存的成果。
+
 ### 查看任务的历史时点
 
 在 `/api/v1/ws/{workspace_id}/tasks/{root_task_id}` 下调用 `GET /timeline` 读取已提交事件。翻页时保留首页的 `through`，将上一页的 `next_cursor` 作为 `after` 传入。每页默认 100 条，最多 500 条。直播游标单独保存。序号跳跃可能是权限过滤造成的。收到 409 时，刷新快照并从头读取。
