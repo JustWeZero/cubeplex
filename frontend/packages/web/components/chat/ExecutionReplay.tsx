@@ -34,6 +34,21 @@ export function ExecutionReplay(props: Props) {
   )
 }
 
+function recordedStatus(value: unknown) {
+  const statuses = [
+    'queued',
+    'running',
+    'waiting',
+    'completed',
+    'failed',
+    'cancelled',
+    'blocked',
+    'preparing',
+    'reconciling',
+  ] as const
+  return statuses.find((status) => status === value)
+}
+
 function gap(a: ConversationEvent, b: ConversationEvent) {
   return Math.max(0, Date.parse(b.occurred_at ?? '') - Date.parse(a.occurred_at ?? ''))
 }
@@ -133,8 +148,8 @@ function Player({ workspaceId, root }: Props) {
     if (item.type === 'approval_resolved') return t('resolved')
     if (item.type === 'run_queued' && item.data.parent_task_id) return t('delegate')
     if (future) return t('update')
-    const status = String(item.data.status ?? '')
-    return status && tasks.has(status) ? tasks(status) : t('update')
+    const status = recordedStatus(item.data.status)
+    return status ? tasks(status) : t('update')
   }
   return (
     <>
@@ -275,7 +290,7 @@ function Graph({ frame }: { frame: TaskReplay }) {
           const incoming = frame.edges.filter(
             (edge) => edge.recipient_task_id === n.task_id && names.has(edge.source_task_id),
           )
-          const status = String(n.status ?? '')
+          const status = recordedStatus(n.status)
           if (n.candidate)
             return (
               <div
@@ -302,7 +317,7 @@ function Graph({ frame }: { frame: TaskReplay }) {
               ))}
               <span className="font-medium">{names.get(n.task_id)}</span>
               {n.version != null && ' · v' + String(n.version)}
-              {status && tasks.has(status) && ' · ' + tasks(status)}
+              {status && ' · ' + tasks(status)}
             </button>
           )
         })}
