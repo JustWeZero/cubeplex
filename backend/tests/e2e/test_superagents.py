@@ -1538,6 +1538,8 @@ async def test_replan_from_delivered_receipts(
         attempt = (await member.get(child_url)).json()["attempt_id"]
         await execute_step(await claim(session_factory, attempt))
         result: dict[str, Any] = (await member.get(child_url)).json()
+        assert result["status"] == "completed"
+        assert result["result_ref"] is not None
         return result
 
     proof = await dispatch(worker, "verify")
