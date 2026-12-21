@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 import pytest
+import respx
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from cubeplex.config import config
@@ -77,32 +78,33 @@ async def prepare_external(
 
 
 async def connected_worker(
-    clients: Clients, monkeypatch: pytest.MonkeyPatch, kind: str, endpoint: str, **settings: Any
+    clients: Clients,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    endpoint: str,
+    *,
+    live: bool = False,
+    **settings: Any,
 ) -> tuple[str, str, dict[str, Any], str]:
     __tracebackhide__ = True
     (admin, ws, _), (member, _, uid) = clients
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     base = f"/api/v1/ws/{ws}"
     payload = {
-        "name": "remote",
-        "kind": kind,
+        "name": "writer",
+        "description": "search",
+        "protocol": kind,
         "endpoint": endpoint,
         "api_key": "test-key",
-        "enabled": True,
-        "member_access": "selected",
-        "allowed_user_ids": [uid, clients[0][2]],
+        "policy": {"member_access": "selected", "allowed_user_ids": [uid, clients[0][2]]},
         **settings,
     }
-    conn = await admin.post(base + "/external-agents", json=payload)
-    assert conn.is_success
-    key = conn.json()["id"]
     path = base + "/external-workers"
-    role = await admin.post(
-        path, json={"name": "writer", "connection_id": key, "description": "search"}
-    )
+    role = await admin.post(path, json=payload)
     assert role.is_success, role.text
     agent = role.json()["id"]
-    assert (await admin.post(path + "/" + agent + "/publish")).is_success
+    path += "/" + agent
+    await publish_specialist(admin, path, live=live)
     conv = await create_worker_conversation(member, base + "/conversations", external_id=agent)
     assert conv.is_success, conv.text
     cid = conv.json()["id"]
@@ -111,7 +113,7 @@ async def connected_worker(
         json={"content": "private", "client_message_id": "new"},
     )
     assert parent.is_success, parent.text
-    return agent, cid, parent.json(), base + "/external-agents/" + key
+    return agent, cid, parent.json(), path
 
 
 async def claim_external(
@@ -129,3 +131,47 @@ async def claim_external(
         lease = await repo.claim(cmd)
         assert lease
     return lease
+
+
+async def publish_specialist(
+    admin: httpx.AsyncClient, path: str, *, live: bool = False, **changes: Any
+) -> None:
+    draft = (await admin.get(path + "/manage")).json()["draft"]
+    if changes:
+        draft.update(changes)
+        edit = await admin.put(path + "/draft", json=draft)
+        assert edit.is_success, edit.text
+    if live:
+        checked = await admin.post(path + "/check")
+    else:
+        endpoint = draft["endpoint"].rstrip("/")
+        kind = draft["protocol"]
+        with respx.mock as network:
+            network.route(url__startswith="http://test/").pass_through()
+            if kind == "a2a":
+                interface = {
+                    "url": endpoint,
+                    "protocolBinding": "HTTP+JSON",
+                    "protocolVersion": "1.0",
+                }
+                network.get(endpoint + "/.well-known/agent-card.json").respond(
+                    json={"supportedInterfaces": [interface], "defaultInputModes": ["text/plain"]}
+                )
+            elif kind == "hermes":
+                from tests.unit.test_hermes import capabilities
+
+                info = capabilities()
+                info["profile"] = draft.get("remote_profile")
+                network.get(endpoint + "/v1/capabilities").respond(json=info)
+            else:
+                mode = "advanced-chat" if kind == "chatflow" else kind
+                network.get(endpoint + "/info").respond(json={"mode": mode})
+                form = [
+                    {"number": {"variable": k, "required": True}}
+                    for k in draft.get("input_mapping", {})
+                ]
+                network.get(endpoint + "/parameters").respond(json={"user_input_form": form})
+            checked = await admin.post(path + "/check")
+    assert checked.is_success and not checked.json()["last_check"]["error"], checked.text
+    published = await admin.post(path + "/publish")
+    assert published.is_success, published.text

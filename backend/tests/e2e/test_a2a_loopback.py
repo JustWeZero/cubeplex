@@ -37,6 +37,7 @@ async def test_loopback_a2a_with_independent_worker(
         "a2a",
         os.environ["CUBEPLEX_TEST_A2A_ENDPOINT"],
         allow_attachment=True,
+        live=True,
         timeout_seconds=60,
     )
     base = f"/api/v1/ws/{ws}"

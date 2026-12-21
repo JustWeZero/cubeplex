@@ -190,7 +190,7 @@ async def test_dify_delegation_keeps_only_explicit_continuations_and_public_prog
         network.get(ENDPOINT + "/info").respond(json={"mode": mode})
         network.get(ENDPOINT + "/parameters").respond(json={"user_input_form": fields})
         if chat:
-            check = (await admin.post(conn + "/check")).json()
+            check = (await admin.post(conn + "/check")).json()["last_check"]
             assert check["capabilities"]["user_input_form"] == fields
         route = network.post(ENDPOINT + "/chat-messages")
         first = ""
@@ -252,3 +252,47 @@ async def test_dify_delegation_keeps_only_explicit_continuations_and_public_prog
             ref = (await member.get(task)).json()["result_ref"]
             assert (await member.get(f"{base}/results/{ref}")).json()["data"] == "final"
         assert users[0] != users[1]
+
+
+async def test_workflow_maps_inputs_and_returns_one_result(
+    four_layer_admin_and_member: Clients,
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    _, (member, ws, _) = four_layer_admin_and_member
+    role, _, parent, _ = await connected_worker(
+        four_layer_admin_and_member,
+        monkeypatch,
+        "workflow",
+        ENDPOINT,
+        input_mapping={"count": "quantity"},
+    )
+    await claim_external(session_factory, parent, root=True)
+    base = f"/api/v1/ws/{ws}"
+    path = f"{base}/tasks/{parent['task_id']}/external"
+    body = {
+        "agent_id": role,
+        "client_message_id": "one",
+        "content": "run",
+        "inputs": {"quantity": 0},
+    }
+    child = (await member.post(path, json=body)).json()
+    with respx.mock as network:
+        network.get(ENDPOINT + "/info").respond(json={"mode": "workflow"})
+        fields = [{"number": {"variable": "count", "required": True}}]
+        network.get(ENDPOINT + "/parameters").respond(json={"user_input_form": fields})
+        route = network.post(ENDPOINT + "/workflows/run").respond(
+            headers={"content-type": "text/event-stream"},
+            text=(
+                'data: {"event":"workflow_finished","data":{"status":"succeeded",'
+                '"outputs":{"total":0}}}\n\n'
+            ),
+        )
+        await execute_step(await claim_external(session_factory, child))
+        assert route.call_count == 1
+        assert json.loads(route.calls.last.request.content)["inputs"] == {"count": 0}
+    task = (await member.get(f"{base}/tasks/{child['task_id']}")).json()
+    result = (await member.get(f"{base}/results/{task['result_ref']}")).json()
+    assert result["data"] == {"total": 0}
+    follow = {**body, "client_message_id": "two", "continue_task_id": child["task_id"]}
+    assert (await member.post(path, json=follow)).status_code == 409

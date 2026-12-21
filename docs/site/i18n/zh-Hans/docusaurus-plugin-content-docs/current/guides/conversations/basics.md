@@ -230,7 +230,7 @@ Worker 提问时，刷新后仍可看到问题表单。点击**提交**将答复
 
 在智能体中心创建连接，填写 API 密钥并授权。使用内网地址，优先选用 HTTPS。私有 CA 仅对当前连接生效。发布引用该连接的 Worker，并将它加入助手。测试连接只检查能力，不启动任务。停用后阻止新请求，删除仍被引用的连接返回 409 和引用清单。
 
-在 `/api/v1/ws/{workspace_id}` 下调用 `POST /tasks/{parent_id}/external`，提交 `agent_id`、`client_message_id`、`content` 和可选的 `inputs`。目标由 Worker 决定。同一根任务下，传入 `continue_task_id` 可续聊同一连接上已成功的会话。在对话中追问会复用已授权的实例。
+在 `/api/v1/ws/{workspace_id}` 下调用 `POST /tasks/{parent_id}/external`，提交 `agent_id`、`client_message_id`、`content` 和可选的 `inputs`。调用目标由已发布的专员决定。在同一根任务下，专员和调用目标保持不变时，传入 `continue_task_id` 可续聊已成功的会话。Workflow 仅返回单次结果，不支持续聊。在对话中追问会复用已授权的实例。
 
 每次请求前均核对实时权限、目标、协议、身份和凭据修订。提交前目标变化会暂停任务，请在任务卡片核对变更或补充缺失字段。仅改名或修改无关成员无需确认。
 
@@ -294,7 +294,7 @@ A2A 入站默认关闭。工作空间管理员可为私有原生 Worker 调用 `
 
 ### 在离线网络中接入 Hermes
 
-追问时，在同一目标、用户和连接下，将 `continue_task_id` 设为已完成任务的 ID。另开目标，或网关未声明用 `X-Hermes-Session-Id` 延续上下文时，CubePlex 会新建会话。
+追问时，在同一目标、用户和专员下，将 `continue_task_id` 设为已完成任务的 ID。如果网关报告的配置与专员指定的 `remote_profile` 不符，CubePlex 会阻止提交。另开目标，或网关未声明用 `X-Hermes-Session-Id` 延续上下文时，CubePlex 会新建会话。
 
 通过工作空间 API 查询 `GET /tasks/{task_id}/external`。远端受理后，`workflow_events` 记录等待状态和毫秒耗时。若网关声明支持通过 SSE 报告工具进度，还会显示工具开始和结束事件，隐藏参数和草稿。断流后，CubePlex 按原运行 ID 查询，核验会话后再交付结果。仅收到停止请求的回执不能确认取消成功。
 

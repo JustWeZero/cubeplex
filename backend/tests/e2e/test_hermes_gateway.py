@@ -11,7 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from cubeplex.config import config
 from cubeplex.models import ExecutionAttempt
 from tests.e2e.celery_process import start_worker, stop_worker
-from tests.e2e.external_fixtures import Clients, claim_external, connected_worker
+from tests.e2e.external_fixtures import (
+    Clients,
+    claim_external,
+    connected_worker,
+    publish_specialist,
+)
 
 
 @pytest.mark.skipif(
@@ -30,12 +35,13 @@ async def test_hermes_worker(
 
     endpoint = os.environ["CUBEPLEX_TEST_HERMES_ENDPOINT"]
     (admin, ws, _), (member, _, _) = four_layer_admin_and_member
-    role, _, parent, connection = await connected_worker(
+    role, cid, parent, specialist = await connected_worker(
         four_layer_admin_and_member,
         monkeypatch,
         "hermes",
         endpoint,
         api_key=os.environ["CUBEPLEX_TEST_HERMES_KEY"],
+        live=True,
         timeout_seconds=120,
     )
     await claim_external(session_factory, parent, root=True)
@@ -61,7 +67,15 @@ async def test_hermes_worker(
             assert first
             payload["continue_task_id"] = first
         if action == "slow":
-            assert (await admin.patch(connection, json={"timeout_seconds": 1})).is_success
+            await publish_specialist(admin, specialist, live=True, timeout_seconds=1)
+            parent = (
+                await member.post(
+                    f"/api/v1/ws/{ws}/conversations/{cid}/messages",
+                    json={"content": action, "client_message_id": action, "instance_policy": "new"},
+                )
+            ).json()
+            await claim_external(session_factory, parent, root=True)
+            url = f"{tasks}/{parent['task_id']}/external"
         response = await member.post(url, json=payload)
         assert response.status_code == 200, response.text
         child = response.json()
@@ -125,13 +139,13 @@ async def test_hermes_follow_up_and_independent_goal(
     endpoint = "https://10.2.3.5"
     (admin, ws, _), (member, _, _) = four_layer_admin_and_member
     role, cid, parent, _ = await connected_worker(
-        four_layer_admin_and_member, monkeypatch, "hermes", endpoint
+        four_layer_admin_and_member, monkeypatch, "hermes", endpoint, remote_profile="research"
     )
     base = f"/api/v1/ws/{ws}"
     tasks = base + "/tasks"
     first = ""
     sessions: list[str] = []
-    for action in ("first", "follow", "new-goal"):
+    for action in ("first", "follow", "changed", "new-goal"):
         if action == "new-goal":
             parent = (
                 await member.post(
@@ -141,7 +155,7 @@ async def test_hermes_follow_up_and_independent_goal(
             ).json()
         url = f"{tasks}/{parent['task_id']}/external"
         body = {"client_message_id": action, "content": action, "agent_id": role}
-        if action == "follow":
+        if action in ("follow", "changed"):
             body["continue_task_id"] = first
             assert (await admin.post(url, json=body)).status_code == 404
         child = (await member.post(url, json=body)).json()
@@ -151,6 +165,14 @@ async def test_hermes_follow_up_and_independent_goal(
         run_id = "run_" + action
         run_url = endpoint + "/v1/runs/" + run_id
         info = capabilities()
+        info["profile"] = "other" if action == "changed" else "research"
+        if action == "changed":
+            with respx.mock as network:
+                network.get(endpoint + "/v1/capabilities").respond(json=info)
+                await execute_step(await claim_external(session_factory, child))
+                assert [call.request.method for call in network.calls] == ["GET"]
+            assert (await member.get(path + "/external")).json()["state"] == "denied"
+            continue
         info["features"].update(tool_progress_events=True, run_events_sse=action != "new-goal")
 
         def submit(request: httpx.Request, run_id: str = run_id) -> httpx.Response:

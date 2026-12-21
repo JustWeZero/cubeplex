@@ -11,7 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from cubeplex.models import ExecutionAttempt
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
 from cubeplex.workers.step import execute_step
-from tests.e2e.external_fixtures import Clients, claim_external, connected_worker
+from tests.e2e.external_fixtures import (
+    Clients,
+    claim_external,
+    connected_worker,
+    publish_specialist,
+)
 from tests.e2e.test_superagents import chat_endpoint as chat_endpoint
 from tests.e2e.test_superagents import model as model
 from tests.e2e.test_superagents import publish
@@ -42,7 +47,7 @@ async def test_write_requires_current_consent(
 ) -> None:
     (admin, ws, _), (member, _, _) = four_layer_admin_and_member
     endpoint = "https://10.2.3.5"
-    worker, _, _, connection = await connected_worker(
+    worker, _, _, specialist = await connected_worker(
         four_layer_admin_and_member, monkeypatch, "a2a", endpoint
     )
     base = f"/api/v1/ws/{ws}"
@@ -127,9 +132,9 @@ async def test_write_requires_current_consent(
     )
     assert sorted(r.status_code for r in replies) == [202, 409]
     if case == "revoke":
-        assert (await admin.patch(connection, json={"enabled": False})).is_success
+        await publish_specialist(admin, specialist, policy={"enabled": False})
     if case == "target":
-        assert (await admin.patch(connection, json={"api_key": "rotated"})).is_success
+        await publish_specialist(admin, specialist, api_key="rotated")
     if case == "change":
         async with session_factory.begin() as db:
             attempt = await db.get(ExecutionAttempt, child["attempt_id"])
@@ -168,8 +173,11 @@ async def test_write_requires_current_consent(
         else:
             await execute_step(resumed)
             await execute_step(resumed)
-            assert sent.call_count == int(case == "approve")
-        if case not in ("approve", "recover", "stop", "manual"):
+            assert sent.call_count == int(case in ("approve", "target"))
+        if case == "target":
+            # Republishing does not redirect the approved write to a new credential.
+            assert sent.calls.last.request.headers["Authorization"] == "Bearer test-key"
+        if case not in ("approve", "target", "recover", "stop", "manual"):
             assert not network.calls
     if case in ("recover", "stop", "manual"):
         from cubeplex.services.agent_adapters.reconciliation import recover

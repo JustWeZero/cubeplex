@@ -254,10 +254,6 @@ async def test_external_worker_uses_vault_and_private_ca_for_probe_and_submissio
 
     monkeypatch.setattr(network, "_NETWORKS", (ip_network("127.0.0.1/32"),))
     admin = four_layer_admin_and_member[0][0]
-    role, _, parent, connection = await connected_worker(
-        four_layer_admin_and_member, monkeypatch, "chatflow", endpoint.url, api_key="synthetic"
-    )
-    await claim_external(session_factory, parent, root=True)
     tasks = f"/api/v1/ws/{ws}/tasks"
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
     monkeypatch.setenv("NO_PROXY", "")
@@ -280,17 +276,39 @@ async def test_external_worker_uses_vault_and_private_ca_for_probe_and_submissio
             ca = str(endpoint.ca.with_name("missing.pem"))
         elif case == "redirect":
             url = url.replace("/v1", "/redirect")
-        settings = {
-            "kind": case if case in expected else "chatflow",
-            "endpoint": url,
-            "api_key": "synthetic",
-            "ca_pem": Path(ca).read_text() if ca and case != "missing" else ca,
-        }
-        updated = await admin.patch(connection, json=settings)
-        if case == "missing":
-            assert updated.status_code == 422
+        if case not in expected:
+            invalid = await admin.post(
+                f"/api/v1/ws/{ws}/external-workers",
+                json={
+                    "name": case,
+                    "protocol": "chatflow",
+                    "endpoint": url,
+                    "api_key": "synthetic",
+                    "ca_pem": Path(ca).read_text() if ca and case != "missing" else ca,
+                },
+            )
+            if case == "missing":
+                assert invalid.status_code == 422
+                continue
+            assert invalid.is_success, invalid.text
+            path = f"/api/v1/ws/{ws}/external-workers/{invalid.json()['id']}"
+            endpoint.paths.clear()
+            check = await admin.post(path + "/check")
+            assert check.json()["last_check"]["error"]
+            assert (await admin.post(path + "/publish")).status_code == 422
+            assert endpoint.paths == (["/redirect/info"] if case == "redirect" else [])
             continue
-        assert updated.is_success, updated.text
+        role, _, parent, _ = await connected_worker(
+            four_layer_admin_and_member,
+            monkeypatch,
+            case,
+            url,
+            api_key="synthetic",
+            ca_pem=endpoint.ca.read_text(),
+            live=True,
+            name=case,
+        )
+        await claim_external(session_factory, parent, root=True)
         endpoint.paths.clear()
         sent = await member.post(
             f"{tasks}/{parent['task_id']}/external",
@@ -305,13 +323,9 @@ async def test_external_worker_uses_vault_and_private_ca_for_probe_and_submissio
         await execute_step(await claim_external(session_factory, child))
         path = f"{tasks}/{child['task_id']}"
         state = (await member.get(path + "/external")).json()["state"]
-        if case in expected:
-            assert state == "success", (case, endpoint.paths)
-            assert endpoint.paths == expected[case]
-            assert (await member.get(path)).json()["result"] == "ok"
-        else:
-            assert state == "denied"
-            assert endpoint.paths == (["/redirect/info"] if case == "redirect" else [])
+        assert state == "success", (case, endpoint.paths)
+        assert endpoint.paths == expected[case]
+        assert (await member.get(path)).json()["result"] == "ok"
 
 
 async def test_connection_checks(endpoint: Endpoint, monkeypatch: pytest.MonkeyPatch) -> None:

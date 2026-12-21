@@ -9,7 +9,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from cubeplex.config import config
 from cubeplex.workers.monitor import queue_metrics
 from tests.e2e.conftest import create_worker_conversation
-from tests.e2e.external_fixtures import Clients, claim_external, connected_worker
+from tests.e2e.external_fixtures import (
+    Clients,
+    claim_external,
+    connected_worker,
+    publish_specialist,
+)
 
 
 async def test_explicit_external_admission(
@@ -18,7 +23,7 @@ async def test_explicit_external_admission(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     (admin, ws, _), (member, _, uid) = four_layer_admin_and_member
-    role, cid, parent, connection = await connected_worker(
+    role, cid, parent, specialist = await connected_worker(
         four_layer_admin_and_member, monkeypatch, "a2a", "https://10.2.3.5"
     )
     base = f"/api/v1/ws/{ws}"
@@ -63,7 +68,7 @@ async def test_explicit_external_admission(
     from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
     from cubeplex.workers.step import execute_step
 
-    assert (await admin.patch(connection, json={"enabled": False})).is_success
+    await publish_specialist(admin, specialist, policy={"enabled": False})
     with respx.mock(assert_all_called=False) as network:
         await execute_step(await claim_external(session_factory, task))
         assert not network.calls
@@ -71,15 +76,13 @@ async def test_explicit_external_admission(
 
     from cubeplex.workers.files import Publish, Read, file_tools, mutate
 
-    assert (
-        await admin.patch(connection, json={"enabled": True, "allow_attachment": True})
-    ).is_success
-    old = (await member.post(url, json={**body, "client_message_id": "old"})).json()
-    with respx.mock(assert_all_called=False) as network:
-        await execute_step(await claim_external(session_factory, old))
-        assert not network.calls
-    old_status = (await member.get(f"{base}/tasks/{old['task_id']}/external")).json()
-    assert old_status["state"] == "target_changed" and "inputs" in old_status["changes"]
+    await publish_specialist(admin, specialist, policy={"enabled": True}, allow_attachment=True)
+    # Existing roots retain the original attachment restriction.
+    denied = await member.post(
+        url,
+        json={**body, "client_message_id": "old", "attachment": {"file_id": "foo", "version": 1}},
+    )
+    assert denied.status_code == 403
     uploads = []
     for data in (b"%PDF-1.4\nfirst\n%%EOF", b"%PDF-1.4\nsecond\n%%EOF"):
         upload = await member.post(
@@ -93,7 +96,7 @@ async def test_explicit_external_admission(
         files={"file": ("note.md", b"# agenda", "text/markdown")},
     )
     uploads.append(note.json()["id"])
-    # Attachment access is part of the connection pinned when the root starts.
+    # Attachment access is part of the specialist pinned when the root starts.
     parent = (
         await member.post(
             f"{base}/conversations/{cid}/messages",
@@ -364,7 +367,7 @@ async def test_explicit_external_admission(
 
     revoked = await member.post(url, json={**body, "client_message_id": "revoked"})
     assert revoked.is_success
-    assert (await admin.patch(connection, json={"allow_attachment": False})).is_success
+    await publish_specialist(admin, specialist, policy={"enabled": False})
     with respx.mock(assert_all_called=False) as network:
         await execute_step(await claim_external(session_factory, revoked.json()))
         assert not network.calls

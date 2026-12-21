@@ -67,6 +67,7 @@ async def test_dify_worker(
         kind,
         os.environ[LOCAL_API],
         api_key=read_key(kind, LOCAL_KEYS),
+        live=True,
         timeout_seconds=120,
         input_mapping=mapping,
     )

@@ -287,7 +287,7 @@ Use `GET /managed-files/{file_id}/versions/{version}` to download an authorized 
 
 In Agent Center, create a connection, enter its API key and grant access. Use a private network address and prefer HTTPS. A private CA applies only to this connection. Publish a Worker that uses the connection and include it in the assistant. Test Connection checks capabilities without starting work. Disabling the connection blocks new requests. Deleting a referenced connection returns 409 with references.
 
-Under `/api/v1/ws/{workspace_id}`, send `POST /tasks/{parent_id}/external` with `agent_id`, `client_message_id`, `content` and optional `inputs`. The Worker determines the destination. To continue a successful session on the same connection under the same root, pass `continue_task_id`. Following up in the conversation reuses the authorized instance.
+Under `/api/v1/ws/{workspace_id}`, send `POST /tasks/{parent_id}/external` with `agent_id`, `client_message_id`, `content` and optional `inputs`. The published specialist determines the destination. Pass `continue_task_id` to resume a successful session under the same root with the same specialist and target. Workflow returns a single result and cannot resume a session. Following up in the conversation reuses the authorized instance.
 
 Before each request the worker checks current permissions, destination, protocol, identity and credential revision. A change before submission pauses the task. Review the changes or fill in missing fields in the task card. A rename or an unrelated membership edit needs no confirmation.
 
@@ -351,7 +351,7 @@ The test starts its own worker. It checks that CubePlex refuses and audits an un
 
 ### Use Hermes on an isolated network
 
-For a follow-up, pass the completed task's `continue_task_id` under the same goal, user and connection. CubePlex starts a fresh session for an independent goal or when the gateway does not advertise `X-Hermes-Session-Id` as its continuity header.
+For a follow-up, pass the completed task's `continue_task_id` under the same goal, user and specialist. If the gateway reports a profile that differs from the specialist’s configured `remote_profile`, CubePlex blocks submission. CubePlex starts a fresh session for an independent goal or when the gateway does not advertise `X-Hermes-Session-Id` as its continuity header.
 
 Check `GET /tasks/{task_id}/external` in the workspace API. After acceptance, `workflow_events` records the wait and elapsed milliseconds. Gateways advertising tool progress over SSE also show tool starts and completions without arguments or drafts. If the stream drops, CubePlex queries the original run ID and checks the session before delivering the result. A stop acknowledgment alone does not confirm cancellation.
 
