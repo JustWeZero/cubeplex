@@ -312,7 +312,12 @@ def register(
     )
     db.add(op)
     attempt.queue = "external"
-    attempt.intent = {**attempt.intent, "external_operation": op.id}
+    # Direct chats have no supervisor snapshot. Include the selected protocol in task views.
+    attempt.intent = {
+        **attempt.intent,
+        "external_operation": op.id,
+        "agent_revisions": {**attempt.intent.get("agent_revisions", {}), item.agent_id: revisions},
+    }
 
 
 async def require_inbound(db: AsyncSession, org: str, ws: str, actor: str, agent_id: str) -> None:
