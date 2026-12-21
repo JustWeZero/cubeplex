@@ -222,7 +222,17 @@ async def test_dify_delegation_keeps_only_explicit_continuations_and_public_prog
                     {"event": "node_started", "data": {"node_id": "search", "inputs": "secret"}},
                 ]
                 if chat
-                else [{"event": "agent_thought", "thought": "secret", "tool": "search"}]
+                else [
+                    {
+                        "event": "agent_thought",
+                        "thought": "secret",
+                        "tool_activity": {
+                            "id": "secret:1",
+                            "tool_name": "search",
+                            "status": "succeeded",
+                        },
+                    }
+                ]
             )
             frames.extend(
                 [
@@ -258,9 +268,15 @@ async def test_dify_delegation_keeps_only_explicit_continuations_and_public_prog
             assert "secret" not in status.text
             assert "agent_session" not in status.json()
             events = [item["event"] for item in status.json()["workflow_events"]]
-            assert ("node_started" if chat else "tool_started") in events
+            detail = (await member.get(task)).json()
+            if chat:
+                assert "node_started" in events
+            else:
+                assert detail["tool_calls"] == [
+                    {"position": 1, "name": "search", "status": "succeeded", "reason": None}
+                ]
             assert "message_end" in events and "message_replace" in events
-            ref = (await member.get(task)).json()["result_ref"]
+            ref = detail["result_ref"]
             assert (await member.get(f"{base}/results/{ref}")).json()["data"] == "final"
         assert users[0] != users[1]
         if not chat:
