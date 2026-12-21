@@ -674,3 +674,61 @@ it('stops the active external attempt and distinguishes local cancellation from 
   expect(screen.queryByText(en.executionTasks.delivery.cancelled)).toBeNull()
   expect(writes).toHaveLength(1)
 })
+
+it('keeps parallel Agent answers, tools and stop actions inside their own task', async () => {
+  const writes: unknown[] = []
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (init.method === 'POST') writes.push([url, JSON.parse(String(init.body))])
+    if (url.endsWith('/external')) return Response.json({ state: 'unknown' })
+    return Response.json({
+      messages: [],
+      roots: [],
+      active_runs: [],
+      pending_approvals: [],
+      cursor: '2',
+    })
+  })
+  const root = task('root')
+  const children: ExecutionTask[] = ['alpha', 'beta'].map((id) => ({
+    ...task(id),
+    root_task_id: root.task_id,
+    parent_task_id: root.task_id,
+    external: true,
+    protocol: 'agent',
+    status: 'running',
+    tool_calls: [{ position: 1, name: id + ' lookup', status: 'running' }],
+  }))
+  const view = (first: ExecutionTask) => (
+    <NextIntlClientProvider locale="en" messages={en}>
+      <ExecutionCard
+        workspaceId="ws"
+        conversationId="conv"
+        tasks={[root, first, children[1]]}
+        activeRuns={[
+          { ...children[0], attempt_id: 'old', text: 'stale' },
+          { ...children[1], text: 'second' },
+          { ...children[0], text: 'first' },
+        ]}
+        receipts={new Set()}
+        onDetails={vi.fn()}
+      />
+    </NextIntlClientProvider>
+  )
+  const card = render(view(children[0]))
+  const row = (name: string) => within(screen.getByRole('group', { name }))
+  expect(row('alpha').getByText('first')).toBeTruthy()
+  expect(row('alpha').getByText('alpha lookup')).toBeTruthy()
+  expect(row('beta').getByText('second')).toBeTruthy()
+  expect(row('beta').getByText('beta lookup')).toBeTruthy()
+  expect(screen.queryByText('stale')).toBeNull()
+  fireEvent.click(row('alpha').getByRole('button', { name: 'Stop generation' }))
+  await waitFor(() =>
+    expect(writes).toEqual([
+      ['/api/v1/ws/ws/tasks/alpha/cancel', { attempt_id: 'attempt-alpha', goal_revision: 2 }],
+    ]),
+  )
+  card.rerender(view({ ...children[0], status: 'cancelled' }))
+  expect(await row('alpha').findByText(en.executionTasks.delivery.unknown)).toBeTruthy()
+  expect(screen.queryByText('first')).toBeNull()
+  expect(row('beta').getByText('second')).toBeTruthy()
+})

@@ -5,6 +5,7 @@ import { useTranslations } from 'next-intl'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { profileRequest, type ProfileRecord } from '@/lib/api/agents'
+import { AgentTrial } from './AgentTrial'
 import { useAccess } from './AccessFields'
 import { audience, AudienceFields } from './ProfileEditor'
 
@@ -92,7 +93,7 @@ export function SpecialistEditor({
     draft ? { ...draft, kind: draft.protocol, last_check: saved?.last_check } : undefined,
   )
   const verified = !changed && saved?.last_check && !saved.last_check.error
-  return (
+  const editor = (
     <form
       className="grid min-w-0 gap-4"
       onChange={(e) => {
@@ -188,5 +189,20 @@ export function SpecialistEditor({
         </Button>
       </div>
     </form>
+  )
+
+  return (
+    <>
+      {editor}
+      {verified &&
+        saved?.draft?.protocol === 'agent' &&
+        saved.last_check?.capabilities.user_input_form && (
+          <AgentTrial
+            key={saved.draft_version}
+            path={path + '/' + saved.id + '/agent-trial'}
+            record={saved}
+          />
+        )}
+    </>
   )
 }

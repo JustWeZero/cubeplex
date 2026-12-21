@@ -1,8 +1,10 @@
 """Organization publishing and workspace consumption have distinct authorization paths."""
 
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
@@ -31,6 +33,7 @@ from cubeplex.services.agent_profiles import (
     Strict,
     draft_of,
 )
+from cubeplex.services.agent_trials import TrialUpload, run_trial, stop_trial
 from cubeplex.services.profile_distribution import Confirm, Target, distribution
 from cubeplex.services.supervisor_trials import TrialMessage, Trials
 
@@ -157,6 +160,16 @@ async def check_worker(agent_id: str, s: Org, expected: Match = None) -> Data:
     return await s.check_specialist(row, expected)
 
 
+@router.post("/admin/agents/{agent_id}/agent-trial")
+async def try_agent(agent_id: str, s: Org, upload: TrialUpload) -> StreamingResponse:
+    return await run_trial(s, await s.definition(agent_id, ("external",)), upload)
+
+
+@router.post("/admin/agents/{agent_id}/agent-trial/{turn}/stop", status_code=204)
+async def stop_agent_trial(agent_id: str, s: Org, turn: UUID) -> None:
+    await stop_trial(s, await s.definition(agent_id, ("external",)), turn)
+
+
 @router.post(W)
 async def create_private(ctx: Admin, s: Local, body: Profile) -> Data:
     return await s.create("supervisor", body)
@@ -263,6 +276,16 @@ def workspace_routes(path: str, kind: str) -> None:
         return await s.managed(row)
 
     if kind == "external":
+
+        @router.post(path + "/{agent_id}/agent-trial")
+        async def try_private_agent(
+            s: Local, row: Private, upload: TrialUpload
+        ) -> StreamingResponse:
+            return await run_trial(s, row, upload)
+
+        @router.post(path + "/{agent_id}/agent-trial/{turn}/stop", status_code=204)
+        async def stop_private_agent_trial(s: Local, row: Private, turn: UUID) -> None:
+            await stop_trial(s, row, turn)
 
         @router.delete(path + "/{agent_id}", status_code=204)
         async def remove(s: Local, row: Private) -> None:

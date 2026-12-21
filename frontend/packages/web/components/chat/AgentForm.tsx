@@ -51,7 +51,14 @@ export function useAgentForm(
   form: AgentForm | null | undefined,
   first: boolean,
   suggest: (message: string) => void,
-  staging: UploadingFile[],
+  staging: {
+    status: UploadingFile['status']
+    serverFile?: Pick<
+      NonNullable<UploadingFile['serverFile']>,
+      'id' | 'filename' | 'kind' | 'size_bytes' | 'mime_type'
+    >
+  }[],
+  trial = false,
 ) {
   const t = useTranslations('specialists')
   const [values, setValues] = useState<Record<string, string>>({})
@@ -261,7 +268,7 @@ export function useAgentForm(
       blocked: fileError,
       panel: (
         <>
-          <NewAgentChat agentId={agentId} />
+          {!trial && <NewAgentChat agentId={agentId} />}
           {notice}
         </>
       ),

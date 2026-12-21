@@ -87,7 +87,7 @@ export function executionHistory(
   return { messages, cards, detached, receipts, replayRoots }
 }
 
-export function ToolTimeline({ task }: { task: ExecutionTask }) {
+export function ToolTimeline({ task }: { task: Pick<ExecutionTask, 'status' | 'tool_calls'> }) {
   const t = useTranslations('executionTasks.toolTimeline')
   if (!task.tool_calls?.length) return null
   return (
@@ -172,6 +172,35 @@ interface Props {
   children?: ReactNode
 }
 
+function ExternalProgress({
+  task,
+  workspaceId,
+  activeRuns,
+}: Pick<Props, 'workspaceId' | 'activeRuns'> & { task: ExecutionTask }) {
+  const answer =
+    task.status === 'completed'
+      ? task.result
+      : task.status === 'running'
+        ? activeRuns?.find(
+            (run) => run.task_id === task.task_id && run.attempt_id === task.attempt_id,
+          )?.text
+        : null
+  return (
+    <>
+      {task.protocol === 'agent' &&
+        workspaceId &&
+        ['failed', 'cancelled'].includes(task.status) && (
+          <AgentOutcome workspaceId={workspaceId} task={task} />
+        )}
+      <ToolTimeline key={task.attempt_id} task={task} />
+      {answer && <p className="mt-2 break-words whitespace-pre-wrap">{answer}</p>}
+      {task.status === 'completed' && !answer && task.result_ref && workspaceId && (
+        <FullAnswer key={task.result_ref} workspaceId={workspaceId} task={task} />
+      )}
+    </>
+  )
+}
+
 export function ExecutionCard({
   workspaceId,
   conversationId,
@@ -184,14 +213,6 @@ export function ExecutionCard({
   const t = useTranslations('executionTasks')
   const root = tasks.find((task) => task.task_id === task.root_task_id) ?? tasks[0]
   const agent = root.external && !root.parent_task_id && root.protocol === 'agent'
-  const answer =
-    root.status === 'completed'
-      ? root.result
-      : root.status === 'running'
-        ? activeRuns?.find(
-            (run) => run.task_id === root.task_id && run.attempt_id === root.attempt_id,
-          )?.text
-        : null
   const storageKey = JSON.stringify(['execution', conversationId, root.task_id])
   const [manual, setManual] = useState<boolean | null>(() => {
     try {
@@ -245,30 +266,28 @@ export function ExecutionCard({
           {t('expand')}
         </Button>
       </div>
-      {agent && workspaceId && ['failed', 'cancelled'].includes(root.status) && (
-        <AgentOutcome workspaceId={workspaceId} task={root} />
+      {root.external && !root.parent_task_id && (
+        <ExternalProgress task={root} workspaceId={workspaceId} activeRuns={activeRuns} />
       )}
-      {root.external && !root.parent_task_id && <ToolTimeline key={root.attempt_id} task={root} />}
-      {root.external && !root.parent_task_id && answer && (
-        <p className="mt-2 break-words whitespace-pre-wrap">{answer}</p>
-      )}
-      {root.external &&
-        !root.parent_task_id &&
-        root.status === 'completed' &&
-        !answer &&
-        root.result_ref &&
-        workspaceId && <FullAnswer key={root.result_ref} workspaceId={workspaceId} task={root} />}
       {expanded &&
         tasks
           .filter((task) => task !== root || tasks.length > 1)
           .map((task) => (
-            <div key={task.task_id} className="mt-2 border-t pt-2 break-words">
+            <div
+              key={task.task_id}
+              role="group"
+              aria-label={task.goal}
+              className="mt-2 border-t pt-2 break-words"
+            >
               <span>
                 {task === root ? t('root') : task.inbox_summary ? t('summary') : task.goal}
               </span>
               <span className="text-muted-foreground">
                 {' '}
-                · {t(task.status)}
+                ·{' '}
+                {task.protocol === 'agent' && task.status === 'cancelled'
+                  ? t('delivery.localCancelled')
+                  : t(task.status)}
                 {receipts.has(task.attempt_id) && (
                   <>
                     {' '}
@@ -276,8 +295,21 @@ export function ExecutionCard({
                   </>
                 )}
               </span>
-              {task.parent_task_id && task.result && (
-                <p className="whitespace-pre-wrap">{task.result}</p>
+              {task.parent_task_id && task.external && task.protocol === 'agent' ? (
+                <>
+                  {workspaceId && ['queued', 'running'].includes(task.status) && (
+                    <StopAgent
+                      key={task.attempt_id}
+                      workspaceId={workspaceId}
+                      conversationId={conversationId}
+                      task={task}
+                    />
+                  )}
+                  <ExternalProgress task={task} workspaceId={workspaceId} activeRuns={activeRuns} />
+                </>
+              ) : (
+                task.parent_task_id &&
+                task.result && <p className="whitespace-pre-wrap">{task.result}</p>
               )}
             </div>
           ))}

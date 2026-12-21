@@ -368,3 +368,91 @@ async def test_agent_execution_before_first_answer(
     assert (await member.get(task + "/external")).json()["state"] == "unknown"
     status = (await member.get(task)).json()
     assert status["result_ref"] is None and status["protocol"] == "agent"
+
+
+async def test_parallel_agent_tasks(
+    four_layer_admin_and_member: Clients,
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from cubeplex.streams import worker_fragments
+    from tests.e2e.test_supervisor_delivery import call, claim, tools_for
+
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    agent, cid, root, _ = await connected_worker(
+        four_layer_admin_and_member, monkeypatch, "agent", ENDPOINT
+    )
+    base = f"/api/v1/ws/{ws}"
+    tools = await tools_for(
+        session_factory, member, await claim(session_factory, root["attempt_id"])
+    )
+    children = {}
+    ready = {}
+    release = asyncio.Event()
+    for name in ("alpha", "beta"):
+        child = await call(tools["delegate_task"], agent_id=agent, content=name)
+        children[name] = (await member.get(base + "/tasks/" + child["task_id"])).json()
+        ready[name] = asyncio.Event()
+
+    class Stream(httpx.AsyncByteStream):
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            tool = {"id": "private:id", "tool_name": self.name, "status": "running"}
+            progress = {"event": "agent_thought", "task_id": self.name, "tool_activity": tool}
+            yield f"data: {json.dumps(progress)}\n\n".encode()
+            answer = {"event": "agent_message", "answer": "<think>secret</think>" + self.name}
+            yield f"data: {json.dumps(answer)}\n\n".encode()
+            ready[self.name].set()
+            await release.wait()
+            tool["status"] = "succeeded"
+            yield f"data: {json.dumps(progress)}\n\n".encode()
+            yield b'data: {"event":"message_end","conversation_id":"remote"}\n\n'
+
+    users: dict[str, str] = {}
+
+    def submit(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        users[body["query"]] = body["user"]
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=Stream(body["query"])
+        )
+
+    path = base + "/tasks/" + children["alpha"]["task_id"]
+    control = {k: children["alpha"][k] for k in ("attempt_id", "goal_revision")}
+    with respx.mock as network:
+        network.route(url__startswith="http://test/").pass_through()
+        network.get(ENDPOINT + "/info").respond(json={"mode": "agent"})
+        network.get(ENDPOINT + "/parameters").respond(json={"user_input_form": []})
+        sent = network.post(ENDPOINT + "/chat-messages").mock(side_effect=submit)
+        stop = network.post(ENDPOINT + "/chat-messages/alpha/stop").respond(
+            json={"result": "success"}
+        )
+        async with asyncio.timeout(45), asyncio.TaskGroup() as group:
+            for child in children.values():
+                group.create_task(execute_step(await claim_external(session_factory, child)))
+            for name, event in ready.items():
+                await event.wait()
+                assert await worker_fragments.read(children[name]["attempt_id"], 0) == [name]
+            assert (await admin.get(path)).status_code == 404
+            assert (await admin.post(path + "/cancel", json=control)).status_code == 404
+            assert (await member.post(path + "/cancel", json=control)).is_success
+            release.set()
+        assert stop.call_count == 1
+        assert json.loads(stop.calls.last.request.content) == {"user": users["alpha"]}
+        assert (await member.get(path + "/external")).json()["state"] == "unknown"
+        reused = await call(tools["delegate_task"], agent_id=agent, content="alpha")
+        assert reused["task_id"] == children["alpha"]["task_id"]
+        assert sent.call_count == 2
+    history = (await member.get(f"{base}/conversations/{cid}/bootstrap")).json()
+    assert "private:id" not in str(history) and "secret" not in str(history)
+    items = {item["task_id"]: item for item in history["tasks"]}
+    assert not items[root["task_id"]].get("tool_calls")
+    assert items[children["beta"]["task_id"]]["result"] == "beta"
+    assert items[children["alpha"]["task_id"]]["result"] is None
+    for name, child in children.items():
+        item = items[child["task_id"]]
+        assert [tool["name"] for tool in item["tool_calls"]] == [name]
+        detail = (await member.get(base + "/tasks/" + child["task_id"])).json()
+        assert detail["tool_calls"] == [{"reason": None, **tool} for tool in item["tool_calls"]]

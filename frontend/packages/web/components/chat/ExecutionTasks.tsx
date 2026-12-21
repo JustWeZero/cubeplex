@@ -1,3 +1,4 @@
+import { ToolTimeline } from './ExecutionCard'
 import { ExternalOutcome, type Outcome } from './ExternalOutcome'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
@@ -68,6 +69,7 @@ export function ExecutionTasks(props: Props) {
   const runIds = new Set(
     execution.roots.filter((r) => r.task_id && selected.has(r.task_id)).map((r) => r.run_id),
   )
+  const timelines = tasks.filter((task) => task.tool_calls?.length)
   const calls =
     messages?.flatMap((msg) =>
       msg.role === 'assistant' && msg.run_id && runIds.has(msg.run_id) ? getToolCalls(msg) : [],
@@ -243,14 +245,22 @@ export function ExecutionTasks(props: Props) {
           ))}
         </>
       )}
-      {view === 'tools' &&
-        (calls.length
-          ? calls.map((call) => (
-              <p key={call.id}>
-                {call.name} · {call.id}
-              </p>
-            ))
-          : tasks.length > 0 && <p>{t('empty')}</p>)}
+      {view === 'tools' && (
+        <>
+          {calls.map((call) => (
+            <p key={call.id}>
+              {call.name} · {call.id}
+            </p>
+          ))}
+          {timelines.map((task) => (
+            <section key={task.attempt_id} className="py-2 break-words">
+              {name(task)} · {task.goal}
+              <ToolTimeline task={task} />
+            </section>
+          ))}
+          {!calls.length && !timelines.length && tasks.length > 0 && <p>{t('empty')}</p>}
+        </>
+      )}
       {view === 'results' &&
         (results.length
           ? results.map((task) => (
@@ -409,7 +419,8 @@ function TaskRow({
   const canDelegate = active && agents.length > 0
   const same = (run: { task_id: string | null; attempt_id: string | null }) =>
     run.task_id === task.task_id && run.attempt_id === task.attempt_id
-  const text = task.result ?? execution.active_runs.find(same)?.text
+  const text =
+    task.result ?? (task.status === 'running' ? execution.active_runs.find(same)?.text : null)
   const name =
     task.agent_id === 'supervisor'
       ? roles('supervisor')
@@ -460,7 +471,10 @@ function TaskRow({
       )}
       <div className="flex flex-wrap items-center gap-2">
         <span className="rounded bg-muted px-2 py-1 text-xs">
-          {name} · {t(task.status)}
+          {name} ·{' '}
+          {task.protocol === 'agent' && task.status === 'cancelled'
+            ? t('delivery.localCancelled')
+            : t(task.status)}
           {task.status === 'queued' && task.queue_wait && <> · {t(task.queue_wait)}</>}
         </span>
         <strong className="min-w-0 flex-1 basis-40 break-words font-medium">{task.goal}</strong>
@@ -518,6 +532,7 @@ function TaskRow({
           </p>
         ))}
       </details>
+      <ToolTimeline key={task.attempt_id} task={task} />
       {text && <p className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">{text}</p>}
       {task.external &&
         ['running', 'completed', 'waiting', 'failed', 'cancelled'].includes(task.status) && (

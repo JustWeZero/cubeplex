@@ -72,14 +72,6 @@ export const protocols = {
   hermes: 'Hermes',
   a2a: 'A2A',
 }
-interface Field {
-  variable: string
-  default?: unknown
-  label?: string
-  required?: boolean
-  max_length?: number
-  options?: string[]
-}
 export interface SpecialistCheck {
   checked_at: string
   error:
@@ -97,7 +89,9 @@ export interface SpecialistCheck {
     mode?: string
     form_changes?: Record<string, 'added' | 'removed' | 'changed'>
     profile_verified?: boolean
-    user_input_form?: Record<string, Field>[]
+    user_input_form?: NonNullable<
+      import('@cubeplex/core').Conversation['agent_form']
+    >['user_input_form']
   }
 }
 export interface ProfileDraft {
