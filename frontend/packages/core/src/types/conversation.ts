@@ -6,6 +6,22 @@ export interface Conversation {
   multi_agent?: boolean
   superagent_id?: string | null
   direct_agent_id?: string | null
+  agent_form?: {
+    name: string
+    avatar: string
+    description: string
+    opening_statement?: string
+    suggested_questions?: string[]
+    user_input_form: Record<string, {
+      variable: string
+      label?: string
+      required: boolean
+      default?: unknown
+      options?: string[]
+      max_length?: number
+      hide?: boolean
+    }>[]
+  } | null
   member_model?: import('../api/superagentModels').DirectModel | null
   is_pinned: boolean
   topic_id?: string | null

@@ -18,6 +18,7 @@ export type AgentTarget = { agent_id: string } & (
 )
 
 export interface SendMessageRequest {
+  inputs?: Record<string, string | number | boolean>
   model?: import('./superagentModels').DirectModel
   task_id?: string
   goal_revision?: number

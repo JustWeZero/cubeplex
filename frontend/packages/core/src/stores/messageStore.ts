@@ -357,6 +357,7 @@ export interface MessageStore {
     attachmentIds?: string[],
     attachments?: import('../types').MessageAttachment[],
     options?: {
+      inputs?: Record<string, string | number | boolean>
       target?: AgentTarget
       model?: import('../api/superagentModels').DirectModel
       multiAgent?: boolean
@@ -3381,6 +3382,7 @@ export const useMessageStore = create<MessageStore>((set, get) => ({
     attachmentIds?: string[],
     attachments?: import('../types').MessageAttachment[],
     options?: {
+      inputs?: Record<string, string | number | boolean>
       target?: AgentTarget
       model?: import('../api/superagentModels').DirectModel
       multiAgent?: boolean
@@ -3402,6 +3404,7 @@ export const useMessageStore = create<MessageStore>((set, get) => ({
       const epoch = accessEpoch.get(conversationId)
       const user = useAuthStore.getState().user?.id
       await startMessageRun(client, conversationId, content, attachmentIds, {
+        ...(options?.inputs && { inputs: options.inputs }),
         ...(options?.target ?? (options?.multiAgent ? { model: options.model } : options)),
         client_message_id: globalThis.crypto.randomUUID(),
       })
