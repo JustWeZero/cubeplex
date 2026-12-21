@@ -7,15 +7,18 @@ from typing import Annotated, Any, Literal, Self
 from cryptography.fernet import InvalidToken
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
 from cubeplex.credentials.dependencies import build_credential_service
 from cubeplex.credentials.encryption import EncryptionBackend
+from cubeplex.credentials.exceptions import CredentialInUseError
 from cubeplex.llm.direct import DirectModel, resolve_direct_model
-from cubeplex.models import ExecutionAttempt, Membership, Workspace
+from cubeplex.models import Credential, ExecutionAttempt, ExternalOperation, Membership, Workspace
 from cubeplex.models.agent_role import (
     AgentDefinition,
+    AgentInstance,
     AgentPolicy,
     AgentRevision,
     OrganizationAgent,
@@ -24,7 +27,6 @@ from cubeplex.models.agent_role import (
 from cubeplex.models.provider import Provider
 from cubeplex.repositories.agent_role import RoleRepository
 from cubeplex.repositories.credential import CredentialRepository
-from cubeplex.repositories.external_connection import Connections
 from cubeplex.services.agent_adapters.checks import check_connection
 from cubeplex.services.agent_capabilities import pin_capabilities
 from cubeplex.services.agent_distribution import (
@@ -35,8 +37,8 @@ from cubeplex.services.agent_distribution import (
     invalidate_visibility,
 )
 from cubeplex.services.agent_env import validate_agent_env
-from cubeplex.services.external_connection import FieldDescriptions, Kind, validate
 from cubeplex.services.profile_resources import Resources
+from cubeplex.services.specialist_settings import FieldDescriptions, Kind, validate
 
 Id = Annotated[str, Field(min_length=1, max_length=20)]
 Data = dict[str, Any]
@@ -70,10 +72,6 @@ class Description(Strict):
     policy: Policy = Policy()
     input_schema: Data = {}
     output_schema: Data = {}
-
-
-class External(Description):
-    connection_id: Id
 
 
 class Specialist(Description):
@@ -114,15 +112,11 @@ class Profile(Description):
 
 
 Definition = AgentDefinition | OrganizationAgent
-Draft = External | Specialist | Profile
+Draft = Specialist | Profile
 
 
 def draft_of(data: Data) -> Draft:
-    schema: type[Draft]
-    if "protocol" in data:
-        schema = Specialist
-    else:
-        schema = External if "connection_id" in data else Profile
+    schema: type[Draft] = Specialist if "protocol" in data else Profile
     fields = {k: v for k, v in data.items() if k in schema.model_fields}
     if "mcp_identities" in data:
         fields["tools"] = [name for name in data["tools"] if name not in data["mcp_identities"]]
@@ -137,10 +131,7 @@ class Profiles:
         org: str,
         actor: str,
         ws: str | None = None,
-        *,
-        lock_connections: bool = True,
     ):
-        self.lock_connections = lock_connections
         self.db, self.backend, self.org, self.actor, self.ws = db, backend, org, actor, ws
         self.sources = OrganizationAgents(db, org, actor)
         self.roles = RoleRepository(db, org_id=org, workspace_id=ws or "")
@@ -176,6 +167,53 @@ class Profiles:
         if isinstance(draft, Specialist):
             await self.save_access(row, draft)
         return await self.save(row)
+
+    async def delete_specialist(self, row: Definition) -> None:
+        if isinstance(row, AgentDefinition):
+            for model in (AgentInstance, ExternalOperation):
+                target = (
+                    AgentInstance.agent_id if model is AgentInstance else ExternalOperation.target
+                )
+                used = select(model.id).where(
+                    model.org_id == self.org,
+                    model.workspace_id == row.workspace_id,
+                    target == row.id,
+                )
+                if await self.db.scalar(used.limit(1)):
+                    raise HTTPException(409, "Specialist has task history")
+            for child in (AgentPolicy, AgentRevision):
+                await self.db.execute(
+                    delete(child).where(
+                        col(child.org_id) == self.org,
+                        col(child.workspace_id) == row.workspace_id,
+                        col(child.agent_id) == row.id,
+                    )
+                )
+        elif await self.db.scalar(
+            select(AgentDefinition.id)
+            .where(AgentDefinition.org_id == self.org, AgentDefinition.source_agent_id == row.id)
+            .limit(1)
+        ):
+            raise HTTPException(409, "Specialist has workspace references")
+
+        await self.db.delete(row)
+        await self.db.flush()
+        vault = build_credential_service(
+            self.db, self.backend, org_id=self.org, actor_user_id=self.actor
+        )
+        keys = await self.db.scalars(
+            select(Credential.id).where(
+                Credential.org_id == self.org,
+                Credential.kind == "agent_adapter",
+                col(Credential.name).startswith(row.id + ":", autoescape=True),
+            )
+        )
+        try:
+            for key in keys:
+                await vault.stage_delete(credential_id=key)
+        except CredentialInUseError:
+            raise HTTPException(409, "Specialist credentials are in use") from None
+        await self.db.commit()
 
     async def save_access(self, row: Definition, draft: Specialist) -> None:
         settings = draft.settings()
@@ -308,28 +346,11 @@ class Profiles:
             )
         )
 
-    async def a2a_details(self, row: Definition, data: Data) -> Data:
+    @staticmethod
+    def a2a_details(data: Data) -> Data:
         if data.get("protocol") == "a2a":
             return {"a2a": data["last_check"]["capabilities"]["a2a"]}
-        if row.kind != "external" or not data.get("connection_id"):
-            return {}
-        ws = self.ws if isinstance(row, AgentDefinition) and not row.source_agent_id else None
-        try:
-            connection = await Connections(self.db, self.org, ws).authorized(
-                data["connection_id"], self.actor if self.ws else None, lock=self.lock_connections
-            )
-        except (ValueError, HTTPException):
-            return {}
-        check = connection.last_check or {}
-        if (
-            connection.settings["kind"] != "a2a"
-            or check.get("revision") != connection.revision
-            or not check.get("reachable")
-            or check.get("error")
-        ):
-            return {}
-        card = check["capabilities"].get("a2a")
-        return {"a2a": card} if card else {}
+        return {}
 
     async def managed(self, row: Definition) -> Data:
         history = await self.history(row)
@@ -359,7 +380,7 @@ class Profiles:
         if row.kind == "external" and row.active_revision_id:
             active = next((r for r in history if r.id == row.active_revision_id), None)
             if active:
-                info.update(await self.a2a_details(row, active.snapshot))
+                info.update(self.a2a_details(active.snapshot))
         if isinstance(row, OrganizationAgent):
             info.update(
                 scope=row.distribution,
@@ -379,7 +400,7 @@ class Profiles:
 
     async def edit(self, row: Definition, body: Draft, expected: str | None) -> Data:
         self.check_version(row, expected)
-        if isinstance(body, (External, Specialist)) != (row.kind == "external"):
+        if isinstance(body, Specialist) != (row.kind == "external"):
             raise HTTPException(422, "Wrong agent kind")
         if isinstance(body, Profile) and "dispatch_mode" not in body.model_fields_set:
             body.dispatch_mode = row.draft.get("dispatch_mode", "summary_only")
@@ -416,11 +437,6 @@ class Profiles:
         ws = None if org_owned else self.ws
         owner = (row.source_agent_id if isinstance(row, AgentDefinition) else None) or row.id
         data = draft.model_dump()
-        if isinstance(draft, External):
-            await Connections(self.db, self.org, ws).authorized(
-                draft.connection_id, self.actor if self.ws else None, lock=self.lock_connections
-            )
-            return data
         if isinstance(draft, Specialist):
             if pinned is None:
                 check = row.draft.get("last_check") or {}
@@ -717,7 +733,7 @@ class Profiles:
         except (ValueError, HTTPException):
             info.update(available=False, repair="Review model, worker, credential and tool access")
         if info["available"]:
-            info.update(await self.a2a_details(row, data))
+            info.update(self.a2a_details(data))
             info["is_default"] = (await self.workspace()).default_superagent_id == row.id
         if admin:
             if "protocol" in data:

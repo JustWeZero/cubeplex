@@ -65,6 +65,8 @@ async def test_specialist_dispatch(
         assert worker and worker.credential_id
         old_key = worker.credential_id
 
+    assert (await admin.delete(path)).status_code == 409
+
     # Republishing must not redirect work already delegated or change the parent's candidates.
     new_url = "https://10.2.3.6/v1"
     changed = {**draft, "api_key": "second-key", "endpoint": new_url}

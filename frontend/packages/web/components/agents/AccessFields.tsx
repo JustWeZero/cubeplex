@@ -9,13 +9,12 @@ import { selectClass } from './ProfileEditor'
 
 type Access = Partial<ProfileDraft> & {
   kind?: keyof typeof protocols
-  anonymous?: boolean
   last_check?: SpecialistCheck | null
 }
 
-export function useAccess(c?: Access, specialist = false) {
+export function useAccess(c?: Access) {
   const t = useTranslations('agentCenter')
-  const fixed = specialist && !!c
+  const fixed = !!c
   const [kind, setKind] = useState(c?.kind ?? 'workflow')
   const [endpoint, setEndpoint] = useState(c?.endpoint ?? '')
   const [ca, setCa] = useState(c?.ca_pem ?? '')
@@ -86,11 +85,7 @@ export function useAccess(c?: Access, specialist = false) {
       </label>
       <label>
         {t('description')}
-        <Textarea
-          name="description"
-          maxLength={specialist ? 2000 : 4000}
-          defaultValue={c?.description}
-        />
+        <Textarea name="description" maxLength={2000} defaultValue={c?.description} />
       </label>
       {kind === 'hermes' && (
         <>
@@ -121,13 +116,13 @@ export function useAccess(c?: Access, specialist = false) {
         <Textarea name="ca" maxLength={65536} value={ca} onChange={(e) => setCa(e.target.value)} />
       </label>
       <label>
-        {t(kind === 'a2a' && (!same || c?.anonymous) ? 'optionalSecret' : 'secret')}
+        {t(kind === 'a2a' && !same ? 'optionalSecret' : 'secret')}
         <Input
           name="secret"
           type="password"
           autoComplete="new-password"
           maxLength={8192}
-          required={kind !== 'a2a' && (!same || c?.anonymous)}
+          required={kind !== 'a2a' && !same}
         />
       </label>
       {c && <p className="text-muted-foreground">{t('keepSecret')}</p>}

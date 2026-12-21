@@ -218,6 +218,13 @@ uv run pytest tests/e2e/test_initial_setup.py::test_installation \
 
 首次安装时，让初始化事务故意失败。确认没有残留的 Owner 或初始化记录，再用原密钥重试。只能有一位 Owner 创建成功。初始化已提交时，保留记录并走账号恢复流程。
 
+使用过独立连接的部署在升级到 `871419f91588` 前，先执行以下只读查询。迁移会删除两张表，不转换旧数据。如任一计数非零，请暂停升级，备份数据库，清点受影响的专员和未决任务，制定重新创建专员及轮换凭据的方案后再继续。
+
+```sql
+SELECT (SELECT count(*) FROM organization_connections) AS organization_count,
+       (SELECT count(*) FROM workspace_connections) AS workspace_count;
+```
+
 存量升级按以下步骤记录检查结果。
 
 1. 出现越权、历史丢失、目标错误或重复执行时禁止放行。在入口阻断新任务，停止所有副本的派发器和消费者。限制外发，保留状态查询、取消与审计。另行确认远端取消结果。

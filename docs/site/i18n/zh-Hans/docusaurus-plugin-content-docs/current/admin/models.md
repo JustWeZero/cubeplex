@@ -149,7 +149,7 @@ CLIProxyAPI 的模型列表会与 CubePlex 自带的 models.dev 供应商快照�
 
 当前配置的推理测试失败时，选择器与接收消息的检查会限制相应的显式推理控制。默认及已启用的文本调用仍可使用。旧配置的失败既不能证明新配置可用，也不会限制新配置中已审核的映射。
 
-## 外部智能体连接
+## 外部专员
 
 要直接保存外部专员草稿，向 `/api/v1/admin/agents`（组织）或 `/api/v1/ws/{workspace_id}/external-workers`（工作空间）发送 POST。提供 `name`、`protocol`（`workflow`、`chatflow`、`agent`、`hermes` 或 `a2a`）、`endpoint` 和 `api_key`（匿名 A2A 可省略）。协议从创建时起固定。用 GET 读取 `/{id}`（组织）或 `/{id}/manage`（工作空间）。密钥加密保存，响应不返回密钥。用 PUT 将完整草稿提交至 `/{id}/draft`。省略密钥会保留原密钥，使用密钥认证时更改地址或 CA 须提供新密钥。保存草稿不会创建独立连接，也不会发布专员。
 
@@ -157,15 +157,15 @@ CLIProxyAPI 的模型列表会与 CubePlex 自带的 models.dev 供应商快照�
 
 用 POST 请求 `/{id}/check` 检测已保存的草稿。`last_check` 包含时间、实测能力和错误。再次检测会刷新结果。Dify 地址和密钥与同一管理范围内其他专员重复时，保存和检测响应会返回 `duplicate: true`，仍可继续。更改地址、密钥、证书、超时或远端 Profile 后必须重新检测。远端类型不符时无法发布。POST `/{id}/publish` 发布通过检测的草稿。更换草稿密钥不影响当前版本。恢复历史版本到草稿会校验该版本的凭据，重新发布后新调用才切换版本。
 
-组织管理员使用 `/api/v1/admin/external-agents`，工作空间管理员使用 `/api/v1/ws/{workspace_id}/external-agents`。用 POST 新建、GET 列出或读取，用 PATCH 修改 `/{id}` 的设置或切换 `enabled`。提供名称、类型 `kind`（`workflow`、`chatflow`、`agent`、`hermes` 或 `a2a`）、服务地址。Dify 和 Hermes 必须提供 Bearer 密钥 `api_key`。用 POST 创建匿名出站 A2A 连接时可省略该字段。新连接默认停用且禁止所有人使用。密钥加密保存并以掩码显示。PATCH 省略 `api_key` 时保留当前认证方式。使用密钥认证的连接更改地址或私有 CA 时，或从匿名 A2A 切换到其他协议时，必须提供密钥。仅 A2A 可传空字符串清除密钥并改用匿名访问。轮换前用 `GET /{id}/references` 查看引用。有角色或待处理任务引用时，DELETE 返回 409。
+用 DELETE `/{id}` 删除未使用的专员及其凭据。存在任务记录、工作空间引用或仍在使用的凭据时，删除返回 HTTP 409。如需保留历史并阻止新请求，将草稿的 `policy.enabled` 设为 `false` 后发布。
 
-默认使用内网地址（RFC 1918 或 IPv6 ULA）。如需例外，在 API 和执行进程上设置 `CUBEPLEX_MULTI_AGENT__TRUSTED_ENDPOINTS`，用 JSON 数组列出完整的基础 URL，协议、主机、端口和路径必须匹配。默认值为 `[]`。公网端点必须使用 HTTPS。回环地址只能填写 `127.0.0.1`，服务必须位于同一网络命名空间。HTTP 会明文传输密钥和内容。建议使用主机名匹配的 HTTPS 证书。可选的 PEM 格式 CA 仅对该连接生效。系统拒绝重定向及包含禁止地址的 DNS 解析结果。
+默认使用内网地址（RFC 1918 或 IPv6 ULA）。如需例外，在 API 和执行进程上设置 `CUBEPLEX_MULTI_AGENT__TRUSTED_ENDPOINTS`，用 JSON 数组列出完整的基础 URL，协议、主机、端口和路径必须匹配。默认值为 `[]`。公网端点必须使用 HTTPS。回环地址只能填写 `127.0.0.1`，服务必须位于同一网络命名空间。HTTP 会明文传输密钥和内容。建议使用主机名匹配的 HTTPS 证书。可选的 PEM 格式 CA 仅对该专员生效。系统拒绝重定向及包含禁止地址的 DNS 解析结果。
 
 记录远端业务运行数，执行两次 `POST /{id}/check` 并确认计数不变。Dify 读取 `/info` 和 `/parameters`。Hermes 读取 Runs 服务的 `/v1/capabilities`。A2A 核对 Agent Card 与登记的接口地址。查看时间、修订号、可达性、已确认能力和错误。保存修改后旧结果清空。检查通过不能证明业务任务可以执行。
 
 出站 A2A 的 Agent Card 检查通过仅表示接口匹配，远端仍可能拒绝任务或执行失败。Dify Chatflow 和 Agent 的回复会去除 `<think>…</think>` 思考段。标签不配对或没有可见答案时，系统不交付该回复。
 
-委派 A2A 任务时，在任务描述中写明目标与约束（例如“仅拟稿，不发送”）。选取字段后，CubePlex 发送一段 JSON 文本，包含 `goal`、`fields`、`sources`，不附带会话历史。可查看外部操作的 `input_sources`，并将回执与远端记录核对。连续追问时，填写同一任务树、同一连接下已有上下文的成功任务 ID（`continue_task_id`）。接口或文本格式不支持时会返回 `a2a_unsupported`。流中断或任务、上下文、产物身份不一致时，结果保持待核实，请先查询原任务再决定是否重提。
+委派 A2A 任务时，在任务描述中写明目标与约束（例如“仅拟稿，不发送”）。选取字段后，CubePlex 发送一段 JSON 文本，包含 `goal`、`fields`、`sources`，不附带会话历史。可查看外部操作的 `input_sources`，并将回执与远端记录核对。连续追问时，填写同一任务树、同一专员下已有上下文的成功任务 ID（`continue_task_id`）。接口或文本格式不支持时会返回 `a2a_unsupported`。流中断或任务、上下文、产物身份不一致时，结果保持待核实，请先查询原任务再决定是否重提。
 
 ## SuperAgent 模型和环境变量
 
@@ -183,7 +183,7 @@ CLIProxyAPI 的模型列表会与 CubePlex 自带的 models.dev 供应商快照�
 
 在**编辑草稿**中搜索已发布的执行智能体，拖入画布，或切换到**列表**用键盘操作添加和移除按钮。选择执行智能体查看可见字段与能力，选择主智能体编辑配置。连线表示可以委派。移动节点、缩放和自动布局仅改变当前视图。移除候选关系会保留执行智能体。
 
-对于 A2A 执行智能体，画布和列表会显示最近一次成功检查连接时记录的技能 ID 和默认输入输出格式。修改连接后，或旧版检查未记录这些信息时，请重新检查连接。打开节点不会访问远端服务。
+对于 A2A 执行智能体，画布和列表会显示已发布专员版本中的技能 ID 和默认输入输出格式。修改专员后，或旧版检查未记录这些信息时，请重新检查连接。打开节点不会访问远端服务。
 
 新建草稿首次保存后开启自动保存。请等到显示草稿版本号再离开。保存失败时编辑器保留本地修改。发生冲突时先对比服务器草稿，再决定是否覆盖。详情视图只读，普通成员只能查看有权限的已发布执行智能体。修改分发项的候选关系前，请先复制为私有草稿。
 
@@ -209,13 +209,13 @@ API 调用方可以向 `POST /api/v1/ws/{workspace_id}/tasks/{root_task_id}/inpu
 
 自主追问时，`delegate_task` 可用 `continue_task_id` 指向当前目标版本中同一外部 Worker 已成功交付结果的任务。原策略和当前策略都须将该 Worker 标为 `read` 或 `draft`。请使用这次续聊中最近的任务 ID。前序任务和输入相同的重复请求会返回同一任务。仅在协议支持时复用会话。
 
-新目标使用当时的发布版和你选择的主模型，在首次委派前锁定所有可用的本地 Worker 版本，包括工具清单、技能版本和模型设置。切换主模型只影响后续目标。原生 Worker 使用自己的模型或工作空间预设。权限实时校验。连接目标、协议、身份或凭据变化后，发送前须重新确认。任务仅保存连接指纹和修订号，不保存密钥。远端服务自行管理其配置。
+新目标使用当时的发布版和你选择的主模型，在首次委派前锁定所有可用的本地 Worker 版本，包括工具清单、技能版本和模型设置。切换主模型只影响后续目标。原生 Worker 使用自己的模型或工作空间预设。权限实时校验。任务锁定专员和凭据的版本，不保存密钥。远端服务自行管理其配置。
 
 保存、发布和恢复时在 `If-Match` 请求头传入当前 `draft_version`。每次操作都会递增版本。遇到 412 时，复制修改内容并刷新，再与最新草稿核对。旧客户端可省略请求头，但无法识别过期修改。发布可选填 `version_name` 和 `notes`。试运行可选，试运行失败或继续编辑后仍可发布。开始任务前可在版本历史中核对生效标记。
 
 组织定义使用 `/api/v1/admin`，私有定义使用 `/api/v1/ws/{workspace_id}`。向 `/superagents` 发送 POST，填写 `name`、`system_prompt` 和含上述两个 ID 的已验证 `model`。可选字段包括 `description`、`avatar`、`worker_ids`、内置 `tools`、`mcp_tools`（每项含 `connector_id` 和 `name`）、`skill_version_ids`、`env_ids` 和 `policy`。生成参数放在 `model` 内。策略支持 `enabled`、`member_access`（`all`、`none` 或 `selected`），选择指定成员时填写 `allowed_user_ids`。
 
-在 `/agents` 创建组织 Worker。原生 Worker 使用相同的模型字段。外部 Worker 填写名称、说明和 `connection_id`，无需提示词和模型。空间原生角色使用 `/agents`，空间外部角色使用 `/external-workers`，连接本身在 `/external-agents` 管理。组织草稿选择组织 Worker ID，私有草稿选择空间内 Worker ID。
+在 `/agents` 创建组织 Worker。工作空间管理员在 `/agents` 管理原生 Worker，在 `/external-workers` 管理外部专员。组织草稿选择组织 Worker ID，私有草稿选择空间内 Worker ID。
 
 在 `/superagents/{id}` 下，向 `/draft` 发送 PUT 保存完整草稿。POST `/preview` 检查配置，不运行模型、不创建对话、不向远端 Worker 发送数据。POST `/publish` 发布新版。POST `/revisions/{revision_id}/restore` 只恢复经校验的草稿。空间管理员通过 `GET /superagents/manage` 读取草稿和历史版本。成员通过 `GET /superagents` 查看已发布信息，通过 `GET /superagents/{id}/workers` 查看有权使用的 Worker。
 
@@ -250,8 +250,8 @@ API 调用方可以向 `POST /api/v1/ws/{workspace_id}/tasks/{root_task_id}/inpu
 2. 选择**保存并测试**。检查使用已保存的配置，不启动任务。对于 Dify Workflow 或 Chatflow，核对每个字段的类型、必填状态、长度上限和选项。将远端字段映射到本地输入名，留空沿用原名。将字段映射到 `query` 时，任务正文就是该字段的值。如果上一份结果也通过远端字段名提供了这个值，CubePlex 会在两者完全相同时记录该结果为来源，值不一致时停止提交。保存映射后重新测试。Hermes 远端 Profile 由 Hermes 管理，CubePlex Profile 在 SuperAgents 中配置。
 3. 核对检测结果，选择**发布已保存草稿**。在多个 SuperAgent 中选择同一个 Worker。按连接器选择 MCP 工具，按已安装版本选择 Skill。保存草稿后再次编辑，添加限制主机的密钥或引用工作空间变量，勾选要使用的变量并重新保存。
 4. 预览分发，逐项确认缺少的授权。依赖发生变化时，核对刷新后的预览并重新授权。已发布版本发生变化时，请刷新页面。私有副本需要独立凭据。
-5. 轮换密钥前，打开连接查看受影响的 Worker 和未完成任务。如需删除，先将引用的 Worker 改绑其他连接并发布，处理完未完成的任务。确认删除会同时移除连接及其凭据。
+5. 轮换密钥时，编辑专员，保存并测试，再发布。如需移除未使用的专员，在详情中选择**删除专员**，确认同时移除其凭据。
 
 Workflow 或 Chatflow 检查成功后，工作空间的 `GET /superagents/{id}/workers` 和主智能体的 `list_agents` 工具按本地字段名提供 `input_constraints`，包括类型、必填状态、枚举值和长度上限。新建会话需要所有必需 Worker 的使用权限，恢复授权后即可重新创建会话。
 
-<!-- 截图待补。使用示例数据展示 Workflow 字段映射和连接引用。 -->
+<!-- 截图待补。使用示例数据展示 Workflow 字段映射和专员设置。 -->

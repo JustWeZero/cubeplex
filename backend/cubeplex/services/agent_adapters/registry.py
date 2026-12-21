@@ -16,7 +16,6 @@ from cubeplex.models.agent_role import AgentDefinition, AgentRevision
 from cubeplex.repositories.agent_role import RoleRepository
 from cubeplex.repositories.base import ScopedRepository
 from cubeplex.repositories.credential import CredentialRepository
-from cubeplex.repositories.external_connection import Connections
 from cubeplex.services.orchestration.delegation import Delegate, handoff
 from cubeplex.services.orchestration.files import authorized_version
 from cubeplex.services.orchestration.tasks import TaskScope
@@ -194,7 +193,7 @@ async def resolve_operation(
     ):
         raise HTTPException(404)
     rev = await roles.revision(role.id, attempt.intent["revision_id"])
-    if operation_target(rev) != target:
+    if attempt.agent_id != target:
         raise HTTPException(404)
     supervisor = await roles.for_use(
         attempt.intent["superagent_id"], actor, attempt.conversation_id
@@ -208,42 +207,22 @@ async def resolve_operation(
     return await worker_binding(db, role, actor, rev)
 
 
-def operation_target(revision: AgentRevision) -> str:
-    if "protocol" in revision.snapshot:
-        return revision.agent_id
-    return str(revision.snapshot["connection_id"])
-
-
 async def worker_binding(
     db: AsyncSession, role: AgentDefinition, actor: str, revision: AgentRevision
 ) -> Binding:
     org, ws = role.org_id, role.workspace_id
     data = revision.snapshot
-    if "protocol" in data:
-        credential_id = data["credential_id"]
-        owner = role.source_agent_id or role.id
-        credential = await CredentialRepository(db, org_id=org).lock(credential_id)
-        if (
-            not credential
-            or credential.kind != "agent_adapter"
-            or not credential.name.startswith(f"{owner}:")
-            or credential.value_revision != data["credential_revision"]
-        ):
-            raise HTTPException(404)
-        kind = data["protocol"]
-    else:
-        try:
-            row = await Connections(db, org, None if role.source_agent_id else ws).authorized(
-                data["connection_id"], actor
-            )
-        except ValueError as exc:
-            raise HTTPException(404) from exc
-        credential_id = row.credential_id
-        credential = await CredentialRepository(db, org_id=org).lock(credential_id)
-        if not credential or credential.kind != "agent_adapter" or credential.name != row.id:
-            raise HTTPException(404)
-        data = row.settings
-        kind = data["kind"]
+    credential_id = data["credential_id"]
+    owner = role.source_agent_id or role.id
+    credential = await CredentialRepository(db, org_id=org).lock(credential_id)
+    if (
+        not credential
+        or credential.kind != "agent_adapter"
+        or not credential.name.startswith(f"{owner}:")
+        or credential.value_revision != data["credential_revision"]
+    ):
+        raise HTTPException(404)
+    kind = data["protocol"]
     return Binding(
         org_id=org,
         agent_id=role.id,
@@ -268,7 +247,7 @@ def register(
     item: Binding,
     previous: ExternalOperation | None = None,
 ) -> None:
-    revisions = attempt.intent.get("connection_revisions", {}).get(item.agent_id, item.revisions())
+    revisions = attempt.intent.get("agent_revisions", {}).get(item.agent_id, item.revisions())
     op = ExternalOperation(
         org_id=task.org_id,
         workspace_id=task.workspace_id,

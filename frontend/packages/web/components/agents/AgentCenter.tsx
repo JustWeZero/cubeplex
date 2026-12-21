@@ -19,7 +19,6 @@ import { Input } from '@/components/ui/input'
 import { ListDetailLayout } from '@/components/shared/ListDetailLayout'
 import { RailCard } from '@/components/shared/RailCard'
 import { SectionHeader } from '@/components/shared/SectionHeader'
-import { ConnectionEditor, type Connection, checkLabel } from './ConnectionEditor'
 import { Distribution } from './Distribution'
 import { CandidateBoard, PublishedCandidates } from './CandidateBoard'
 import { SpecialistEditor, SpecialistStatus } from './SpecialistEditor'
@@ -29,7 +28,6 @@ type Selection = { id?: string; edit?: boolean }
 type CatalogData = {
   rows: ProfileRecord[]
   models: SuperagentModel[]
-  connections: Connection[]
   spaces: Option[]
   orgAdmin: boolean
 }
@@ -59,16 +57,14 @@ export function WorkspaceAgents({ wsId, ...selection }: Selection & { wsId: stri
     async () => {
       const get = (path: string) => profileRequest<ProfileRecord[]>(root + path)
       const suffix = admin ? '/manage' : ''
-      const [supervisors, native, external, sources, models, connections, access] =
-        await Promise.all([
-          get('/superagents' + suffix),
-          get('/agents'),
-          get('/external-workers' + suffix),
-          admin ? get('/distributed-workers') : [],
-          profileRequest<SuperagentModel[]>(root + '/superagent-models'),
-          admin ? profileRequest<Connection[]>(root + '/external-agents') : [],
-          profileRequest<{ is_admin: boolean }>('/api/v1/admin/me'),
-        ])
+      const [supervisors, native, external, sources, models, access] = await Promise.all([
+        get('/superagents' + suffix),
+        get('/agents'),
+        get('/external-workers' + suffix),
+        admin ? get('/distributed-workers') : [],
+        profileRequest<SuperagentModel[]>(root + '/superagent-models'),
+        profileRequest<{ is_admin: boolean }>('/api/v1/admin/me'),
+      ])
       const local = native
         .filter((r) => !admin || r.draft)
         .map((r) => ({ ...r, kind: 'native' as const }))
@@ -76,7 +72,6 @@ export function WorkspaceAgents({ wsId, ...selection }: Selection & { wsId: stri
         rows: [...supervisors, ...local, ...external, ...sources],
         models,
         spaces: [],
-        connections,
         orgAdmin: access.is_admin,
       }
     },
@@ -101,14 +96,7 @@ export function WorkspaceAgents({ wsId, ...selection }: Selection & { wsId: stri
             ? '/external-workers'
             : '/agents'
       }
-      actions={(props) => (
-        <WorkspaceActions
-          {...props}
-          wsId={wsId}
-          settings={settings}
-          connections={catalog.data?.connections ?? []}
-        />
-      )}
+      actions={(props) => <WorkspaceActions {...props} wsId={wsId} settings={settings} />}
       {...selection}
     />
   )
@@ -120,14 +108,13 @@ export function OrganizationAgents(selection: Selection) {
   const catalog = useSWR<CatalogData>(
     ['agentCenter', root, user],
     async () => {
-      const [supervisors, workers, models, spaces, connections] = await Promise.all([
+      const [supervisors, workers, models, spaces] = await Promise.all([
         profileRequest<ProfileRecord[]>(root + '/superagents'),
         profileRequest<ProfileRecord[]>(root + '/agents'),
         profileRequest<SuperagentModel[]>(root + '/superagent-models'),
         profileRequest<Option[]>(root + '/agent-workspaces'),
-        profileRequest<Connection[]>(root + '/external-agents'),
       ])
-      return { rows: [...supervisors, ...workers], models, spaces, connections, orgAdmin: true }
+      return { rows: [...supervisors, ...workers], models, spaces, orgAdmin: true }
     },
     {
       dedupingInterval: 0,
@@ -166,11 +153,9 @@ function WorkspaceActions({
   open,
   wsId,
   settings,
-  connections,
 }: Actions & {
   wsId: string
   settings: string
-  connections: Connection[]
 }) {
   const t = useTranslations('agentCenter')
   const router = useRouter()
@@ -210,7 +195,6 @@ function WorkspaceActions({
             wsId={wsId}
             key={row.active_revision_id}
             row={row}
-            connections={connections}
             copy={(query, body) =>
               void run(async () => {
                 const saved = await profileRequest<ProfileRecord>(
@@ -244,8 +228,7 @@ function CatalogView(props: CatalogProps) {
       </div>
     )
   if (!data) return <p className="p-6">{t('loading')}</p>
-  const { rows, models, connections, spaces } = data
-  const connection = connections.find((c) => c.id === id)
+  const { rows, models, spaces } = data
   const row = rows.find((r) => r.id === id)
   const create =
     edit &&
@@ -322,28 +305,7 @@ function CatalogView(props: CatalogProps) {
           </section>
         )
       })}
-      {manage && (
-        <section className="grid gap-2">
-          <div className="flex items-center justify-between">
-            <h3 className="font-medium">{t('connections')}</h3>
-            <Link className="text-primary hover:underline" href={base + '/new-connection/edit'}>
-              {t('newConnection')}
-            </Link>
-          </div>
-          {connections.map((c) => (
-            <RailCard
-              key={c.id}
-              title={c.name}
-              secondary={[c.kind, t(c.enabled ? 'enabled' : 'disabled'), t(checkLabel(c))].join(
-                ' · ',
-              )}
-              selected={c.id === id}
-              onSelect={() => open(c.id)}
-            />
-          ))}
-        </section>
-      )}
-      {!rows.length && !connections.length && <p>{t('empty')}</p>}
+      {!rows.length && <p>{t('empty')}</p>}
       {data.orgAdmin ? (
         <Link className="hover:underline" href="/admin/models">
           {t('models')}
@@ -374,16 +336,7 @@ function CatalogView(props: CatalogProps) {
           {failure}
         </p>
       )}
-      {manage && (connection || id === 'new-connection') ? (
-        <ConnectionEditor
-          connection={connection}
-          root={root}
-          base={base}
-          rows={rows}
-          run={run}
-          open={(key) => (key ? open(key) : router.push(base))}
-        />
-      ) : kind === 'external' && edit && manage && (create || row?.draft?.protocol) ? (
+      {kind === 'external' && edit && manage && (create || row?.draft) ? (
         <SpecialistEditor
           path={root + props.endpoint(kind)}
           record={row}
@@ -399,7 +352,6 @@ function CatalogView(props: CatalogProps) {
           record={row}
           models={models}
           workers={workers}
-          connections={connections}
           onSaved={(saved) =>
             void mutate(
               (current) =>
@@ -454,6 +406,28 @@ function CatalogView(props: CatalogProps) {
               <Link className="text-primary" href={base + '/' + row.id + '/edit'}>
                 {t('edit')}
               </Link>
+              {kind === 'external' && (
+                <details>
+                  <summary>{t('removeSpecialist')}</summary>
+                  <Button
+                    variant="destructive"
+                    onClick={() =>
+                      void run(async () => {
+                        try {
+                          await profileRequest(path, 'DELETE')
+                        } catch (error) {
+                          if (error instanceof Error && 'status' in error && error.status === 409)
+                            throw new Error(t('specialistInUse'))
+                          throw error
+                        }
+                        router.push(base)
+                      })
+                    }
+                  >
+                    {t('confirmDelete')}
+                  </Button>
+                </details>
+              )}
               {row.scope && (
                 <p>
                   {t('impact')} ·{' '}
@@ -555,12 +529,10 @@ function CatalogView(props: CatalogProps) {
 function CopyWorker({
   wsId,
   row,
-  connections,
   copy,
 }: {
   wsId: string
   row: ProfileRecord
-  connections: Option[]
   copy: (query: string, body?: { revision_id: string; api_key?: string }) => void
 }) {
   const t = useTranslations('agentCenter')
@@ -596,8 +568,8 @@ function CopyWorker({
       </form>
     )
   }
-  const options =
-    kind === 'external' ? connections : data?.map((m) => ({ id: m.key, name: m.primary }))
+  if (kind === 'external') return null
+  const options = data?.map((m) => ({ id: m.key, name: m.primary }))
   return (
     <form
       className="grid gap-3"
@@ -610,12 +582,8 @@ function CopyWorker({
     >
       {kind !== 'supervisor' && (
         <label>
-          {kind === 'external' ? t('connection') : t('model')}
-          <select
-            className={selectClass}
-            required
-            name={kind === 'external' ? 'connection_id' : 'model_id'}
-          >
+          {t('model')}
+          <select className={selectClass} required name="model_id">
             <option value="">{t('choose')}</option>
             {options?.map((o) => (
               <option key={o.id} value={o.id}>

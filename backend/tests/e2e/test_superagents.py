@@ -4,6 +4,7 @@ import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from tests.e2e.external_fixtures import publish_specialist
 from tests.e2e.test_workspace_model_presets_e2e import chat_endpoint as chat_endpoint
 
 Client = tuple[httpx.AsyncClient, str, str]
@@ -310,51 +311,44 @@ async def test_confirm_specific_tools(
     assert any(d["status"] == "unavailable" for d in again.json()["workspaces"][ws])
 
 
+async def specialist(
+    admin: httpx.AsyncClient, workers: str, kind: str = "workflow", **changes: object
+) -> dict[str, object]:
+    result = await admin.post(
+        workers,
+        json={
+            "name": "Search",
+            "protocol": kind,
+            "endpoint": "https://10.0.0.7/v1",
+            "api_key": "hidden",
+            **changes,
+        },
+    )
+    assert result.is_success, result.text
+    url = workers + "/" + result.json()["id"]
+    await publish_specialist(admin, url)
+    suffix = "" if workers.startswith("/api/v1/admin/") else "/manage"
+    return dict((await admin.get(url + suffix)).json())
+
+
 async def test_external_worker_live_access(four_layer_admin_and_member: Pair) -> None:
     (admin, ws, _), (member, _, actor) = four_layer_admin_and_member
     path = f"/api/v1/ws/{ws}"
-    connections = path + "/external-agents"
-    body = {
-        "name": "Gateway",
-        "endpoint": "https://10.0.0.7/v1",
-        "kind": "workflow",
-        "api_key": "hidden",
-        "enabled": True,
-        "member_access": "all",
-    }
-    connection = await admin.post(connections, json=body)
-    assert connection.status_code == 201, connection.text
-    key = connection.json()["id"]
     workers = path + "/external-workers"
-    role = await publish(
-        admin, workers, {"name": "Search", "connection_id": key, "description": "look up"}
-    )
+    role = await specialist(admin, workers)
     public = await member.get(workers)
-    assert public.json()[0]["available"] and key not in public.text and "hidden" not in public.text
-    changed = await admin.patch(connections + "/" + key, json={"member_access": "none"})
-    assert changed.status_code == 200
-    assert not (await member.get(workers + "/" + str(role["id"]))).json()["available"]
+    assert public.json()[0]["available"] and "hidden" not in public.text
+    item = workers + "/" + str(role["id"])
+    await publish_specialist(admin, item, policy={"member_access": "none"})
+    assert (await member.get(item)).status_code == 404
 
 
-async def test_distribution_rechecks_connection(
+async def test_distribution_rechecks_specialist(
     four_layer_admin_and_member: Pair, model: dict[str, str]
 ) -> None:
     (admin, ws, _), _ = four_layer_admin_and_member
-    path = "/api/v1/admin/external-agents"
-    connection = await admin.post(
-        path,
-        json={
-            "name": "Gateway",
-            "endpoint": "https://10.0.0.7/v1",
-            "kind": "workflow",
-            "api_key": "hidden",
-            "enabled": True,
-            "member_access": "all",
-        },
-    )
-    assert connection.status_code == 201, connection.text
-    key = connection.json()["id"]
-    worker = await publish(admin, "/api/v1/admin/agents", {"name": "Search", "connection_id": key})
+    path = "/api/v1/admin/agents"
+    worker = await specialist(admin, path)
     supervisor = await publish(
         admin,
         A,
@@ -368,10 +362,11 @@ async def test_distribution_rechecks_connection(
     }
     plan = await admin.post(dist + "/preview", json=target)
     assert plan.status_code == 200
-    assert (await admin.patch(path + "/" + key, json={"api_key": "rotated"})).status_code == 200
+    await publish_specialist(
+        admin, path + "/" + str(worker["id"]), api_key="rotated", policy={"enabled": False}
+    )
     stale = await admin.put(dist, json={**target, "token": plan.json()["token"]})
     assert stale.status_code == 409, stale.text
-    assert (await admin.patch(path + "/" + key, json={"enabled": False})).is_success
     profile = f"{A}/{supervisor['id']}"
     assert (await admin.post(profile + "/publish")).status_code == 422
     current = (await admin.get(profile)).json()
@@ -741,22 +736,39 @@ async def test_external_dispatch_routes(
     (admin, ws, _), (member, _, _) = four_layer_admin_and_member
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     path = f"/api/v1/ws/{ws}"
-    connection = await admin.post(
-        path + "/external-agents",
-        json={
-            "name": "Gateway",
-            "endpoint": "https://10.0.0.7/v1",
-            "input_mapping": {"private_key": "local"},
-            "kind": "workflow",
-            "api_key": "hidden",
-            "enabled": True,
-            "member_access": "all",
+    import respx
+
+    form = [
+        {
+            "select": {
+                "variable": "private_key",
+                "required": True,
+                "options": ["a", "b"],
+                "label": "untrusted label",
+                "default": "hidden",
+            }
         },
-    )
-    key = connection.json()["id"]
-    role = await publish(
-        admin, path + "/external-workers", {"name": "Search", "connection_id": key}
-    )
+        {"text-input": {"variable": "notes", "required": False, "max_length": 50}},
+    ]
+    workers_path = path + "/external-workers"
+    role = (
+        await admin.post(
+            workers_path,
+            json={
+                "name": "Search",
+                "endpoint": "https://10.0.0.7/v1",
+                "input_mapping": {"private_key": "local"},
+                "protocol": "workflow",
+                "api_key": "hidden",
+            },
+        )
+    ).json()
+    item = workers_path + "/" + role["id"]
+    with respx.mock as network:
+        network.post(url__startswith="http://test/").pass_through()
+        network.get("https://10.0.0.7/v1/info").respond(json={"mode": "workflow"})
+        network.get("https://10.0.0.7/v1/parameters").respond(json={"user_input_form": form})
+        await publish_specialist(admin, item, live=True)
     agent = await publish(
         admin,
         path + "/superagents",
@@ -776,30 +788,10 @@ async def test_external_dispatch_routes(
     parent = path + f"/tasks/{main.json()['task_id']}"
     lease = await claim(session_factory, main.json()["attempt_id"])
     tools = await tools_for(session_factory, member, lease)
-    import respx
-
-    form = [
-        {
-            "select": {
-                "variable": "private_key",
-                "required": True,
-                "options": ["a", "b"],
-                "label": "untrusted label",
-                "default": "hidden",
-            }
-        },
-        {"text-input": {"variable": "notes", "required": False, "max_length": 50}},
-    ]
     expected = {
         "local": {"type": "string", "required": True, "enum": ["a", "b"]},
         "notes": {"type": "string", "required": False, "max_length": 50},
     }
-    with respx.mock as network:
-        network.post(url__startswith="http://test/").pass_through()
-        network.get("https://10.0.0.7/v1/info").respond(json={"mode": "workflow"})
-        network.get("https://10.0.0.7/v1/parameters").respond(json={"user_input_form": form})
-        check = await admin.post(path + "/external-agents/" + key + "/check")
-        assert check.json()["error"] is None, check.text
     workers = await member.get(path + f"/superagents/{agent['id']}/workers")
     assert workers.json()[0]["input_constraints"] == expected
     assert "private_key" not in workers.text and "hidden" not in workers.text
@@ -807,7 +799,7 @@ async def test_external_dispatch_routes(
     assert page["agents"][0]["input_constraints"] == expected
     assert "private_key" not in str(page) and "untrusted label" not in str(page)
     assert [r["agent_id"] for r in page["agents"]] == [role["id"]]
-    assert "hidden" not in str(page) and key not in str(page)
+    assert "hidden" not in str(page) and "10.0.0.7" not in str(page)
     assignment = {"agent_id": role["id"], "content": "lookup", "wake_on_result": True}
     automatic = await call(tools["delegate_task"], **assignment)
     assert await call(tools["delegate_task"], **assignment) == automatic
@@ -838,8 +830,7 @@ async def test_external_dispatch_routes(
     assert [t["follows"] for t in snapshot["tasks"] if t["follows"]] == [main.json()["task_id"]]
     active = await member.post(url, json={"content": "next", "client_message_id": "second"})
     parent = path + f"/tasks/{active.json()['task_id']}"
-    changed = await admin.patch(path + "/external-agents/" + key, json={"member_access": "none"})
-    assert changed.status_code == 200
+    await publish_specialist(admin, item, policy={"member_access": "none"})
     assert (await member.post(url, json=body)).status_code == 404
     unavailable = await member.post(
         path + f"/conversations?multi_agent=true&superagent_id={agent['id']}"
@@ -861,21 +852,7 @@ async def external_task(
     (admin, ws, _), (member, _, _) = four_layer_admin_and_member
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     path = f"/api/v1/ws/{ws}"
-    connection = await admin.post(
-        path + "/external-agents",
-        json={
-            "name": "Gateway",
-            "endpoint": "https://10.0.0.7/v1",
-            "kind": kind,
-            "api_key": "hidden",
-            "enabled": True,
-            "member_access": "all",
-        },
-    )
-    key = connection.json()["id"]
-    role = await publish(
-        admin, path + "/external-workers", {"name": "Search", "connection_id": key}
-    )
+    role = await specialist(admin, path + "/external-workers", kind)
     agent = await publish(
         admin,
         path + "/superagents",
@@ -892,11 +869,11 @@ async def external_task(
     assert root["parent_task_id"] is None and root["root_task_id"] == root["task_id"]
     assert (await member.get(task + "/external")).json()["state"] == "pending"
 
-    connection_path = path + "/external-agents/" + key
-    return connection_path, url, task, root, body
+    worker_path = path + "/external-workers/" + str(role["id"])
+    return worker_path, url, task, root, body
 
 
-async def test_external_target_confirmation(
+async def test_external_workflow_pins_published_key(
     four_layer_admin_and_member: Pair,
     model: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
@@ -908,38 +885,10 @@ async def test_external_target_confirmation(
     from tests.e2e.test_supervisor_delivery import claim
 
     (admin, _, _), (member, _, _) = four_layer_admin_and_member
-    connection_path, url, task, root, body = await external_task(
+    worker_path, url, task, root, body = await external_task(
         four_layer_admin_and_member, model, monkeypatch, "workflow"
     )
-    main = (
-        await member.post(url, json={"content": "dispatch", "client_message_id": "main"})
-    ).json()
-    assert (await admin.patch(connection_path, json={"api_key": "second"})).is_success
-    tasks = task.rsplit("/", 1)[0]
-    child = (await member.post(f"{tasks}/{main['task_id']}/delegate", json=body)).json()
-    with respx.mock as network:
-        await execute_step(await claim(session_factory, child["attempt_id"]))
-        assert not network.calls
-    notice = (await member.get(f"{tasks}/{child['task_id']}/external")).json()
-    assert notice["state"] == "target_changed" and notice["changes"] == ["credential"]
-    with respx.mock as network:
-        await execute_step(await claim(session_factory, root["attempt_id"]))
-        assert not network.calls
-    assert (await member.get(task)).json()["status"] == "waiting"
-    evidence = (await member.get(task + "/external")).json()
-    assert evidence["state"] == "target_changed"
-    assert evidence["changes"] == ["credential"]
-    confirm = task + "/confirm-target"
-    msg = {"client_message_id": "confirm", "target_revision": evidence["target_revision"]}
-    assert (await admin.post(confirm, json=msg)).status_code == 404
-    assert (await admin.patch(connection_path, json={"api_key": "third"})).is_success
-    assert (await member.post(confirm, json=msg)).status_code == 409
-    msg["target_revision"] = (await member.get(task + "/external")).json()["target_revision"]
-    for _ in range(2):
-        assert (await member.post(confirm, json=msg)).status_code == 200
-    assert (
-        await admin.patch(connection_path, json={"name": "Renamed", "allowed_user_ids": ["other"]})
-    ).is_success
+    await publish_specialist(admin, worker_path, api_key="second")
     with respx.mock as network:
         network.get("https://10.0.0.7/v1/info").respond(json={"mode": "workflow"})
         network.get("https://10.0.0.7/v1/parameters").respond(
@@ -957,7 +906,7 @@ async def test_external_target_confirmation(
         )
         await execute_step(await claim(session_factory, root["attempt_id"]))
         assert calls.call_count == 1
-        assert calls.calls.last.request.headers["authorization"] == "Bearer third"
+        assert calls.calls.last.request.headers["authorization"] == "Bearer hidden"
     evidence = (await member.get(task + "/external")).json()
     events = evidence["workflow_events"]
     assert [item["event"] for item in events] == [
@@ -984,7 +933,7 @@ async def test_external_chat_session(
     (admin, _, _), (member, _, _) = four_layer_admin_and_member
     import json
 
-    connection_path, url, task, root, body = await external_task(
+    worker_path, url, task, root, body = await external_task(
         four_layer_admin_and_member, model, monkeypatch, "agent"
     )
 
@@ -1045,7 +994,7 @@ async def test_external_chat_session(
     second = await chat(reply.json()["attempt_id"])
     assert second.get("conversation_id") == "remote" and first["user"] == second["user"]
     queued = await member.post(url, json={**body, "client_message_id": "disabled"})
-    assert (await admin.patch(connection_path, json={"enabled": False})).is_success
+    await publish_specialist(admin, worker_path, policy={"enabled": False})
     with respx.mock as network:
         await execute_step(await claim(session_factory, queued.json()["attempt_id"]))
         assert not network.calls
@@ -1065,7 +1014,7 @@ async def test_external_required_fields_and_disconnect(
     from tests.e2e.test_supervisor_delivery import claim
 
     (admin, _, _), (member, _, _) = four_layer_admin_and_member
-    connection_path, url, task, root, body = await external_task(
+    worker_path, url, task, root, body = await external_task(
         four_layer_admin_and_member, model, monkeypatch, "workflow"
     )
     import json
@@ -1693,25 +1642,10 @@ async def test_a2a_candidate_details(
     (admin, ws, _), (member, _, _) = four_layer_admin_and_member
     path = f"/api/v1/ws/{ws}"
     endpoint = "https://10.0.0.7/v1"
-    connection = await admin.post(
-        path + "/external-agents",
-        json={
-            "name": "Calculator",
-            "endpoint": endpoint,
-            "kind": "a2a",
-            "enabled": True,
-            "member_access": "all",
-        },
-    )
-    key = connection.json()["id"]
-    url = path + "/external-agents/" + key
     workers = path + "/external-workers"
-    role = await publish(admin, workers, {"name": "Math", "connection_id": key})
-    agent = await publish(
-        admin,
-        path + "/superagents",
-        {"name": "Lead", "system_prompt": "v1", "model": model, "worker_ids": [role["id"]]},
-    )
+    draft = {"name": "Math", "protocol": "a2a", "endpoint": endpoint}
+    role = (await admin.post(workers, json=draft)).json()
+    url = workers + "/" + role["id"]
     interface = {"url": endpoint, "protocolVersion": "1.0", "protocolBinding": "HTTP+JSON"}
     with respx.mock as network:
         network.post(url__startswith="http://test/").pass_through()
@@ -1723,13 +1657,16 @@ async def test_a2a_candidate_details(
                 "defaultOutputModes": ["text/plain", "application/json"],
             }
         )
-        check = await admin.post(url + "/check")
-        assert check.json()["error"] is None, check.text
+        await publish_specialist(admin, url, live=True)
+    agent = await publish(
+        admin,
+        path + "/superagents",
+        {"name": "Lead", "system_prompt": "v1", "model": model, "worker_ids": [role["id"]]},
+    )
     published = path + f"/superagents/{agent['id']}/workers"
     for response in (
         await member.get(published),
         await member.get(workers),
-        await admin.get(workers + "/manage"),
     ):
         assert response.json()[0]["a2a"] == {
             "skills": ["calculate"],
@@ -1737,12 +1674,11 @@ async def test_a2a_candidate_details(
             "outputs": ["text/plain", "application/json"],
         }
         assert endpoint not in response.text and "private" not in response.text
-    assert key not in (await member.get(published)).text
-    assert (await admin.patch(url, json={"timeout_seconds": 22})).is_success
-    assert "calculate" not in (await member.get(published)).text
+    assert (await admin.put(url + "/draft", json={**draft, "timeout_seconds": 22})).is_success
+    assert "calculate" in (await member.get(published)).text
 
 
-async def wait_for_connection_lock(db: AsyncSession, request: asyncio.Task[httpx.Response]) -> None:
+async def wait_for_specialist_lock(db: AsyncSession, request: asyncio.Task[httpx.Response]) -> None:
     from sqlalchemy import text
 
     blocked = text(
@@ -1751,7 +1687,7 @@ async def wait_for_connection_lock(db: AsyncSession, request: asyncio.Task[httpx
     )
     async with asyncio.timeout(10):
         while not await db.scalar(blocked):
-            assert not request.done(), "request completed before the connection lock was released"
+            assert not request.done(), "request completed before the specialist lock was released"
             await asyncio.sleep(0.01)
 
 
@@ -1771,13 +1707,17 @@ async def test_external_execution_serializes_revocation(
         four_layer_admin_and_member, model, monkeypatch, "workflow"
     )
     target = url.rsplit("/", 1)[-1]
+    draft = (await admin.get(url + "/manage")).json()["draft"]
+    assert (
+        await admin.put(url + "/draft", json={**draft, "policy": {"enabled": False}})
+    ).is_success
     async with asyncio.timeout(20), asyncio.TaskGroup() as tasks:
         async with session_factory.begin() as db:
             attempt = await db.get(ExecutionAttempt, root["attempt_id"])
             assert attempt
             await resolve_operation(db, attempt, actor, target)
-            revoke = tasks.create_task(admin.patch(url, json={"member_access": "none"}))
-            await wait_for_connection_lock(db, revoke)
+            revoke = tasks.create_task(admin.post(url + "/publish"))
+            await wait_for_specialist_lock(db, revoke)
     assert revoke.result().status_code == 200
     async with session_factory.begin() as db:
         attempt = await db.get(ExecutionAttempt, root["attempt_id"])
@@ -1793,9 +1733,11 @@ async def test_concurrent_catalog_reads(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from sqlmodel import select
+
     from cubeplex.config import config
     from cubeplex.models import mixins
-    from cubeplex.models.external_connection import WorkspaceConnection
+    from cubeplex.models.agent_role import AgentDefinition, AgentPolicy
     from cubeplex.models.public_id import PREFIX_AGENT_DEFINITION
 
     (admin, ws, _), _ = four_layer_admin_and_member
@@ -1815,24 +1757,14 @@ async def test_concurrent_catalog_reads(
         patch.setattr(mixins, "generate_public_id", worker_id)
         for i, kind in enumerate(("workflow", "chatflow", "a2a", "a2a")):
             name = f"Gateway {i}"
-            response = await admin.post(
-                path + "/external-agents",
-                json={
-                    "name": name,
-                    "endpoint": f"https://10.0.0.{i + 1}/v1",
-                    "kind": kind,
-                    "api_key": "hidden",
-                    "enabled": True,
-                    "member_access": "all",
-                },
-            )
-            assert response.status_code == 201, response.text
-            keys.append(response.json()["id"])
-            worker = await publish(
+            worker = await specialist(
                 admin,
                 path + "/external-workers",
-                {"name": name, "connection_id": keys[-1], "description": "lookup"},
+                kind,
+                name=name,
+                endpoint=f"https://10.0.0.{i + 1}/v1",
             )
+            keys.append(str(worker["id"]))
             revisions[str(worker["id"])] = worker["active_revision_id"]
     agent = await publish(
         admin,
@@ -1868,19 +1800,17 @@ async def test_concurrent_catalog_reads(
     candidates = await admin.get(supervisor + "/workers")
     assert {row["id"] for row in candidates.json()} == set(revisions)
 
-    # Even with bytewise collation, every catalog must finish before a writer commits.
     async with asyncio.timeout(25), asyncio.TaskGroup() as tasks:
         async with session_factory.begin() as db:
-            connection = await db.get(WorkspaceConnection, keys[0], with_for_update=True)
-            assert connection
-            connection.settings = {**connection.settings, "enabled": False}
-            connection.revision += 1
+            assert await db.get(AgentDefinition, keys[0], with_for_update=True)
+            policy = await db.scalar(select(AgentPolicy).where(AgentPolicy.agent_id == keys[0]))
+            assert policy
+            policy.enabled = False
             await db.flush()
-            await refresh()
 
             # Publishing must wait for that same change and then reject the disabled worker.
             publishing = tasks.create_task(admin.post(supervisor + "/publish"))
-            await wait_for_connection_lock(db, publishing)
+            await wait_for_specialist_lock(db, publishing)
     assert publishing.result().status_code == 422
     detail = (await admin.get(supervisor)).json()
     assert not detail["available"]

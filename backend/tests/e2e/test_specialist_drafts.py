@@ -34,7 +34,7 @@ async def test_specialist_draft_owns_access(
     assert "hidden-key" not in read.text
     draft = read.json()["draft"]
     assert "api_key" not in draft and draft["protocol"] == "workflow"
-    assert (await admin.get(scope + "/external-agents")).json() == []
+    assert (await admin.get(scope + "/external-agents")).status_code == 404
     model = OrganizationAgent if organization else AgentDefinition
 
     async def reference() -> str:
@@ -53,7 +53,14 @@ async def test_specialist_draft_owns_access(
     changed = {**draft, "endpoint": "https://10.0.0.8/v1"}
     assert (await admin.put(edit, json=changed)).status_code == 422
     assert (await admin.put(edit, json={**changed, "api_key": "rotated"})).is_success
-    assert await reference() != first
+    second = await reference()
+    assert second != first
+    assert (await member.delete(item)).status_code == 403
+    assert (await admin.delete(item)).status_code == 204
+    async with session_factory() as db:
+        assert await db.get(model, key) is None
+        assert await db.get(Credential, first) is None
+        assert await db.get(Credential, second) is None
 
 
 async def test_workspace_specialist_release(

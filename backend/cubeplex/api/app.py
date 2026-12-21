@@ -764,7 +764,6 @@ def create_app(
 
     # Register routers
     from cubeplex.api.routes.v1 import (
-        admin_external_agents,
         admin_llm,
         admin_mcp,
         admin_members,
@@ -804,7 +803,6 @@ def create_app(
         ws_agents,
         ws_artifacts_router,
         ws_browser,
-        ws_external_agents,
         ws_mcp,
         ws_members,
         ws_sandbox,
@@ -880,8 +878,6 @@ def create_app(
     app.include_router(ws_sandboxes.router, prefix="/api/v1")
     app.include_router(ws_scheduled_tasks.router, prefix="/api/v1")
     app.include_router(ws_members.router, prefix="/api/v1")
-    app.include_router(admin_external_agents.router, prefix="/api/v1")
-    app.include_router(ws_external_agents.router, prefix="/api/v1")
     app.include_router(ws_agents.router, prefix="/api/v1")
     app.include_router(ws_settings.router, prefix="/api/v1")
     app.include_router(admin_providers.router, prefix="/api/v1")

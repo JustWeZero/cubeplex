@@ -13,7 +13,6 @@ from cubeplex.models.agent_role import (
 )
 from cubeplex.repositories.agent_access import distributed, policy_permits
 from cubeplex.repositories.base import ScopedRepository
-from cubeplex.repositories.external_connection import Connections
 from cubeplex.services.agent_distribution import AgentDistribution
 
 
@@ -83,26 +82,11 @@ class RoleRepository(ScopedRepository[AgentDefinition]):
                 return
             cursor = page[-1].id
 
-    async def workflow_inputs(
-        self, actor: str, data: dict[str, Any], distributed_role: bool
-    ) -> dict[str, Any]:
-        if "protocol" in data:
-            if data["protocol"] not in ("workflow", "chatflow"):
-                return {}
-            check = data["last_check"]
-        else:
-            connections = Connections(
-                self.session, self.org_id, None if distributed_role else self.workspace_id
-            )
-            connection = await connections.authorized(data["connection_id"], actor)
-            check = connection.last_check or {}
-            if (
-                connection.settings["kind"] not in ("workflow", "chatflow")
-                or check.get("revision") != connection.revision
-                or not check.get("reachable")
-            ):
-                return {}
-            data = connection.settings
+    @staticmethod
+    def workflow_inputs(data: dict[str, Any]) -> dict[str, Any]:
+        if data["protocol"] not in ("workflow", "chatflow", "agent"):
+            return {}
+        check = data["last_check"]
         fields = check["capabilities"].get("user_input_form", [])
         constraints = workflow_constraints(fields, data.get("input_mapping", {}))
         mapping = data.get("input_mapping", {})
@@ -137,7 +121,6 @@ class RoleRepository(ScopedRepository[AgentDefinition]):
                 col(AgentDefinition.id).label("agent_id"),
                 col(AgentRevision.version),
                 col(AgentDefinition.kind),
-                col(AgentDefinition.source_agent_id),
                 snapshot.label("snapshot"),
                 snapshot["name"].as_string().label("name"),
                 func.left(snapshot["description"].as_string(), 300).label("description"),
@@ -173,12 +156,10 @@ class RoleRepository(ScopedRepository[AgentDefinition]):
                 if isinstance(properties, dict):
                     item[key] = [name for name in properties if len(name) <= 64][:10]
             data = item.pop("snapshot")
-            source = item.pop("source_agent_id")
             if item["kind"].startswith("trial_"):
                 item["kind"] = item["kind"].removeprefix("trial_")
-                source = True
             if item["kind"] == "external":
-                item.update(await self.workflow_inputs(actor, data, bool(source)))
+                item.update(self.workflow_inputs(data))
             published.append(item)
         return published
 

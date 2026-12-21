@@ -114,7 +114,6 @@ export interface ProfileDraft {
   description: string
   system_prompt?: string
   model?: import('@cubeplex/core').DirectModel | null
-  connection_id?: string
   worker_ids?: string[]
   tools?: string[]
   input_schema?: { properties?: Record<string, unknown> }

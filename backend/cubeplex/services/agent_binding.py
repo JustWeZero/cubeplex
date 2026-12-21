@@ -21,7 +21,7 @@ class Binding:
     previous_instance_id: str | None
     kind: str
     worker_revisions: dict[str, str]
-    connection_revisions: dict[str, dict[str, Any]]
+    agent_revisions: dict[str, dict[str, Any]]
 
     def preset(self) -> ModelPreset | None:
         if not self.revision:
@@ -48,7 +48,7 @@ async def bind_instance(
     superagent_id: str | None = None,
     profile_revision_id: str | None = None,
     worker_revisions: dict[str, str] | None = None,
-    connection_revisions: dict[str, dict[str, Any]] | None = None,
+    agent_revisions: dict[str, dict[str, Any]] | None = None,
 ) -> Binding:
     if route.task_id is not None or route.goal_revision is not None:
         from cubeplex.models.agent_task import AgentTask
@@ -117,14 +117,14 @@ async def bind_instance(
                 worker_revisions = {
                     w.id: w.active_revision_id for w in workers if w.active_revision_id
                 }
-                connection_revisions = {}
+                agent_revisions = {}
                 for worker in workers:
                     if worker.kind == "external":
                         from cubeplex.services.agent_adapters.registry import worker_binding
 
                         rev = await profiles.roles.revision(worker.id, worker_revisions[worker.id])
                         item = await worker_binding(instances.session, worker, user_id, rev)
-                        connection_revisions[worker.id] = item.revisions()
+                        agent_revisions[worker.id] = item.revisions()
             if agent_id != "supervisor" and not any(w.id == agent_id for w in workers):
                 raise LookupError("Worker unavailable")
         except ValueError as exc:
@@ -192,5 +192,5 @@ async def bind_instance(
         previous,
         kind,
         worker_revisions or {},
-        connection_revisions or {},
+        agent_revisions or {},
     )
