@@ -2258,6 +2258,18 @@
     "resolved": "审批完成"
   },
   "executionTasks": {
+    "toolTimeline": {
+      "title": "工具调用",
+      "unnamed": "工具",
+      "started": "已开始",
+      "running": "运行中",
+      "succeeded": "已成功",
+      "failed": "工具执行失败",
+      "no_result": "工具未返回结果",
+      "cancelled": "已取消",
+      "not_executed": "未执行",
+      "unknown": "结果未知"
+    },
     "goalUsage": "目标用量",
     "trialUsage": "试运行用量",
     "unknownUsage": "未知",

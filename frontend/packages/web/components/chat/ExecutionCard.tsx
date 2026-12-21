@@ -86,6 +86,24 @@ export function executionHistory(
   return { messages, cards, detached, receipts, replayRoots }
 }
 
+export function ToolTimeline({ task }: { task: ExecutionTask }) {
+  const t = useTranslations('executionTasks.toolTimeline')
+  if (!task.tool_calls?.length) return null
+  return (
+    <details className="mt-2 text-sm" open={task.status === 'running'}>
+      <summary className="cursor-pointer font-medium">{t('title')}</summary>
+      <ol className="mt-1 list-decimal space-y-1 pl-5" aria-live="polite">
+        {task.tool_calls.map((call) => (
+          <li key={call.position} className="break-words">
+            {call.name ?? t('unnamed')}
+            <span className="text-muted-foreground"> · {t(call.reason ?? call.status)}</span>
+          </li>
+        ))}
+      </ol>
+    </details>
+  )
+}
+
 function FullAnswer({ workspaceId, task }: { workspaceId: string; task: ExecutionTask }) {
   const client = useMemo(() => {
     const api = createApiClient('')
@@ -167,6 +185,7 @@ export function ExecutionCard({
           {t('expand')}
         </Button>
       </div>
+      {root.external && !root.parent_task_id && <ToolTimeline key={root.attempt_id} task={root} />}
       {root.external && !root.parent_task_id && answer && (
         <p className="mt-2 break-words whitespace-pre-wrap">{answer}</p>
       )}

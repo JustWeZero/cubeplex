@@ -6,14 +6,16 @@ import httpx
 import pytest
 import respx
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlmodel import select
+from sqlmodel import col, select
 
 from cubeplex.config import config
 from cubeplex.credentials.dependencies import build_credential_service
 from cubeplex.credentials.exceptions import CredentialInUseError
 from cubeplex.models import ExternalOperation
 from cubeplex.models.agent_role import AgentDefinition, AgentPolicy
+from cubeplex.models.conversation_event import ConversationEvent
 from cubeplex.streams import worker_fragments
+from cubeplex.streams.task_history import event_fields
 from cubeplex.workers.step import execute_step
 from tests.e2e.conftest import create_worker_conversation
 from tests.e2e.external_fixtures import Clients, claim_external
@@ -86,6 +88,12 @@ async def test_direct_agent_form(
         route = network.post(endpoint + "/chat-messages").respond(
             headers={"content-type": "text/event-stream"},
             text=(
+                'data: {"event":"agent_thought","tool_activity":{"id":"private:a",'
+                '"tool_name":"lookup","status":"running"}}\n\n'
+                'data: {"event":"agent_thought","tool_activity":{"id":"private:b",'
+                '"tool_name":"lookup","status":"running"}}\n\n'
+                'data: {"event":"agent_thought","tool_activity":{"id":"private:a",'
+                '"tool_name":"lookup","status":"failed","error":"private"}}\n\n'
                 'data: {"event":"agent_message","task_id":"first","answer":"draft<thi"}\n\n'
                 'data: {"event":"agent_message","answer":"nk>private</think>!"}\n\n'
                 'data: {"event":"message","answer":"sent"}\n\n'
@@ -99,6 +107,24 @@ async def test_direct_agent_form(
         assert await worker_fragments.read(sent.json()["attempt_id"], 0) == ["sent"]
         history = (await member.get(chat + "/bootstrap")).json()
         assert history["tasks"][0]["result"] == "sent"
+        async with session_factory() as db:
+            events = await db.scalars(
+                select(ConversationEvent)
+                .where(
+                    ConversationEvent.attempt_id == sent.json()["attempt_id"],
+                    ConversationEvent.event_type == "tool_activity",
+                )
+                .order_by(col(ConversationEvent.durable_seq))
+            )
+            assert [event_fields(event) for event in events] == [
+                {"position": 1, "name": "lookup", "status": "running"},
+                {"position": 2, "name": "lookup", "status": "running"},
+                {"position": 1, "name": "lookup", "status": "failed", "reason": "failed"},
+            ]
+        assert history["tasks"][0]["tool_calls"] == [
+            {"position": 1, "name": "lookup", "status": "failed", "reason": "failed"},
+            {"position": 2, "name": "lookup", "status": "unknown"},
+        ]
         assert "draft" not in json.dumps(history) and "private" not in json.dumps(history)
 
 

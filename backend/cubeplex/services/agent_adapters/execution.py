@@ -24,6 +24,7 @@ from cubeplex.services.orchestration.file_content import LIMIT, validate
 from cubeplex.services.orchestration.files import authorized_version, record_transfer
 from cubeplex.services.orchestration.tasks import TaskScope
 from cubeplex.streams import worker_fragments
+from cubeplex.streams.conversation_events import append_event
 from cubeplex.utils.time import utc_isoformat
 
 from . import a2a, cancel, dify, hermes, probe
@@ -191,6 +192,20 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
             op = await owned_operation(db)
             if op.state != "unknown":
                 raise PermissionError
+            if event["event"] == "tool_activity":
+                await append_event(
+                    db,
+                    attempt.conversation_id,
+                    event_type="tool_activity",
+                    actor_user_id=actor,
+                    attempt_id=attempt.id,
+                    task_id=attempt.task_id,
+                    session_id=attempt.session_id,
+                    run_id=attempt.run_id,
+                    instance_id=attempt.instance_id,
+                    data={k: v for k, v in event.items() if k != "event"},
+                )
+                return
             delivery = op.delivery or {}
             if adapter == "hermes":
                 event = {**event, "elapsed_ms": int((time.monotonic() - started) * 1000)}

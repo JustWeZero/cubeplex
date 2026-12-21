@@ -328,6 +328,8 @@ def event_fields(event: ConversationEvent) -> dict[str, Any]:
         for k in ("status", "agent_id", "goal_revision", "kind", "approval_id")
         if k in event.data and isinstance(event.data[k], (str, int))
     }
+    if event.event_type == "tool_activity":
+        data.update({k: event.data[k] for k in ("name", "position", "reason") if k in event.data})
     if event.event_type == "operation_reconciled":
         keys = (
             "operation_id",

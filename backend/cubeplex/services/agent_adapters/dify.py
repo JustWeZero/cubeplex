@@ -216,6 +216,47 @@ def public_event(event: str, data: Any) -> dict[str, Any]:
     return result
 
 
+def tool_update(
+    raw: object, calls: dict[str, dict[str, Any]], authorization: str
+) -> dict[str, Any] | None:
+    """Replace provider identifiers with a stable first-seen position for this attempt."""
+    if not isinstance(raw, dict):
+        return None
+    key, name, status = raw.get("id"), raw.get("tool_name"), raw.get("status")
+    if not isinstance(key, str) or not key.strip() or not isinstance(status, str):
+        return None
+    if status not in {"started", "running", "succeeded", "failed", "cancelled", "not_executed"}:
+        return None
+    previous = calls.get(key)
+    if previous:
+        if previous["status"] not in {"started", "running"}:
+            return None
+        if status == "started" or previous["status"] == status:
+            return None
+        name = previous["name"]
+    else:
+        token = authorization.removeprefix("Bearer ")
+        if (
+            not isinstance(name, str)
+            or not re.fullmatch(r"[\w.:-]{1,128}", name)
+            or (token and token in name)
+        ):
+            name = None
+    update: dict[str, Any] = {
+        "event": "tool_activity",
+        "position": previous["position"] if previous else len(calls) + 1,
+        "name": name,
+        "status": status,
+    }
+    # A failure message can contain the entire tool response.
+    if status == "failed":
+        update["reason"] = (
+            "no_result" if raw.get("error") == "Tool call did not return a result." else "failed"
+        )
+    calls[key] = update
+    return update
+
+
 async def execute(client: httpx.AsyncClient, kind: str, run: Run) -> str:
     body: dict[str, Any] = {"response_mode": "streaming", "user": run.actor or run.operation}
     if kind == "workflow":
@@ -230,6 +271,7 @@ async def execute(client: httpx.AsyncClient, kind: str, run: Run) -> str:
             body["conversation_id"] = run.session
     answer = _Answer()
     session = run.session
+    calls: dict[str, dict[str, Any]] = {}
     answering = False
     workflow_id = None
     message_id = None
@@ -258,7 +300,15 @@ async def execute(client: httpx.AsyncClient, kind: str, run: Run) -> str:
                 await run.on_progress(public_event(event, item.get("data")))
             elif kind != "workflow" and run.on_progress:
                 # Never persist answer fragments, reasoning, tool arguments or observations.
-                if event == "agent_thought" and item.get("tool"):
+                if event == "agent_thought" and kind == "agent":
+                    update = tool_update(
+                        item.get("tool_activity"),
+                        calls,
+                        response.request.headers.get("authorization", ""),
+                    )
+                    if update:
+                        await run.on_progress(update)
+                elif event == "agent_thought" and item.get("tool"):
                     await run.on_progress({"event": "tool_started"})
                 elif event in ("message", "agent_message") and not answering:
                     answering = True

@@ -2258,6 +2258,18 @@
     "resolved": "Approval resolved"
   },
   "executionTasks": {
+    "toolTimeline": {
+      "title": "Tool calls",
+      "unnamed": "Tool",
+      "started": "Started",
+      "running": "Running",
+      "succeeded": "Succeeded",
+      "failed": "Tool failed",
+      "no_result": "No result returned",
+      "cancelled": "Cancelled",
+      "not_executed": "Not executed",
+      "unknown": "Outcome unknown"
+    },
     "goalUsage": "Goal usage",
     "trialUsage": "Trial usage",
     "unknownUsage": "Unknown",
