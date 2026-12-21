@@ -994,12 +994,16 @@ async def test_external_chat_session(
     second = await chat(reply.json()["attempt_id"])
     assert second.get("conversation_id") == "remote" and first["user"] == second["user"]
     queued = await member.post(url, json={**body, "client_message_id": "disabled"})
+    assert queued.is_success, queued.text
     await publish_specialist(admin, worker_path, policy={"enabled": False})
-    with respx.mock as network:
-        await execute_step(await claim(session_factory, queued.json()["attempt_id"]))
-        assert not network.calls
+    # Publishing the policy revokes queued work before the dispatcher can claim it.
+    from cubeplex.models import ExecutionAttempt
+
+    async with session_factory() as db:
+        stopped = await db.get(ExecutionAttempt, queued.json()["attempt_id"])
+        assert stopped and stopped.status == "cancelled"
     blocked = task.rsplit("/", 1)[0] + "/" + queued.json()["task_id"]
-    assert (await member.get(blocked + "/external")).json()["state"] == "denied"
+    assert (await member.get(blocked + "/external")).status_code == 404
 
 
 async def test_external_required_fields_and_disconnect(
