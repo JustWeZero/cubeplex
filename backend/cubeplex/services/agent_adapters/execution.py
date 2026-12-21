@@ -3,6 +3,7 @@
 import asyncio
 import json
 import time
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -15,7 +16,13 @@ from cubeplex.config import config
 from cubeplex.credentials.encryption import FernetBackend
 from cubeplex.credentials.keys import parse_vault_keys
 from cubeplex.db.engine import async_session_maker
-from cubeplex.models import AgentTask, ExecutionAttempt, ExternalOperation, User
+from cubeplex.models import (
+    AgentTask,
+    ConversationExecutionAdmission,
+    ExecutionAttempt,
+    ExternalOperation,
+    User,
+)
 from cubeplex.objectstore import get_objectstore_client
 from cubeplex.repositories.credential import CredentialRepository
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
@@ -24,6 +31,7 @@ from cubeplex.services.orchestration.file_content import LIMIT, validate
 from cubeplex.services.orchestration.files import authorized_version, record_transfer
 from cubeplex.services.orchestration.tasks import TaskScope
 from cubeplex.streams import worker_fragments
+from cubeplex.streams.conversation_events import append_event
 from cubeplex.utils.time import utc_isoformat
 
 from . import a2a, cancel, dify, dify_files, hermes, probe
@@ -43,6 +51,15 @@ async def operation(db: AsyncSession, lease: ExecutionLease, key: str) -> Extern
 
 class TargetChanged(PermissionError):
     pass
+
+
+async def stop_requested(db: AsyncSession, lease: ExecutionLease) -> bool:
+    admission = await db.get(ConversationExecutionAdmission, lease.admission_id)
+    return bool(
+        admission
+        and admission.run_start_token == lease.attempt_id
+        and admission.run_stop_requested_at
+    )
 
 
 async def authorize(
@@ -72,7 +89,13 @@ async def authorize(
         or op.state != "unknown"
     ):
         raise PermissionError
-    if task.cancelled != stopping or current.id != attempt.id:
+    if current.id != attempt.id or (task.cancelled and not stopping):
+        raise PermissionError
+    if (
+        stopping
+        and not task.cancelled
+        and not (binding.kind == "agent" and await stop_requested(db, lease))
+    ):
         raise PermissionError
     if binding.digest() != op.binding_hash:
         if op.state == "pending" and op.delivery:
@@ -177,12 +200,43 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
             raise PermissionError
         return await operation(db, lease, key)
 
+    async def agent_answer(client: httpx.AsyncClient) -> str:
+        # A local stop can precede the first SSE frame. Keep reading only long enough
+        # to obtain the ID needed for a best-effort stop of the original request.
+        stream = asyncio.create_task(dify.execute(client, "agent", run))
+        try:
+            answer = await asyncio.shield(stream)
+        except asyncio.CancelledError:
+            run.on_answer = None
+            if state == "unknown" and not run.remote_id:
+                with suppress(Exception, asyncio.CancelledError):
+                    await asyncio.wait_for(stream, timeout=4)
+            raise
+        finally:
+            if not stream.done():
+                stream.cancel()
+                await asyncio.gather(stream, return_exceptions=True)
+        async with async_session_maker() as db:
+            if await stop_requested(db, lease):
+                raise asyncio.CancelledError
+        return answer
+
+    async def stop_remote(client: httpx.AsyncClient, kind: str) -> bool:
+        try:
+            async with asyncio.timeout(4):
+                return await cancel(client, kind, run)
+        except Exception:
+            # Only an explicit terminal reply confirms remote cancellation.
+            return False
+
     async def record_remote_id(remote_id: str) -> None:
         async with async_session_maker.begin() as db:
             op = await owned_operation(db)
             if op.state != "unknown" or op.remote_id not in (None, remote_id):
                 raise PermissionError
             op.remote_id = remote_id
+            if adapter == "agent" and await stop_requested(db, lease):
+                raise asyncio.CancelledError
             if adapter == "a2a":
                 op.remote_session = run.session
 
@@ -191,6 +245,20 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
             op = await owned_operation(db)
             if op.state != "unknown":
                 raise PermissionError
+            if event["event"] == "tool_activity":
+                await append_event(
+                    db,
+                    attempt.conversation_id,
+                    event_type="tool_activity",
+                    actor_user_id=actor,
+                    attempt_id=attempt.id,
+                    task_id=attempt.task_id,
+                    session_id=attempt.session_id,
+                    run_id=attempt.run_id,
+                    instance_id=attempt.instance_id,
+                    data={k: v for k, v in event.items() if k != "event"},
+                )
+                return
             delivery = op.delivery or {}
             if adapter == "hermes":
                 event = {**event, "elapsed_ms": int((time.monotonic() - started) * 1000)}
@@ -370,7 +438,7 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                                         run.on_answer = None
 
                                 run.on_answer = publish
-                                output = await dify.execute(client, item.kind, run)
+                                output = await agent_answer(client)
                         else:
                             output = await dify.execute(client, item.kind, run)
                         break
@@ -403,13 +471,15 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
             except asyncio.CancelledError:
                 if run.stoppable and run.remote_id:
                     stopping = True
+                    # The lease watcher can cancel this worker while the stream is
+                    # already handling the same durable stop. Finish one bounded request.
+                    request = asyncio.create_task(stop_remote(client, item.kind))
                     try:
-                        async with asyncio.timeout(4):
-                            if await cancel(client, item.kind, run):
-                                state = "cancelled"
-                    except Exception:
-                        # Only an explicit terminal reply confirms remote cancellation.
-                        pass
+                        confirmed = await asyncio.shield(request)
+                    except asyncio.CancelledError:
+                        confirmed = await request
+                    if confirmed:
+                        state = "cancelled"
                 raise
     except TargetChanged:
         state = "target_changed"

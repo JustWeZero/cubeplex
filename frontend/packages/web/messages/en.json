@@ -2266,6 +2266,18 @@
     "resolved": "Approval resolved"
   },
   "executionTasks": {
+    "toolTimeline": {
+      "title": "Tool calls",
+      "unnamed": "Tool",
+      "started": "Started",
+      "running": "Running",
+      "succeeded": "Succeeded",
+      "failed": "Tool failed",
+      "no_result": "No result returned",
+      "cancelled": "Cancelled",
+      "not_executed": "Not executed",
+      "unknown": "Outcome unknown"
+    },
     "goalUsage": "Goal usage",
     "trialUsage": "Trial usage",
     "unknownUsage": "Unknown",
@@ -2296,6 +2308,18 @@
     "summary": "Summary",
     "received": "Result delivered",
     "delivery": {
+      "fileInput": "Check the supported file types and size limits.",
+      "stop": "Stop generation",
+      "requested": "Stop requested",
+      "localCancelled": "Cancelled locally",
+      "finished": "The service completed the request.",
+      "notSent": "The request has not been sent.",
+      "invalidInputs": "Check the form fields and required values.",
+      "authentication": "Ask the administrator to check the app key and access permissions.",
+      "capacity": "The service reached its quota or concurrency limit.",
+      "model": "Ask the administrator to check the app’s model settings.",
+      "session": "The service could not find this conversation.",
+      "rejected": "The service rejected the request. Check its run history.",
       "events": {
         "workflow_started": "Workflow started",
         "workflow_finished": "Workflow finished",

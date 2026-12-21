@@ -1,3 +1,4 @@
+import { ExternalOutcome, type Outcome } from './ExternalOutcome'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { PanelHeader } from '@/components/panel/PanelHeader'
@@ -618,8 +619,7 @@ function TaskRow({
 
 type WorkflowLabels = (typeof import('@/messages/en.json'))['executionTasks']['delivery']
 
-interface Delivery {
-  state: string
+interface Delivery extends Outcome {
   target_revision?: string
   changes?: Array<'destination' | 'credential' | 'identity' | 'protocol' | 'inputs'>
   workflow_events?: Array<{
@@ -702,18 +702,11 @@ function ExternalDelivery({
     </details>
   ) : null
   if (task.status === 'running' || task.status === 'completed') return progress
-  if (data.state === 'unknown')
+  if (data.state === 'unknown' || task.status !== 'waiting' || !data.target_revision)
     return (
       <>
         {progress}
-        <p role="status">{t('unknown')}</p>
-      </>
-    )
-  if (task.status !== 'waiting' || !data.target_revision)
-    return (
-      <>
-        {progress}
-        <p>{t(data.state === 'cancelled' ? 'cancelled' : 'stopped')}</p>
+        <ExternalOutcome data={data} />
       </>
     )
   const entries = Object.entries(data.missing ?? {})

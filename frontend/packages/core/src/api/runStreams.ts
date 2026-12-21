@@ -89,6 +89,13 @@ export interface ExecutionUsage {
 }
 
 export interface ExecutionTask {
+  tool_calls?: {
+    position: number
+    name: string | null
+    status:
+      'started' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'not_executed' | 'unknown'
+    reason?: 'failed' | 'no_result' | null
+  }[]
   usage?: ExecutionUsage | null
   protocol?: string | null
   inbox_summary?: boolean

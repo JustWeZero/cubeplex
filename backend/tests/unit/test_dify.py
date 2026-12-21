@@ -9,6 +9,59 @@ from cubeplex.services.agent_adapters import cancel, dify, probe
 from cubeplex.services.agent_adapters.wire import Rejected, Run
 
 
+def test_tool_name_cannot_echo_the_application_key() -> None:
+    event = dify.tool_update(
+        {"id": "r:1", "tool_name": "app-secret", "status": "failed"},
+        {},
+        "Bearer app-secret",
+    )
+    assert event is not None and event["name"] is None
+
+
+async def test_agent_tool_snapshots_only_publish_public_transitions() -> None:
+    changes: list[dict[str, Any]] = []
+
+    async def progress(data: dict[str, Any]) -> None:
+        if data["event"] == "tool_activity":
+            changes.append(data)
+
+    def thought(call: str, status: str) -> dict[str, Any]:
+        return {
+            "event": "agent_thought",
+            "thought": "private",
+            "tool_input": "private",
+            "observation": "private",
+            "tool_activity": {
+                "id": "private:" + call,
+                "tool_name": "lookup",
+                "status": status,
+                "error": "private",
+            },
+        }
+
+    async with stream(
+        thought("a", "started"),
+        thought("a", "started"),
+        thought("b", "succeeded"),
+        thought("a", "failed"),
+        thought("a", "running"),
+        thought("c", "not_executed"),
+        thought("d", "cancelled"),
+        thought("e", "private"),
+        {"event": "message", "answer": "done"},
+        {"event": "message_end"},
+    ) as client:
+        await dify.execute(client, "agent", Run("q", "op", on_progress=progress))
+    common = {"event": "tool_activity", "name": "lookup"}
+    assert changes == [
+        {**common, "position": 1, "status": "started"},
+        {**common, "position": 2, "status": "succeeded"},
+        {**common, "position": 1, "status": "failed", "reason": "failed"},
+        {**common, "position": 3, "status": "not_executed"},
+        {**common, "position": 4, "status": "cancelled"},
+    ]
+
+
 def stream(*events: dict[str, Any]) -> httpx.AsyncClient:
     def respond(request: httpx.Request) -> httpx.Response:
         data = "event: ping\r\n\r\n"
@@ -400,3 +453,21 @@ def test_agent_file_rules_apply_media_limits_and_transfer_methods() -> None:
     assert not allowed(row, {**spec, "allowed_file_upload_methods": ["remote_url"]}, system)
     row.size_bytes += 1
     assert not allowed(row, spec, system)
+
+
+@pytest.mark.parametrize(
+    ("status", "reason"), [(401, "dify_access"), (422, "dify_input"), (400, "rejected")]
+)
+async def test_agent_http_refusal_hides_unrecognized_provider_details(
+    status: int, reason: str
+) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json={"code": "private-code", "message": "private-error"})
+
+    async with httpx.AsyncClient(
+        base_url="https://service/v1", transport=httpx.MockTransport(respond)
+    ) as client:
+        with pytest.raises(dify.Refusal) as caught:
+            await dify.execute(client, "agent", Run("hello", "operation"))
+        assert caught.value.reason == reason
+        assert "private" not in str(caught.value)

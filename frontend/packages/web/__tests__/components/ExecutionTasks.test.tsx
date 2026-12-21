@@ -339,6 +339,37 @@ it('keeps completed cards out of later pages until the original turn is loaded',
   expect(page.detached).toEqual([[current]])
 })
 
+it('collapses the tool timeline when the attempt ends and allows reopening it', () => {
+  const view = (status: 'running' | 'completed') => (
+    <NextIntlClientProvider locale="en" messages={en}>
+      <ExecutionCard
+        conversationId="direct"
+        tasks={[
+          {
+            ...task('tools'),
+            external: true,
+            status,
+            tool_calls: [
+              { position: 1, name: 'search', status: 'failed', reason: 'no_result' },
+              { position: 2, name: 'search', status: status === 'running' ? 'running' : 'unknown' },
+            ],
+          },
+        ]}
+        receipts={new Set()}
+        onDetails={vi.fn()}
+      />
+    </NextIntlClientProvider>
+  )
+  const card = render(view('running'))
+  const timeline = () => screen.getByText('Tool calls').closest('details')!
+  expect(timeline().open).toBe(true)
+  card.rerender(view('completed'))
+  expect(timeline().open).toBe(false)
+  fireEvent.click(screen.getByText('Tool calls'))
+  expect(timeline().open).toBe(true)
+  expect(timeline().textContent).toMatch(/search.*No result returned.*search.*Outcome unknown/)
+})
+
 it('keeps the live answer on the current external root until the committed result arrives', () => {
   const root = { ...task('calc'), external: true }
   const view = (status: 'running' | 'completed') => (
@@ -602,4 +633,41 @@ it('resumes only the waiting specialist with typed answers and a multiline query
       ],
     ]),
   )
+})
+
+it('stops the active external attempt and distinguishes local cancellation from outcome', async () => {
+  const writes: unknown[] = []
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (init.method === 'POST') writes.push([url, JSON.parse(String(init.body))])
+    if (url.endsWith('/external')) return Response.json({ state: 'unknown' })
+    return Response.json({
+      messages: [],
+      roots: [],
+      active_runs: [],
+      pending_approvals: [],
+      cursor: '2',
+    })
+  })
+  const view = (status: ExecutionTask['status']) => (
+    <NextIntlClientProvider locale="en" messages={en}>
+      <ExecutionCard
+        workspaceId="ws"
+        conversationId="conv"
+        tasks={[{ ...task('job'), external: true, protocol: 'agent', status }]}
+        receipts={new Set()}
+        onDetails={vi.fn()}
+      />
+    </NextIntlClientProvider>
+  )
+  const { rerender } = render(view('running'))
+  fireEvent.click(screen.getByRole('button', { name: 'Stop generation' }))
+  await waitFor(() =>
+    expect(writes).toEqual([
+      ['/api/v1/ws/ws/tasks/job/cancel', { attempt_id: 'attempt-job', goal_revision: 2 }],
+    ]),
+  )
+  rerender(view('cancelled'))
+  expect(await screen.findByText(en.executionTasks.delivery.unknown)).toBeTruthy()
+  expect(screen.queryByText(en.executionTasks.delivery.cancelled)).toBeNull()
+  expect(writes).toHaveLength(1)
 })
