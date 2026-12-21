@@ -11,36 +11,7 @@ import { Button } from '@/components/ui/button'
 import { profileRequest, type Audience, type ProfileRecord } from '@/lib/api/agents'
 import { AudienceFields, audience, selectClass } from './ProfileEditor'
 
-const protocols = {
-  workflow: 'Dify Workflow',
-  chatflow: 'Dify Chatflow',
-  agent: 'Dify Agent',
-  hermes: 'Hermes',
-  a2a: 'A2A',
-}
-interface Field {
-  variable: string
-  label?: string
-  required?: boolean
-  max_length?: number
-  options?: string[]
-}
-interface Check {
-  checked_at: string
-  error:
-    | 'authentication_failed'
-    | 'forbidden_address'
-    | 'redirect_refused'
-    | 'http_error'
-    | 'connection_failed'
-    | 'incompatible'
-    | null
-  capabilities: {
-    form_changes?: Record<string, 'added' | 'removed' | 'changed'>
-    profile_verified?: boolean
-    user_input_form?: Record<string, Field>[]
-  }
-}
+import { protocols, type SpecialistCheck } from '@/lib/api/agents'
 export interface Connection extends Audience {
   id: string
   anonymous?: boolean
@@ -53,7 +24,7 @@ export interface Connection extends Audience {
   timeout_seconds: number
   field_descriptions?: Record<string, string>
   input_mapping: Record<string, string>
-  last_check: Check | null
+  last_check: SpecialistCheck | null
   revision: number
 }
 export function checkLabel(c: Connection) {
