@@ -176,7 +176,11 @@ async def workflow_sources(
         elif local in answers:
             sources[remote] = {"source": "answer", "field": local}
         elif local in selections and local not in inherited:
-            sources[remote] = {"source": "result", **selections[local]}
+            selected = selections[local]
+            if isinstance(selected, dict) and "result_ref" in selected:
+                sources[remote] = {"source": "result", **selected}
+            else:
+                sources[remote] = {"source": "file", "versions": selected}
         elif local in run.inputs:
             sources[remote] = {"source": "input", "field": local}
         else:
@@ -278,6 +282,8 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
     adapter = "unresolved"
     stopping = False
     file_inputs: dict[str, Any] = {}
+    managed: dict[dify_files.Version, str] = {}
+    attachment = None
 
     async def before_send(request: httpx.Request) -> None:
         nonlocal state
@@ -297,6 +303,14 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                     answer = await resume_answer(db, attempt)
                     if await external_question(db, lease, actor, answer):
                         raise PermissionError("Approval required")
+                if managed:
+                    if not item.allow_attachment:
+                        raise PermissionError
+                    for version, expected in managed.items():
+                        current = await authorized_version(scope, *version, task)
+                        if current.object_key != expected:
+                            raise PermissionError
+                    await workflow_sources(scope, task, attempt, op, run, agent=True)
                 if item.kind == "agent" and request.url.path.endswith("/files/upload"):
                     # Keep the operation pending until the actual chat request.
                     return
@@ -368,7 +382,9 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                     allow_nan=False,
                 )
             object_key = None
-            if op.file_id and op.version:
+            if item.kind == "agent" and op.file_id and op.version:
+                attachment = (op.file_id, op.version)
+            elif op.file_id and op.version:
                 if item.kind != "a2a" or not item.allow_attachment:
                     raise PermissionError
                 file = await authorized_version(scope, op.file_id, op.version, task)
@@ -406,12 +422,47 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                 if item.kind == "a2a":
                     state = "a2a_unsupported"
                 if item.kind in dify.MODES:
+                    if (
+                        item.kind == "agent"
+                        and not item.allow_attachment
+                        and any(
+                            field["type"] in ("file", "file-list") for field in run.missing.values()
+                        )
+                    ):
+                        state = "dify_file"
+                        raise PermissionError
                     for name, field in run.missing.items():
                         for key, detail in item.settings.get("field_descriptions", {}).items():
                             if (run.mapping or {}).get(key, key) == name:
                                 field["description"] = detail
                     state = "needs_input" if run.missing and item.settings else "dify_binding"
                 raise PermissionError
+            if item.kind == "agent" and not run.direct_files:
+                assert run.validated is not None
+                form = run.parameters
+                variables = dify_files.groups(form, run.validated)
+                if attachment or variables:
+                    state = "dify_file"
+                    pinned = item.settings["last_check"]["capabilities"]
+                    if not item.allow_attachment or any(
+                        form.get(k) != pinned.get(k)
+                        for k in ("user_input_form", "file_upload", "system_parameters")
+                    ):
+                        raise PermissionError
+                    versions = {
+                        (ref["file_id"], ref["version"])
+                        for group in variables.values()
+                        for ref in group
+                    }
+                    if attachment:
+                        versions.add(attachment)
+                    async with async_session_maker.begin() as db:
+                        op = await operation(db, lease, key)
+                        scope, task, _ = await authorize(db, lease, op, actor)
+                        rows = await dify_files.resolve_managed(scope, task, versions)
+                        managed = {k: row.object_key for k, row in rows.items()}
+                    await dify_files.prepare_managed(client, run, form, rows, attachment)
+                    state = "denied"
             if object_key:
                 data, actual = await store.download_file(object_key)
                 if actual != mime or len(data) != size:

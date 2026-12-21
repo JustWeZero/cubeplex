@@ -629,6 +629,7 @@ interface Delivery extends Outcome {
     status?: keyof WorkflowLabels['states']
     elapsed_ms?: number
   }>
+  files?: Array<{ name: string; file_id: string; version: number }>
   missing?: Record<
     string,
     { description?: string; type: string; options?: string[]; max_length?: number }
@@ -720,6 +721,13 @@ function ExternalDelivery({
         const form = new FormData(event.currentTarget)
         const inputs = Object.fromEntries(
           entries.map(([name, field], i) => {
+            if (field.type === 'file' || field.type === 'file-list') {
+              const refs = form.getAll('field' + i).map((index) => {
+                const file = data.files![Number(index)]
+                return { file_id: file.file_id, version: file.version }
+              })
+              return [name, field.type === 'file' ? refs[0] : refs]
+            }
             const value = String(form.get('field' + i))
             return [
               name,
@@ -764,7 +772,21 @@ function ExternalDelivery({
           <label key={name} className="grid gap-1">
             {name}
             {field.description && <span>{field.description}</span>}
-            {choices?.length ? (
+            {field.type === 'file' || field.type === 'file-list' ? (
+              <select
+                required
+                name={'field' + i}
+                multiple={field.type === 'file-list'}
+                className="rounded border bg-background p-1"
+              >
+                {field.type === 'file' && <option value="">{t('choose')}</option>}
+                {data.files?.map((file, index) => (
+                  <option key={file.file_id + ':' + file.version} value={index}>
+                    {file.name} · v{file.version}
+                  </option>
+                ))}
+              </select>
+            ) : choices?.length ? (
               <select required name={'field' + i} className="rounded border bg-background p-1">
                 <option value="">{t('choose')}</option>
                 {choices.map((choice) => (

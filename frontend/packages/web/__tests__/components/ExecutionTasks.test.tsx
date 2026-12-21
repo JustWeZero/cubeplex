@@ -586,7 +586,9 @@ it('resumes only the waiting specialist with typed answers and a multiline query
     return Response.json({
       state: 'needs_input',
       target_revision: 'revision',
+      files: [{ name: 'memo.txt', file_id: 'memo', version: 2 }],
       missing: {
+        notes: { type: 'file-list' },
         query: { type: 'paragraph' },
         count: { type: 'number' },
         include: { type: 'checkbox' },
@@ -618,6 +620,7 @@ it('resumes only the waiting specialist with typed answers and a multiline query
   const row = within(screen.getByRole('article', { name: 'B' }))
   const query = 'first\nsecond'
   fireEvent.change(await row.findByLabelText('query'), { target: { value: query } })
+  fireEvent.change(row.getByLabelText('notes'), { target: { value: '0' } })
   fireEvent.change(row.getByLabelText('count'), { target: { value: '0' } })
   fireEvent.change(row.getByRole('combobox'), { target: { value: 'false' } })
   fireEvent.click(row.getByText(en.executionTasks.delivery.confirm))
@@ -628,7 +631,7 @@ it('resumes only the waiting specialist with typed answers and a multiline query
         {
           target_revision: 'revision',
           client_message_id: 'revision',
-          inputs: { query, count: 0, include: false },
+          inputs: { query, count: 0, include: false, notes: [{ file_id: 'memo', version: 2 }] },
         },
       ],
     ]),

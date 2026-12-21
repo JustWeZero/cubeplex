@@ -12,6 +12,7 @@ from cubeplex.llm.snapshot import LLMSnapshot
 from cubeplex.models import AgentTask, ExecutionAttempt
 from cubeplex.repositories.agent_role import RoleRepository
 from cubeplex.services.orchestration.delegation import Assignment, Delegate, handoff
+from cubeplex.services.orchestration.files import authorized_version
 from cubeplex.services.orchestration.results import authorized_result
 from cubeplex.services.orchestration.tasks import TaskScope
 
@@ -72,23 +73,38 @@ async def step_inputs(
     agent_id: str,
     fields: dict[str, Any],
 ) -> tuple[dict[str, Any], dict[str, str], set[str]]:
-    from cubeplex.services.agent_adapters.dify import absent
+    from cubeplex.services.agent_adapters.dify import absent, managed_refs
 
-    values, deliveries = await resolve_fields(scope, parent, fields)
+    if len(fields) > 32:
+        raise PermissionError("Too many fields")
+    references = fields.copy()
+    files: dict[str, Any] = {}
     inherited: set[str] = set()
     inputs = source.intent.get("route", {}).get("inputs")
     revision_id = source.intent.get("worker_revisions", {}).get(agent_id)
-    if inputs and revision_id:
+    if revision_id and (fields or inputs):
         roles = RoleRepository(scope.db, org_id=parent.org_id, workspace_id=parent.workspace_id)
         worker = await roles.revision(agent_id, revision_id)
         if worker.snapshot.get("protocol") == "agent":
             # Only the pinned specialist's declared fields may leave the parent task.
             form = worker.snapshot["last_check"]["capabilities"]["user_input_form"]
             for field in form:
-                name = next(iter(field.values()))["variable"]
-                if not absent(inputs.get(name)):
-                    values[name] = inputs[name]
+                widget, spec = next(iter(field.items()))
+                name = spec["variable"]
+                if widget in ("file", "file-list") and name in references:
+                    raw = references.pop(name)
+                    try:
+                        refs = managed_refs(widget, raw)
+                    except ValueError:
+                        raise PermissionError("Expected a managed file version") from None
+                    for ref in refs:
+                        await authorized_version(scope, ref["file_id"], ref["version"], parent)
+                    files[name] = raw
+                if inputs and not absent(inputs.get(name)):
                     inherited.add(name)
+    values, deliveries = await resolve_fields(scope, parent, references)
+    values.update(files)
+    values.update({name: inputs[name] for name in inherited})
     return values, deliveries, inherited
 
 

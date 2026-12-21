@@ -1,4 +1,4 @@
-"""Resolve local attachment ids only inside the authorized direct conversation."""
+"""Resolve files within the authorized conversation or task before Dify delivery."""
 
 from pathlib import PurePath
 from typing import Any
@@ -6,10 +6,12 @@ from typing import Any
 import httpx
 
 from cubeplex.db.engine import async_session_maker
-from cubeplex.models import ExecutionAttempt, ExternalOperation
+from cubeplex.models import AgentTask, ExecutionAttempt, ExternalOperation
 from cubeplex.models.attachment import Attachment
 from cubeplex.objectstore import get_objectstore_client
 from cubeplex.repositories.attachment import AttachmentRepository
+from cubeplex.services.orchestration.files import authorized_version
+from cubeplex.services.orchestration.tasks import TaskScope
 
 from .wire import Run, identifier, read_document
 
@@ -63,7 +65,7 @@ def valid_group(rows: list[Attachment], spec: Data, system: Data, limit: object)
     )
 
 
-def groups(form: Data, values: Data) -> dict[str, list[str]]:
+def groups(form: Data, values: Data) -> dict[str, list[Any]]:
     result = {}
     for entry in form["user_input_form"]:
         widget, spec = next(iter(entry.items()))
@@ -73,7 +75,7 @@ def groups(form: Data, values: Data) -> dict[str, list[str]]:
     return result
 
 
-def valid_files(form: Data, values: Data, ids: list[str], rows: dict[str, Attachment]) -> bool:
+def valid_files[K](form: Data, values: Data, ids: list[K], rows: dict[K, Attachment]) -> bool:
     system = form.get("system_parameters") or {}
     if not isinstance(system, dict):
         return False
@@ -95,11 +97,20 @@ def valid_files(form: Data, values: Data, ids: list[str], rows: dict[str, Attach
     return True
 
 
-async def upload(client: httpx.AsyncClient, run: Run, row: Attachment) -> Data:
+async def upload(
+    client: httpx.AsyncClient, run: Run, row: Attachment, *, text: bool = False
+) -> Data:
     store = get_objectstore_client()
     data, mime = await store.download_file(row.object_key)
     if len(data) != row.size_bytes or mime != row.mime_type:
         raise ValueError
+    if text:
+        row = row.model_copy(update={"mime_type": "text/plain"})
+    return await upload_content(client, run, row, data)
+
+
+async def upload_content(client: httpx.AsyncClient, run: Run, row: Attachment, data: bytes) -> Data:
+    mime = row.mime_type
     async with client.stream(
         "POST",
         "files/upload",
@@ -147,3 +158,57 @@ async def prepare(
     run.validated.update(refs)
     run.files = [await upload(client, run, rows[key]) for key in ids]
     return refs
+
+
+Version = tuple[str, int]
+
+
+async def resolve_managed(
+    scope: TaskScope, task: AgentTask, versions: set[Version]
+) -> dict[Version, Attachment]:
+    rows = {}
+    for key in sorted(versions):
+        op = await authorized_version(scope, *key, task)
+        if op.call_key.startswith("upload:"):
+            row = await scope.db.get(Attachment, op.call_key.removeprefix("upload:"))
+            assert row is not None
+        else:
+            # publish_file writes UTF-8 text with the object store's default MIME.
+            assert op.object_key
+            size, mime = await get_objectstore_client().head_object(op.object_key)
+            row = Attachment(
+                filename=op.name,
+                object_key=op.object_key,
+                mime_type=mime,
+                size_bytes=size,
+                kind="document",
+            )
+        rows[key] = row
+    return rows
+
+
+async def prepare_managed(
+    client: httpx.AsyncClient,
+    run: Run,
+    form: Data,
+    rows: dict[Version, Attachment],
+    attachment: Version | None,
+) -> None:
+    assert run.validated is not None
+    # Check all groups before any upload, including the per-message attachment.
+    variables = groups(form, run.validated)
+    values: Data = {}
+    for name, refs in variables.items():
+        keys = [(ref["file_id"], ref["version"]) for ref in refs]
+        values[name] = keys if isinstance(run.validated[name], list) else keys[0]
+    if not valid_files(form, values, [attachment] if attachment else [], rows):
+        raise ValueError
+    remote = {
+        key: await upload(client, run, row, text=not row.conversation_id)
+        for key, row in rows.items()
+    }
+    for name, refs in variables.items():
+        uploaded = [remote[(ref["file_id"], ref["version"])] for ref in refs]
+        run.validated[name] = uploaded if isinstance(run.validated[name], list) else uploaded[0]
+    if attachment:
+        run.files = [remote[attachment]]

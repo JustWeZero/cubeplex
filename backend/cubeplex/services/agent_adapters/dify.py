@@ -42,7 +42,23 @@ def supports(info: dict[str, Any], kind: str) -> bool:
     return kind in MODES and info.get("mode") == MODES[kind]
 
 
+def managed_refs(widget: str, value: Any) -> list[dict[str, Any]]:
+    from cubeplex.services.orchestration.delegation import FileVersion
+
+    refs = [value] if widget == "file" else value
+    if not isinstance(refs, list) or not 1 <= len(refs) <= 32:
+        raise ValueError
+    return [FileVersion.model_validate(ref, strict=True).model_dump() for ref in refs]
+
+
 def valid_input(widget: str, spec: dict[str, Any], value: Any) -> bool:
+    if widget in ("file", "file-list"):
+        try:
+            refs = managed_refs(widget, value)
+        except ValueError:
+            return False
+        limit = spec.get("max_length")
+        return widget == "file" or limit is None or type(limit) is int and len(refs) <= limit
     if widget in ("text-input", "paragraph", "select"):
         limit = spec.get("max_length")
         if not isinstance(value, str) or (spec.get("required") and not value.strip()):
@@ -61,6 +77,7 @@ def absent(value: Any) -> bool:
 
 
 def accepts_input(parameters: dict[str, Any], kind: str, run: Run) -> bool:
+    run.parameters = parameters
     run.validated = None
     run.form = parameters.get("user_input_form")
     run.missing.clear()
@@ -93,7 +110,7 @@ def accepts_input(parameters: dict[str, Any], kind: str, run: Run) -> bool:
             mapping[name] = name
             if absent(values.get(name)):
                 values.pop(name, None)
-                if not absent(spec.get("default")):
+                if widget not in ("file", "file-list") and not absent(spec.get("default")):
                     values[name] = spec["default"]
         elif kind == "chatflow" or (kind == "workflow" and run.mapping is not None):
             if spec.get("required") is False and name not in mapping and name not in run.inputs:
@@ -119,14 +136,11 @@ def accepts_input(parameters: dict[str, Any], kind: str, run: Run) -> bool:
                 return False
             result[name] = value
             continue
-        if not key or widget not in (
-            "text-input",
-            "paragraph",
-            "number",
-            "select",
-            "checkbox",
-            "boolean",
-        ):
+        managed = kind == "agent" and widget in ("file", "file-list")
+        if managed and values.get(key) == []:
+            del values[key]
+        scalar = widget in ("text-input", "paragraph", "number", "select", "checkbox", "boolean")
+        if not key or not (managed or scalar):
             return False
         if widget == "select" and (
             not isinstance(spec.get("options"), list)

@@ -111,6 +111,11 @@ class RoleRepository(ScopedRepository[AgentDefinition]):
         check = data["last_check"]
         fields = check["capabilities"].get("user_input_form", [])
         constraints = workflow_constraints(fields, data.get("input_mapping", {}))
+        if data["protocol"] == "agent" and data.get("allow_attachment"):
+            for field in fields:
+                widget, spec = next(iter(field.items()))
+                if widget in ("file", "file-list"):
+                    constraints[spec["variable"]] = {"type": widget, "required": spec["required"]}
         mapping = data.get("input_mapping", {})
         for remote, description in data.get("field_descriptions", {}).items():
             local = mapping.get(remote, remote)

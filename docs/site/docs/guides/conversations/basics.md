@@ -335,7 +335,9 @@ For authenticated inbound access, set `public_base_url` and use `/tasks/{parent_
 
 Use the HTTPS API address of a self-hosted Dify deployment, for example `https://dify.internal.example/v1`. Store each app's API key as a separate `agent_adapter` credential. Configure Dify's models, embedding services, tools, knowledge sources and workflow nodes to use internal services only. Block public network access from both systems and verify the workflow with an internal test input. A local Dify endpoint alone does not guarantee offline execution.
 
-Before submission, the worker checks `GET /info` and `GET /parameters`. Dify file inputs are unsupported.
+Before submission, the worker checks `GET /info` and `GET /parameters`. Workflow and Chatflow tasks accept scalar inputs only.
+
+For a Dify Agent, enable `allow_attachment` on the specialist before publishing. The supervisor can pass an authorized version from the same task tree as a message `attachment`, as a named `file` input such as `{"report":{"file_id":"…","version":2}}`, or as a list of versions for `file-list`. If a required file is missing, select the version in the waiting task and confirm to resume that step. Earlier steps stay complete. Access, version and app limits are checked before delivery. If a check or upload fails, the message is withheld.
 
 For a Dify Agent, the task text is the message. A field named `inputs.query` stays separate. Assign the specialist directly or delegate a task with matching input names. An autonomous supervisor uses matching goal inputs first, then fields it selected from authorized results, then app defaults. The task records each source in `input_sources`. No opening message is inserted. If a required field is missing, only that task waits. As the initiator, open the task, fill in the requested fields and confirm. CubePlex checks the form and results again before sending and keeps completed steps.
 

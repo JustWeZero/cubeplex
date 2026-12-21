@@ -162,7 +162,7 @@ async def admit(
         op.remote_user = previous.remote_user
         op.remote_session = previous.remote_session
     if file := body.attachment:
-        if item.kind != "a2a" or not item.allow_attachment:
+        if item.kind not in ("agent", "a2a") or not item.allow_attachment:
             raise HTTPException(403)
         await authorized_version(scope, file.file_id, file.version, task)
         op.file_id = file.file_id

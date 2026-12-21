@@ -6,13 +6,14 @@ from typing import Any
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import update
-from sqlmodel import col
+from sqlmodel import col, select
 
-from cubeplex.models import ExecutionAttempt, ExecutionDispatch, ExternalOperation
+from cubeplex.models import ExecutionAttempt, ExecutionDispatch, ExternalOperation, FileOperation
 from cubeplex.services.orchestration import limits
+from cubeplex.services.orchestration.files import authorized_version
 from cubeplex.services.orchestration.tasks import TaskScope
 
-from .dify import valid_input
+from .dify import managed_refs, valid_input
 from .registry import Operations, fingerprint, resolve_operation
 
 
@@ -20,7 +21,7 @@ class Confirmation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     client_message_id: str = Field(min_length=1, max_length=128)
     target_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
-    inputs: dict[str, str | bool | int | float] = {}
+    inputs: dict[str, Any] = {}
 
 
 async def summary(
@@ -30,10 +31,35 @@ async def summary(
     delivery = op.delivery or {}
     old = delivery.get("revisions", {})
     changes = [k for k, v in item.revisions().items() if old.get(k) != v]
+    missing = {} if changes else delivery.get("missing", {})
+    extra: dict[str, Any] = {}
+    if any(field["type"] in ("file", "file-list") for field in missing.values()):
+        task, _ = await scope.load(op.task_id)
+        files = []
+        for row in await scope.db.scalars(
+            select(FileOperation)
+            .where(
+                FileOperation.org_id == task.org_id,
+                FileOperation.workspace_id == task.workspace_id,
+                FileOperation.actor_user_id == task.actor_user_id,
+                FileOperation.root_task_id == task.root_task_id,
+                col(FileOperation.version).is_not(None),
+                col(FileOperation.object_key).is_not(None),
+            )
+            .order_by(FileOperation.name, col(FileOperation.version).desc())
+        ):
+            assert row.version
+            try:
+                await authorized_version(scope, row.file_id, row.version, task)
+            except HTTPException:
+                continue
+            files.append({"name": row.name, "file_id": row.file_id, "version": row.version})
+        extra["files"] = files
     return {
+        **extra,
         "target_revision": fingerprint([op.id, attempt.lease_epoch, item.digest()]),
         "changes": changes,
-        "missing": {} if changes else delivery.get("missing", {}),
+        "missing": missing,
     }
 
 
@@ -68,6 +94,11 @@ async def confirm(scope: TaskScope, task_id: str, body: Confirmation) -> dict[st
     for key, field in missing.items():
         if not valid_input(field["type"], {**field, "required": True}, body.inputs[key]):
             raise HTTPException(422, "Invalid workflow input")
+        if field["type"] in ("file", "file-list"):
+            if not item.allow_attachment:
+                raise HTTPException(403)
+            for ref in managed_refs(field["type"], body.inputs[key]):
+                await authorized_version(scope, ref["file_id"], ref["version"], task)
     try:
         admission = await scope.execution.lock_live_admission(attempt.admission_id)
     except (LookupError, ValueError) as exc:
