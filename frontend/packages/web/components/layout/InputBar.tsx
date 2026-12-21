@@ -20,6 +20,7 @@ import {
   type Message,
   type SkillSummary,
 } from '@cubeplex/core'
+import { useAgentForm, type AgentForm } from '@/components/chat/AgentForm'
 import { AgentPicker } from '@/components/chat/AgentPicker'
 import { useAgentTarget } from '@/hooks/useAgentTarget'
 import { X } from 'lucide-react'
@@ -66,6 +67,7 @@ type ComposerPanel = 'slash' | 'plus' | 'skills' | 'mcp' | null
 
 interface InputBarProps {
   conversationId?: string
+  agentForm?: AgentForm | null
   directAgentId?: string | null
   multiAgent?: boolean
   assistantLoading?: boolean
@@ -94,6 +96,7 @@ function isInteractiveTarget(target: EventTarget): boolean {
 export function InputBar({
   conversationId,
   directAgentId,
+  agentForm,
   multiAgent = false,
   assistantLoading = false,
   assistant,
@@ -141,7 +144,8 @@ export function InputBar({
     last,
     assistant,
   )
-  const target = multiAgent ? picker.target : undefined
+  const target = multiAgent && !directAgentId ? picker.target : undefined
+  const form = useAgentForm(directAgentId ? agentForm : null, !last, setContent)
   const modelT = useTranslations('chat.modelPicker')
   const homeT = useTranslations('home')
   const [override, setOverride] = useState<DirectModel>()
@@ -167,7 +171,9 @@ export function InputBar({
   const presetFetchStatus = presetStore((s) => s.presetFetchStatus)
   const presets = presetStore((s) => s.presets)
   const selectionBlocked = multiAgent
-    ? !directAgentId && (!assistant || (!target && !validModel))
+    ? directAgentId
+      ? form.blocked
+      : !assistant || (!target && !validModel)
     : Boolean(workspaceId) && presetFetchStatus === 'ready' && presets.length === 0
   const requestOpenShare = useComposerChromeStore((s) => s.requestOpenShare)
   const requestRename = useComposerChromeStore((s) => s.requestRename)
@@ -367,7 +373,16 @@ export function InputBar({
         submittedText,
         ids,
         optimisticAttachments,
-        multiAgent ? { multiAgent, ...(target ? { target } : { model: override }) } : sendOptions,
+        multiAgent
+          ? {
+              multiAgent,
+              ...(form.inputs
+                ? { inputs: form.inputs }
+                : target
+                  ? { target }
+                  : { model: override }),
+            }
+          : sendOptions,
       )
       if (multiAgent) {
         clearStaging(conversationId!)
@@ -704,6 +719,7 @@ export function InputBar({
 
   return (
     <div className={cn(CHAT_COLUMN_CLASS, 'pb-[env(safe-area-inset-bottom)]')}>
+      {form.panel}
       {multiAgent && !directAgentId && (
         <div className="flex flex-wrap items-center gap-2 pb-2 text-sm">
           {!onSubmit && (

@@ -232,6 +232,8 @@ Worker 提问时，刷新后仍可看到问题表单。点击**提交**将答复
 
 在**智能体中心**打开有权使用的已发布 Chatflow，选择**开始使用**即可直接聊天，无需选择 SuperAgent。从历史记录重新打开对话可续聊，新对话会创建独立的远端会话。每轮发送都会检查权限。通过 SuperAgent 调用同一专员时，仍需有权使用该主管，且专员须在主管的候选名单中。
 
+对已发布的 Dify Agent 选择**开始使用**，即可加载最新表单。点击推荐问题可填入消息框，编辑后再发送。没有参数时可直接发送消息。有参数时展开**应用参数**，检查默认值并补齐必填项。零和**否**都是有效值。名为 `query` 的表单项与消息正文分别提交。遇到暂不支持的字段，表单会标明字段并阻止发送。
+
 使用工作空间 API 时，调用 `POST /conversations?direct_agent_id={agent_id}` 创建对话，再向 `POST /conversations/{id}/messages` 发送消息。对话的接收专员固定不变。
 
 在 `/api/v1/ws/{workspace_id}` 下调用 `POST /tasks/{parent_id}/external`，提交 `agent_id`、`client_message_id`、`content` 和可选的 `inputs`。调用目标由已发布的专员决定。在同一根任务下，专员和调用目标保持不变时，传入 `continue_task_id` 可续聊已成功的会话。Workflow 仅返回单次结果，不支持续聊。在对话中追问会复用已授权的实例。

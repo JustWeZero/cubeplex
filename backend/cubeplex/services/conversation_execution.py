@@ -1245,6 +1245,14 @@ class ConversationExecutionService:
                     self.session, backend, self.org_id, actor_user_id, self.workspace_id
                 )
                 direct = await direct_revision(profiles.roles, direct_agent_id, actor_user_id)
+                if direct.snapshot["protocol"] == "agent":
+                    from cubeplex.services.agent_adapters import dify
+                    from cubeplex.services.agent_adapters.wire import Run
+
+                    form = conversation.attributes.get("agent_form") or {}
+                    run = Run(intent.content, source_id, inputs=route.inputs or {})
+                    if not dify.accepts_input(form, "agent", run):
+                        raise ExecutionConflictError("Check the Agent form inputs")
                 worker_revisions = {direct_agent_id: direct.id}
             elif not conversation.superagent_id:
                 raise LookupError("Conversation has no assistant")

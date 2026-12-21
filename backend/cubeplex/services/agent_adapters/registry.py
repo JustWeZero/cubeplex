@@ -173,7 +173,7 @@ async def admit(
 
 
 def supports_direct_chat(revision: AgentRevision) -> bool:
-    return revision.snapshot.get("protocol") == "chatflow"
+    return revision.snapshot.get("protocol") in ("chatflow", "agent")
 
 
 async def direct_revision(roles: RoleRepository, target: str, actor: str) -> AgentRevision:

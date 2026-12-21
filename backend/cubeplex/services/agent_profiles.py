@@ -249,6 +249,30 @@ class Profiles:
             raise ValueError("Specialist credential changed")
         return token
 
+    async def direct_agent_form(self, revision: AgentRevision) -> Data:
+        row = await self.roles.for_use(revision.agent_id, self.actor)
+        if not row or row.active_revision_id != revision.id:
+            raise HTTPException(404)
+        data = revision.snapshot
+        try:
+            token = await self.specialist_token(row, data)
+        except ValueError as exc:
+            raise HTTPException(409, "Specialist credential changed") from exc
+        result = await check_connection(
+            {**data, "kind": "agent"}, token, revision.version, data["credential_revision"]
+        )
+        if result["error"]:
+            raise HTTPException(409, "Cannot load the published Agent form")
+        caps = result["capabilities"]
+        return {
+            "name": data["name"],
+            "avatar": data.get("avatar", ""),
+            "description": data.get("description", ""),
+            "opening_statement": caps.get("opening_statement"),
+            "suggested_questions": caps.get("suggested_questions"),
+            "user_input_form": caps["user_input_form"],
+        }
+
     async def check_specialist(self, row: Definition, expected: str | None = None) -> Data:
         self.check_version(row, expected)
         draft = draft_of(row.draft)

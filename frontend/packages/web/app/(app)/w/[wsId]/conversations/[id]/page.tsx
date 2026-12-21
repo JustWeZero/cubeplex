@@ -294,6 +294,7 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
             key={JSON.stringify([conversationId, userId])}
             assistant={assistant}
             directAgentId={bound?.direct_agent_id}
+            agentForm={bound?.agent_form}
             memberModel={bound?.member_model}
             multiAgent={bound?.multi_agent ?? !!execution}
             conversationId={conversationId}

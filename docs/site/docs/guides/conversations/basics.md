@@ -289,6 +289,8 @@ In Agent Center, create an external Worker, choose its protocol and enter the en
 
 To chat without a SuperAgent, open an available published Chatflow in **Agent Center** and choose **Start using**. Reopen the conversation from history to continue. Starting another conversation creates a separate remote session. Access is checked on each turn. Using the same specialist through a SuperAgent still requires that assistant’s permission and worker selection.
 
+For a published Dify Agent, choose **Start using** to load its current form. A suggested question fills the message box so you can edit it before sending. If there are no inputs, send your message directly. Otherwise expand **Agent inputs**, check the defaults and complete the required fields. Zero and **No** are valid values. A field called `query` is separate from your message. Unsupported fields block sending and are identified in the form.
+
 In the workspace API, call `POST /conversations?direct_agent_id={agent_id}` and send messages to `POST /conversations/{id}/messages`. The conversation fixes the recipient.
 
 Under `/api/v1/ws/{workspace_id}`, send `POST /tasks/{parent_id}/external` with `agent_id`, `client_message_id`, `content` and optional `inputs`. The published specialist determines the destination. Pass `continue_task_id` to resume a successful session under the same root with the same specialist and target. Workflow returns a single result and cannot resume a session. Following up in the conversation reuses the authorized instance.

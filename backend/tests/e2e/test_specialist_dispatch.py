@@ -46,6 +46,56 @@ async def publish(admin: httpx.AsyncClient, path: str, url: str) -> None:
         assert published.is_success, published.text
 
 
+async def test_direct_agent_form(
+    four_layer_admin_and_member: Clients,
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    endpoint = "https://10.2.3.5/v1"
+    draft = {"name": "Ask", "protocol": "agent", "endpoint": endpoint, "api_key": "first-key"}
+    path = base + "/external-workers"
+    agent = (await admin.post(path, json=draft)).json()["id"]
+    path += "/" + agent
+    with respx.mock as network:
+        network.route(url__startswith="http://test/").pass_through()
+        network.get(endpoint + "/info").respond(json={"mode": "agent"})
+        params = network.get(endpoint + "/parameters").respond(json={"user_input_form": []})
+        assert (await admin.post(path + "/check")).is_success
+        assert (await admin.post(path + "/publish")).is_success
+        fields = [
+            {"text-input": {"variable": "query", "required": True}},
+            {"checkbox": {"variable": "active", "required": True}},
+            {"number": {"variable": "count", "required": True, "default": 0}},
+        ]
+        params.respond(json={"user_input_form": fields, "opening_statement": "Welcome"})
+        created = await member.post(f"{base}/conversations?direct_agent_id={agent}")
+        assert created.is_success, created.text
+        form = created.json()["agent_form"]
+        assert form["user_input_form"] == fields and form["opening_statement"] == "Welcome"
+        chat = base + "/conversations/" + created.json()["id"]
+        assert (await member.get(chat)).json()["agent_form"] == form
+        body = {"content": "hello", "client_message_id": "first"}
+        assert (await member.post(chat + "/messages", json=body)).status_code == 409
+        values = {"query": "field", "active": False}
+        sent = await member.post(chat + "/messages", json={**body, "inputs": values})
+        assert sent.is_success, sent.text
+        route = network.post(endpoint + "/chat-messages").respond(
+            headers={"content-type": "text/event-stream"},
+            text=(
+                'data: {"event":"agent_message","task_id":"first","answer":"sent"}\n\n'
+                'data: {"event":"message_end","conversation_id":"remote"}\n\n'
+            ),
+        )
+        await execute_step(await claim_external(session_factory, sent.json()))
+        payload = json.loads(route.calls.last.request.content)
+        assert payload["inputs"] == {**values, "count": 0}
+        assert payload["query"] == "hello" and payload["response_mode"] == "streaming"
+        assert (await member.get(chat + "/bootstrap")).json()["tasks"][0]["result_ref"]
+
+
 async def test_direct_chatflow(
     four_layer_admin_and_member: Clients,
     monkeypatch: pytest.MonkeyPatch,

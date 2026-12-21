@@ -1,5 +1,10 @@
 {
   "specialists": {
+    "agentInputs": "应用参数",
+    "unsupportedField": "暂不支持此字段：{name}（{type}）",
+    "yesValue": "是",
+    "noValue": "否",
+    "checkInputs": "请填写带 * 的必填项并检查参数。",
     "externalTarget": "外部执行",
     "discard": "放弃更改",
     "role": "专业角色",

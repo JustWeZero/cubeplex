@@ -1,5 +1,10 @@
 {
   "specialists": {
+    "agentInputs": "Agent inputs",
+    "unsupportedField": "Unsupported field: {name} ({type})",
+    "yesValue": "Yes",
+    "noValue": "No",
+    "checkInputs": "Complete the required fields (*) and check your values.",
     "externalTarget": "External",
     "discard": "Discard changes",
     "role": "Specialist",

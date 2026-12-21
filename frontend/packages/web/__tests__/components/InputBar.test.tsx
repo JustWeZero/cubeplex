@@ -483,6 +483,61 @@ describe('InputBar', () => {
     expect(storeMocks.send).not.toHaveBeenCalled()
   })
 
+  it('blocks a send when an optional Agent field has an unknown type', () => {
+    renderWithIntl(
+      <InputBar
+        conversationId="conv-1"
+        multiAgent
+        directAgentId="ask"
+        agentForm={{
+          name: 'Ask',
+          avatar: '',
+          description: '',
+          user_input_form: [{ custom: { variable: 'region', required: false } }],
+        }}
+      />,
+    )
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'hello' } })
+    expect(screen.getByRole('alert')).toHaveTextContent('region (custom)')
+    fireEvent.keyDown(screen.getByTestId('chat-input'), { key: 'Enter' })
+    expect(storeMocks.send).not.toHaveBeenCalled()
+    expect(screen.getByTestId('send-button')).toBeDisabled()
+  })
+
+  it('collects typed Agent fields independently from the suggested message', async () => {
+    storeMocks.send.mockResolvedValue(undefined)
+    renderWithIntl(
+      <InputBar
+        conversationId="conv-1"
+        multiAgent
+        directAgentId="ask"
+        agentForm={{
+          name: 'Ask',
+          avatar: '',
+          description: '',
+          suggested_questions: ['Send this'],
+          user_input_form: [
+            { 'text-input': { variable: 'query', required: true, label: 'Region' } },
+            { number: { variable: 'count', required: true, default: 0 } },
+            { checkbox: { variable: 'active', required: true, default: false } },
+            { select: { variable: 'unit', required: true, options: ['cm', 'm'] } },
+          ],
+        }}
+      />,
+    )
+    fireEvent.click(screen.getByText('Send this'))
+    expect(screen.getByTestId('send-button')).toBeDisabled()
+    fireEvent.change(screen.getByLabelText(/Region/), { target: { value: 'East' } })
+    fireEvent.change(screen.getByLabelText(/unit/), { target: { value: 'cm' } })
+    fireEvent.click(screen.getByTestId('send-button'))
+    await waitFor(() => expect(storeMocks.send).toHaveBeenCalled())
+    expect(storeMocks.send.mock.calls[0][2]).toBe('Send this')
+    expect(storeMocks.send.mock.calls[0][5]).toEqual({
+      multiAgent: true,
+      inputs: { query: 'East', count: 0, active: false, unit: 'cm' },
+    })
+  })
+
   it('sends a direct conversation turn without a supervisor or a selected model', async () => {
     storeMocks.send.mockResolvedValue(undefined)
     renderWithIntl(<InputBar conversationId="conv-1" multiAgent directAgentId="ask" />)
