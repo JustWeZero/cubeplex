@@ -131,7 +131,7 @@ async def external_status(task_id: str, ctx: Member) -> dict[str, Any]:
             )
         elif op.state in ("dify_binding", "dify_credentials", "a2a_unsupported"):
             evidence.update(state="denied", reason=op.state)
-        elif op.state in dify.REASONS.values():
+        elif op.state == "dify_file" or op.state in dify.REASONS.values():
             evidence.update(state="rejected", reason=op.state)
         return evidence
 

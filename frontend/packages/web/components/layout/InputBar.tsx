@@ -145,7 +145,10 @@ export function InputBar({
     assistant,
   )
   const target = multiAgent && !directAgentId ? picker.target : undefined
-  const form = useAgentForm(directAgentId, agentForm, !last, setContent)
+  const stagingItems = useAttachmentStore(
+    useShallow((s) => (conversationId ? (s.staging[conversationId] ?? []) : [])),
+  )
+  const form = useAgentForm(directAgentId, agentForm, !last, setContent, stagingItems)
   const modelT = useTranslations('chat.modelPicker')
   const homeT = useTranslations('home')
   const [override, setOverride] = useState<DirectModel>()
@@ -217,9 +220,6 @@ export function InputBar({
   const attachedIds = useAttachmentStore(
     useShallow((s) => (conversationId ? s.attachedIds(conversationId) : [])),
   )
-  const stagingItems = useAttachmentStore(
-    useShallow((s) => (conversationId ? (s.staging[conversationId] ?? []) : [])),
-  )
   const hydrate = useAttachmentStore((s) => s.hydrate)
 
   useEffect(() => {
@@ -272,7 +272,7 @@ export function InputBar({
   const hasText = content.trim().length > 0
   const hasSkillChips = skillChips.length > 0
   const stagedFileCount = conversationId ? attachedIds.length : pendingFiles.length
-  const canSendPayload = hasText || stagedFileCount > 0 || hasSkillChips
+  const canSendPayload = hasText || (!agentForm && stagedFileCount > 0) || hasSkillChips
 
   const resetTextareaHeight = (): void => {
     if (textareaRef.current) textareaRef.current.style.height = 'auto'
@@ -334,7 +334,7 @@ export function InputBar({
 
       const client = createApiClient('')
       if (workspaceId) client.setWorkspaceId(workspaceId)
-      const ids = [...attachedIds]
+      const ids = attachedIds.filter((id) => !form.assigned?.has(id))
       const optimisticAttachments = stagingItems
         .filter((u) => u.status === 'done' && u.serverFile)
         .map((u) => {

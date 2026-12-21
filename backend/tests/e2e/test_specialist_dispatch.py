@@ -388,3 +388,103 @@ async def test_single_run(
         policy.member_access = "selected"
         policy.allowed_user_ids = [uid]
     assert (await member.post(url)).status_code == 404
+
+
+async def test_direct_agent_files(
+    four_layer_admin_and_member: Clients,
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    endpoint = "https://10.2.3.5/v1"
+    draft = {"name": "Ask", "protocol": "agent", "endpoint": endpoint, "api_key": "first-key"}
+    path = base + "/external-workers"
+    agent = (await admin.post(path, json=draft)).json()["id"]
+    path += "/" + agent
+    with respx.mock as network:
+        network.route(url__startswith="http://test/").pass_through()
+        network.get(endpoint + "/info").respond(json={"mode": "agent"})
+        params = network.get(endpoint + "/parameters").respond(json={"user_input_form": []})
+        assert (await admin.post(path + "/check")).is_success
+        assert (await admin.post(path + "/publish")).is_success
+        limits = {
+            "allowed_file_types": ["document"],
+            "allowed_file_extensions": [".md"],
+            "allowed_file_upload_methods": ["local_file"],
+        }
+        fields = [
+            {"file": {**limits, "variable": "report", "required": True}},
+            {"file-list": {**limits, "variable": "notes", "required": False, "max_length": 2}},
+        ]
+        params.respond(
+            json={
+                "user_input_form": fields,
+                "file_upload": {**limits, "enabled": True, "number_limits": 1},
+                "system_parameters": {"file_size_limit": 1},
+            }
+        )
+        url = f"{base}/conversations?direct_agent_id={agent}"
+        created = await member.post(url)
+        chat = base + "/conversations/" + created.json()["id"]
+
+        async def attach(topic: str, name: str) -> str:
+            result = await member.post(
+                topic + "/attachments", files={"file": (name, b"# agenda", "text/markdown")}
+            )
+            assert result.is_success, result.text
+            return str(result.json()["id"])
+
+        first, second = await attach(chat, "report.md"), await attach(chat, "note.md")
+        other = base + "/conversations/" + (await member.post(url)).json()["id"]
+        foreign = await attach(other, "foreign.md")
+        body = {"content": "hello", "client_message_id": "first"}
+        messages = chat + "/messages"
+        for invalid in (foreign, {"upload_file_id": "fake"}):
+            bad = {**body, "inputs": {"report": invalid}}
+            assert (await member.post(messages, json=bad)).status_code in (400, 409)
+        body.update(inputs={"report": first, "notes": [second]})
+        sent = await member.post(messages, json=body)
+        assert sent.is_success, sent.text
+        upload = network.post(endpoint + "/files/upload").mock(
+            side_effect=[httpx.Response(201, json={"id": key}) for key in ("one", "two", "three")]
+        )
+        route = network.post(endpoint + "/chat-messages").respond(
+            headers={"content-type": "text/event-stream"},
+            text='data: {"event":"message","answer":"ok"}\n\n'
+            'data: {"event":"message_end","conversation_id":"remote"}\n\n',
+        )
+        await execute_step(await claim_external(session_factory, sent.json()))
+        payload = json.loads(route.calls.last.request.content)
+        ref = {"transfer_method": "local_file", "type": "document"}
+        assert payload["inputs"] == {
+            "report": {**ref, "upload_file_id": "one"},
+            "notes": [{**ref, "upload_file_id": "two"}],
+        }
+        assert "files" not in payload
+        follow = {"content": "continue", "client_message_id": "next"}
+        bad = {**follow, "inputs": {"report": second}}
+        assert (await member.post(messages, json=bad)).status_code == 409
+        bad = {**follow, "attachments": [first, second]}
+        assert (await member.post(messages, json=bad)).status_code == 409
+        sent = await member.post(messages, json={**follow, "attachments": [second]})
+        assert sent.is_success, sent.text
+        await execute_step(await claim_external(session_factory, sent.json()))
+        assert json.loads(route.calls.last.request.content) == {
+            **payload,
+            "conversation_id": "remote",
+            "query": "continue",
+            "files": [{**ref, "upload_file_id": "three"}],
+        }
+        for call in upload.calls:
+            assert payload["user"].encode() in call.request.content
+            assert b"# agenda" in call.request.content
+        upload.respond(403, json={"message": "secret"})
+        sent = await member.post(
+            messages, json={**follow, "client_message_id": "fail", "attachments": [second]}
+        )
+        await execute_step(await claim_external(session_factory, sent.json()))
+        assert route.call_count == 2
+        status = await member.get(base + "/tasks/" + sent.json()["task_id"] + "/external")
+        assert status.json()["reason"] == "dify_file"

@@ -104,6 +104,21 @@ def accepts_input(parameters: dict[str, Any], kind: str, run: Run) -> bool:
                 return False
             continue
         key = mapping[name]
+        if kind == "agent" and run.direct_files and widget in ("file", "file-list"):
+            if key not in values or values[key] == []:
+                if spec["required"]:
+                    return False
+                continue
+            value = values[key]
+            ids = [value] if widget == "file" else value
+            if (
+                not isinstance(ids, list)
+                or not ids
+                or not all(isinstance(i, str) and 0 < len(i) <= 20 for i in ids)
+            ):
+                return False
+            result[name] = value
+            continue
         if not key or widget not in (
             "text-input",
             "paragraph",
@@ -226,6 +241,8 @@ async def execute(client: httpx.AsyncClient, kind: str, run: Run) -> str:
     else:
         path = "chat-messages"
         body.update(inputs=run.validated or {}, query=run.text)
+        if run.files:
+            body["files"] = run.files
         if run.session:
             body["conversation_id"] = run.session
     answer = _Answer()

@@ -26,10 +26,10 @@ from cubeplex.services.orchestration.tasks import TaskScope
 from cubeplex.streams import worker_fragments
 from cubeplex.utils.time import utc_isoformat
 
-from . import a2a, cancel, dify, hermes, probe
+from . import a2a, cancel, dify, dify_files, hermes, probe
 from .network import apply_auth, connection_client
 from .registry import Binding, Operations, fingerprint, resolve_operation
-from .wire import Rejected, Run
+from .wire import Rejected, Run, document
 
 VERIFICATION_WINDOW = timedelta(minutes=5)
 
@@ -209,6 +209,7 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
     started = time.monotonic()
     adapter = "unresolved"
     stopping = False
+    file_inputs: dict[str, Any] = {}
 
     async def before_send(request: httpx.Request) -> None:
         nonlocal state
@@ -228,6 +229,11 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                     answer = await resume_answer(db, attempt)
                     if await external_question(db, lease, actor, answer):
                         raise PermissionError("Approval required")
+                if item.kind == "agent" and request.url.path.endswith("/files/upload"):
+                    # Keep the operation pending until the actual chat request.
+                    return
+                if file_inputs:
+                    op.delivery = {**(op.delivery or {}), "agent_file_inputs": file_inputs}
                 if object_key:
                     if (
                         not item.allow_attachment
@@ -313,19 +319,21 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                 run.media_type = mime if file.call_key.startswith("upload:") else "text/plain"
                 run.accept_extracted_text = bool((op.delivery or {}).get("accept_extracted_text"))
             if form := attempt.intent.get("agent_form"):
+                run.direct_files = True
                 # The remote conversation still validates against the original release.
-                if run.session:
-                    valid = await probe(client, item.kind) and dify.accepts_input(
-                        form, item.kind, run
-                    )
-                else:
-                    valid = (
-                        await probe(client, item.kind, run) and run.form == form["user_input_form"]
-                    )
+                valid = await probe(client, item.kind) and dify.accepts_input(form, item.kind, run)
+                if valid and not run.session:
+                    current = await document(client, "parameters")
+                    valid = all(current.get(key) == value for key, value in form.items())
                 if not valid:
                     state = "dify_session"
                     raise PermissionError
                 run.stoppable = True
+                try:
+                    file_inputs = await dify_files.prepare(client, run, attempt, actor, op)
+                except Exception:
+                    state = "dify_file"
+                    raise PermissionError from None
             elif not await probe(client, item.kind, run, attachment=bool(object_key)):
                 if item.kind == "a2a":
                     state = "a2a_unsupported"

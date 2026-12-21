@@ -380,3 +380,23 @@ def test_agent_form_keeps_query_separate_and_preserves_falsy_values() -> None:
     assert run.validated["flag"] is False
     run.inputs["query"] = {"result_ref": "forged", "path": "/value"}
     assert not dify.accepts_input(form, "agent", run)
+
+
+def test_agent_file_rules_apply_media_limits_and_transfer_methods() -> None:
+    from cubeplex.models.attachment import Attachment
+    from cubeplex.services.agent_adapters.dify_files import allowed
+
+    row = Attachment(filename="chart.PNG", mime_type="image/png", size_bytes=1048576)
+    spec = {
+        "allowed_file_types": ["image"],
+        "allowed_file_extensions": ["png"],
+        "allowed_file_upload_methods": ["local_file"],
+    }
+    system = {"image_file_size_limit": 1, "file_size_limit": 10}
+    assert allowed(row, spec, system)
+    assert allowed(row, {**spec, "allowed_file_types": ["custom"]}, system)
+    assert not allowed(row, {**spec, "allowed_file_types": ["document"]}, system)
+    assert not allowed(row, {**spec, "allowed_file_extensions": [".jpg"]}, system)
+    assert not allowed(row, {**spec, "allowed_file_upload_methods": ["remote_url"]}, system)
+    row.size_bytes += 1
+    assert not allowed(row, spec, system)

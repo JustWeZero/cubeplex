@@ -1149,6 +1149,7 @@ class ConversationExecutionService:
         direct_agent_id = conversation.attributes.get("direct_agent_id")
         agent_form = conversation.attributes.get("agent_form")
         continuing = "agent_inputs" in conversation.attributes
+        variable_ids: tuple[str, ...] = ()
         if conversation.multi_agent:
             if namespace != "web":
                 raise ExecutionConflictError("worker admission disabled")
@@ -1248,7 +1249,7 @@ class ConversationExecutionService:
                 )
                 direct = await direct_revision(profiles.roles, direct_agent_id, actor_user_id)
                 if agent_form is not None or direct.snapshot["protocol"] == "agent":
-                    from cubeplex.services.agent_adapters import dify
+                    from cubeplex.services.agent_adapters import dify, dify_files
                     from cubeplex.services.agent_adapters.wire import Run
 
                     pinned = conversation.attributes.get("agent_revision")
@@ -1256,12 +1257,24 @@ class ConversationExecutionService:
                         raise ExecutionConflictError("Start a new Agent conversation")
                     direct = await profiles.roles.revision(direct_agent_id, pinned)
                     saved = conversation.attributes.get("agent_inputs")
-                    run = Run(intent.content, source_id, inputs=route.inputs or saved or {})
+
+                    run = Run(
+                        intent.content,
+                        source_id,
+                        inputs=route.inputs or saved or {},
+                        direct_files=True,
+                    )
                     if not dify.accepts_input(agent_form, "agent", run):
                         raise ExecutionConflictError("Check the Agent form inputs")
                     if continuing and saved != run.validated:
                         raise ExecutionConflictError("Change inputs in a new conversation")
                     route.inputs = run.validated
+                    variables = dify_files.groups(agent_form, route.inputs or {})
+                    variable_ids = tuple(key for ids in variables.values() for key in ids)
+                    if not intent.content.strip() or len(variable_ids) + len(
+                        intent.attachment_ids
+                    ) > int(config.get("attachments.max_per_message", 10)):
+                        raise ExecutionConflictError("Check the Agent message and files")
                     if not continuing:
                         conversation.attributes = {
                             **conversation.attributes,
@@ -1353,14 +1366,20 @@ class ConversationExecutionService:
             )
             if pinned:
                 self._validate_models(execution, snapshot)
-        await self._attach_files(
+        rows = await self._attach_files(
             conversation_id,
             actor_user_id,
-            intent.attachment_ids,
+            intent.attachment_ids + variable_ids,
             now,
             snapshot=snapshot,
             execution=execution,
+            agent_files=bool(direct_agent_id and agent_form),
         )
+        if direct_agent_id and agent_form and route and rows:
+            if not dify_files.valid_files(
+                agent_form, route.inputs or {}, list(intent.attachment_ids), rows
+            ):
+                raise ExecutionConflictError("Check the Agent file limits")
         if conversation.execution_closed_at is not None:
             conversation.execution_generation += 1
             conversation.execution_closed_at = None
@@ -1458,7 +1477,10 @@ class ConversationExecutionService:
                     raise ExecutionConflictError("Wait for the reply or start a new conversation")
                 attempt.intent = {
                     **attempt.intent,
-                    "agent_form": {"user_input_form": agent_form["user_input_form"]},
+                    "agent_form": {
+                        key: agent_form.get(key)
+                        for key in ("user_input_form", "file_upload", "system_parameters")
+                    },
                 }
             register(self.session, task, attempt, target, item, prior)
         await self.session.flush()
@@ -2038,7 +2060,9 @@ class ConversationExecutionService:
         *,
         snapshot: LLMSnapshot,
         execution: ResolvedExecution,
-    ) -> None:
+        agent_files: bool = False,
+    ) -> dict[str, Attachment]:
+        rows = {}
         for attachment_id in sorted(set(attachment_ids)):
             row = await self.session.scalar(
                 select(Attachment)
@@ -2053,8 +2077,11 @@ class ConversationExecutionService:
                 .execution_options(populate_existing=True)
             )
             if row is None or row.status not in ("pending", "attached"):
+                if agent_files:
+                    raise ExecutionConflictError("File unavailable for this conversation")
                 raise ValueError("attachment is not available for this input")
-            if row.mime_type.startswith("image/"):
+            rows[row.id] = row
+            if not agent_files and row.mime_type.startswith("image/"):
                 from cubeplex.llm.controls import chain_controls
 
                 if (
@@ -2066,3 +2093,4 @@ class ConversationExecutionService:
                 row.status = "attached"
                 row.attached_at = now
                 row.updated_at = now
+        return rows

@@ -271,6 +271,8 @@ class Profiles:
             "opening_statement": caps.get("opening_statement"),
             "suggested_questions": caps.get("suggested_questions"),
             "user_input_form": caps["user_input_form"],
+            "file_upload": caps.get("file_upload"),
+            "system_parameters": caps.get("system_parameters"),
         }
 
     async def check_specialist(self, row: Definition, expected: str | None = None) -> Data:

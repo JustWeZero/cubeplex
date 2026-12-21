@@ -310,6 +310,9 @@ def register(
         remote_user=previous.remote_user if previous else attempt.id,
         remote_session=previous.remote_session if previous else None,
     )
+    if previous and attempt.intent.get("agent_form") and previous.delivery:
+        if refs := previous.delivery.get("agent_file_inputs"):
+            op.delivery = {**(op.delivery or {}), "agent_file_inputs": refs}
     db.add(op)
     attempt.queue = "external"
     attempt.intent = {**attempt.intent, "external_operation": op.id}

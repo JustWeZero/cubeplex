@@ -1,5 +1,11 @@
 import type { ReasoningControl } from './events'
 
+export interface AgentFileLimits {
+  allowed_file_types?: string[] | null
+  allowed_file_extensions?: string[] | null
+  allowed_file_upload_methods?: string[] | null
+}
+
 export interface Conversation {
   id: string
   title: string
@@ -23,9 +29,11 @@ export interface Conversation {
     description: string
     opening_statement?: string
     suggested_questions?: string[]
+    file_upload?: (AgentFileLimits & { enabled: boolean; number_limits?: number }) | null
+    system_parameters?: Record<string, number> | null
     user_input_form: Record<
       string,
-      {
+      AgentFileLimits & {
         variable: string
         label?: string
         required: boolean

@@ -1,5 +1,11 @@
 {
   "specialists": {
+    "chooseFiles": "Attach files, then select which to keep for this chat.",
+    "turnFiles": "Unselected files go with this message only.",
+    "noTurnFiles": "Assign all files to inputs or remove them.",
+    "fileLimit": "Up to {count} files",
+    "noUpload": "Local uploads unavailable",
+    "badFiles": "Check the file types, sizes and count. Remove any failed uploads.",
     "savedInputs": "This chat reuses its original inputs. To change them or if the app no longer accepts them, start a new conversation.",
     "restartChat": "Start a new conversation",
     "agentInputs": "Agent inputs",

@@ -71,6 +71,8 @@ class Run:
     session: str | None = None
     remote_id: str | None = None
     attachment: bytes | None = None
+    direct_files: bool = False
+    files: list[dict[str, Any]] = field(default_factory=list)
     media_type: str = "text/plain"
     accept_extracted_text: bool = False
     extracted: bool = False

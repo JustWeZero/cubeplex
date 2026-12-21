@@ -293,6 +293,8 @@ For a published Dify Agent, choose **Start using** to load its current form. A s
 
 The first message saves the form values, including defaults. CubePlex resends them on each turn, even after a new release. Choose **Start a new conversation** to change the values. This loads the latest form and keeps the original chat in history. Start a new conversation if the form changed before your first message, the app rejects the old session, or the destination or credential changed. CubePlex does not move your conversation to another app automatically.
 
+To send files, attach them to the message and enter a question. Under **Agent inputs**, select the uploads for each file or file list. These stay with the chat. To change them, start a new conversation. Unselected files go with this message only if the app allows attachments. Check the displayed file types, extensions, size and count limits. CubePlex upload limits also apply. Use only your own uploads from this conversation. If access is denied or an upload fails, CubePlex does not send the message to Dify. Uploading a file does not guarantee the Agent can read it.
+
 While the Dify Agent replies, its task card shows the public answer as it arrives. A revision replaces the earlier text. Internal thinking stays hidden. Only a confirmed final answer appears in history. If the stream breaks, the partial text is not saved as a result.
 
 In the workspace API, call `POST /conversations?direct_agent_id={agent_id}` and send messages to `POST /conversations/{id}/messages`. The conversation fixes the recipient.

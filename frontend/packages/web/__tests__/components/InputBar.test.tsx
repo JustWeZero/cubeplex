@@ -30,6 +30,7 @@ const storeMocks = vi.hoisted(() => ({
     pendingAsk: null as unknown | null,
     pendingSteers: {} as Record<string, unknown[]>,
     attachedIds: [] as string[],
+    staging: {} as Record<string, unknown[]>,
   },
 }))
 
@@ -118,7 +119,7 @@ vi.mock('@cubeplex/core', () => ({
       clear: storeMocks.clear,
       hydrate: storeMocks.hydrate,
       attachedIds: () => storeMocks.state.attachedIds,
-      staging: {},
+      staging: storeMocks.state.staging,
     }
     const firstSnapshot = selector(state)
     const secondSnapshot = selector(state)
@@ -164,6 +165,7 @@ describe('InputBar', () => {
     storeMocks.state.pendingAsk = null
     storeMocks.state.pendingSteers = {}
     storeMocks.state.attachedIds = []
+    storeMocks.state.staging = {}
     // Reset the per-`wsId` preset selection so each test starts from "no
     // explicit choice / thinking off". The store factory caches a single
     // hook instance per wsId; clearing state on the cached store is safe.
@@ -538,6 +540,53 @@ describe('InputBar', () => {
     expect(storeMocks.send.mock.calls[0][5]).toEqual({
       multiAgent: true,
       inputs: { query: 'East', count: 0, active: false, unit: 'cm' },
+    })
+  })
+
+  it('assigns an upload to the session without duplicating it in message attachments', async () => {
+    storeMocks.send.mockResolvedValue(undefined)
+    storeMocks.state.attachedIds = ['a', 'b']
+    storeMocks.state.staging['conv-1'] = ['a', 'b'].map((id) => ({
+      status: 'done',
+      serverFile: {
+        id,
+        filename: id + '.md',
+        kind: 'document',
+        mime_type: 'text/markdown',
+        size_bytes: 23,
+      },
+    }))
+    const limits = {
+      allowed_file_types: ['document'],
+      allowed_file_extensions: ['.md'],
+      allowed_file_upload_methods: ['local_file'],
+    }
+    renderWithIntl(
+      <InputBar
+        conversationId="conv-1"
+        multiAgent
+        directAgentId="ask"
+        agentForm={{
+          name: 'Ask',
+          avatar: '',
+          description: '',
+          file_upload: { ...limits, enabled: true, number_limits: 1 },
+          system_parameters: { file_size_limit: 1 },
+          user_input_form: [
+            { 'file-list': { ...limits, variable: 'notes', required: true, max_length: 2 } },
+          ],
+        }}
+      />,
+    )
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'review' } })
+    expect(screen.getByTestId('send-button')).toBeDisabled()
+    fireEvent.click(screen.getByLabelText('a.md'))
+    fireEvent.click(screen.getByTestId('send-button'))
+    await waitFor(() => expect(storeMocks.send).toHaveBeenCalled())
+    expect(storeMocks.send.mock.calls[0][3]).toEqual(['b'])
+    expect(storeMocks.send.mock.calls[0][5]).toEqual({
+      multiAgent: true,
+      inputs: { notes: ['a'] },
     })
   })
 

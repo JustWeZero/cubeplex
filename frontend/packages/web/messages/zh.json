@@ -1,5 +1,11 @@
 {
   "specialists": {
+    "chooseFiles": "先添加附件，再选择要在本次对话中沿用的文件。",
+    "turnFiles": "未选中的文件仅随本轮消息发送。",
+    "noTurnFiles": "请将所有文件分配给参数，或移除多余文件。",
+    "fileLimit": "最多 {count} 个文件",
+    "noUpload": "不支持本地上传",
+    "badFiles": "请检查文件类型、大小和数量，并移除上传失败的文件。",
     "savedInputs": "续聊会沿用原参数。如需修改，或应用已不再接受原参数，请新开对话。",
     "restartChat": "新开对话",
     "agentInputs": "应用参数",

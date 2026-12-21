@@ -357,7 +357,7 @@ export interface MessageStore {
     attachmentIds?: string[],
     attachments?: import('../types').MessageAttachment[],
     options?: {
-      inputs?: Record<string, string | number | boolean>
+      inputs?: Record<string, string | string[] | number | boolean>
       target?: AgentTarget
       model?: import('../api/superagentModels').DirectModel
       multiAgent?: boolean
@@ -3382,7 +3382,7 @@ export const useMessageStore = create<MessageStore>((set, get) => ({
     attachmentIds?: string[],
     attachments?: import('../types').MessageAttachment[],
     options?: {
-      inputs?: Record<string, string | number | boolean>
+      inputs?: Record<string, string | string[] | number | boolean>
       target?: AgentTarget
       model?: import('../api/superagentModels').DirectModel
       multiAgent?: boolean
