@@ -74,6 +74,7 @@ export const protocols = {
 }
 interface Field {
   variable: string
+  default?: unknown
   label?: string
   required?: boolean
   max_length?: number
@@ -87,9 +88,13 @@ export interface SpecialistCheck {
     | 'redirect_refused'
     | 'http_error'
     | 'connection_failed'
+    | 'legacyAgent'
+    | 'agentModeMismatch'
+    | 'agentUnavailable'
     | 'incompatible'
     | null
   capabilities: {
+    mode?: string
     form_changes?: Record<string, 'added' | 'removed' | 'changed'>
     profile_verified?: boolean
     user_input_form?: Record<string, Field>[]

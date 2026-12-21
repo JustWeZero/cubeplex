@@ -1,5 +1,6 @@
 """Shared authoring and live access checks for supervisors and registered workers."""
 
+import json
 from hmac import compare_digest
 from typing import Annotated, Any, Literal, Self
 
@@ -87,6 +88,8 @@ class Specialist(Description):
     api_key: SecretStr | None = Field(default=None, exclude=True, repr=False)
 
     def settings(self) -> Data:
+        if self.protocol == "agent" and (self.input_mapping or self.field_descriptions):
+            raise HTTPException(422, "Agent inputs are defined by Dify")
         return validate(
             {
                 "kind": self.protocol,
@@ -233,6 +236,21 @@ class Profiles:
         result = await check_connection(settings, token, revision, version)
         current = await self.definition(key, ("external",))
         self.check_version(current, str(revision))
+        previous = (current.draft.get("last_check") or {}).get("capabilities", {})
+        fields = result["capabilities"].get("user_input_form")
+        if fields is not None and "user_input_form" in previous:
+            before = {next(iter(f.values()))["variable"]: f for f in previous["user_input_form"]}
+            after = {next(iter(f.values()))["variable"]: f for f in fields}
+            result["capabilities"]["form_changes"] = {
+                name: "added"
+                if name not in before
+                else "removed"
+                if name not in after
+                else "changed"
+                for name in sorted(before.keys() | after.keys())
+                if json.dumps(before.get(name), sort_keys=True)
+                != json.dumps(after.get(name), sort_keys=True)
+            }
         current.draft = {**current.draft, "last_check": result}
         current.draft_version += 1
         return await self.save(current)

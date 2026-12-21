@@ -615,3 +615,59 @@ it('links each trial log to its worker and stops only the inspected generation',
     ]),
   )
 })
+
+it('refreshes published Agent inputs against the current draft without a manual mapping', async () => {
+  const { OrganizationAgents } = await import('@/components/agents/AgentCenter')
+  vi.stubGlobal('matchMedia', () => ({
+    matches: true,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }))
+  const checks: unknown[] = []
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/admin/agents/bot/check')) {
+      checks.push([
+        init.method,
+        new Headers(init.headers).get('If-Match'),
+        JSON.parse(String(init.body)),
+      ])
+      return Response.json({})
+    }
+    if (url.endsWith('/agents'))
+      return Response.json([
+        {
+          id: 'bot',
+          kind: 'external',
+          name: 'Helper',
+          draft_version: 3,
+          draft: { name: 'Helper', protocol: 'agent' },
+          last_check: {
+            checked_at: '2026-12-17',
+            error: null,
+            capabilities: {
+              mode: 'agent',
+              user_input_form: checks.length
+                ? [
+                    { checkbox: { variable: 'query', default: false, required: true } },
+                    { future: { variable: 'unknown' } },
+                  ]
+                : [],
+              form_changes: checks.length ? { query: 'added' } : {},
+            },
+          },
+        },
+      ])
+    return Response.json([])
+  })
+  render(
+    <NextIntlClientProvider locale="en" messages={en}>
+      <OrganizationAgents id="bot" />
+    </NextIntlClientProvider>,
+  )
+  await screen.findByText(en.agentCenter.noAgentInputs)
+  fireEvent.click(screen.getByRole('button', { name: en.agentCenter.refreshAgent }))
+  await screen.findByText(/query · checkbox · Required · Default false/)
+  expect(checks).toEqual([['POST', '3', {}]])
+  expect(screen.getByText('query · Field added')).toBeTruthy()
+  expect(screen.getByText(en.agentCenter.unsupportedInput)).toBeTruthy()
+})

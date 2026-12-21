@@ -11,12 +11,56 @@ import { audience, AudienceFields } from './ProfileEditor'
 export function SpecialistStatus({ record }: { record: ProfileRecord }) {
   const t = useTranslations('agentCenter')
   const check = record.last_check
+  const capabilities = check?.capabilities
+  const fields = capabilities?.user_input_form
   return (
     <section className="grid min-w-0 gap-2">
       <p role="status">
         {t(check ? (check.error ?? 'checked') : 'unchecked')}
         {check && ' · ' + new Date(check.checked_at).toLocaleString()}
       </p>
+      {capabilities?.mode === 'agent' && fields && (
+        <section className="grid min-w-0 gap-2 [overflow-wrap:anywhere]">
+          <h3 className="font-medium">{t('publishedInputs')}</h3>
+          {!fields.length && <p>{t('noAgentInputs')}</p>}
+          {Object.entries(capabilities.form_changes ?? {}).map(([name, change]) => (
+            <p key={name}>
+              {name} · {t(change)}
+            </p>
+          ))}
+          {fields.flatMap((entry) =>
+            Object.entries(entry).map(([type, field]) => (
+              <div key={field.variable} className="grid gap-1 border-b pb-2">
+                <p>
+                  {[
+                    field.variable,
+                    typeof field.label === 'string' && field.label,
+                    type,
+                    t(field.required ? 'required' : 'optional'),
+                    field.default !== undefined &&
+                      t('agentDefault') + ' ' + JSON.stringify(field.default),
+                    field.options && JSON.stringify(field.options),
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+                {![
+                  'select',
+                  'text-input',
+                  'paragraph',
+                  'number',
+                  'checkbox',
+                  'file',
+                  'file-list',
+                  'json_object',
+                ].includes(type) && (
+                  <p className="text-muted-foreground">{t('unsupportedInput')}</p>
+                )}
+              </div>
+            )),
+          )}
+        </section>
+      )}
       {check && !check.error && (
         <details>
           <summary>{t('workerAbilities')}</summary>

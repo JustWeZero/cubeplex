@@ -54,31 +54,51 @@ async def inspect_capabilities(
                     "outputs": _card_values(info.get("defaultOutputModes")),
                 },
             }
-    elif dify.supports(await document(client, "info"), kind):
-        capabilities: dict[str, Any] = {"mode": dify.MODES[kind]}
-        if kind in ("workflow", "chatflow"):
-            fields = (await document(client, "parameters"))["user_input_form"]
-            if not isinstance(fields, list):
+    elif kind in dify.MODES:
+        info = await document(client, "info")
+        if not dify.supports(info, kind):
+            if kind == "agent":
+                if info.get("mode") == "agent-chat":
+                    raise AgentDiscoveryError("legacyAgent")
+                raise AgentDiscoveryError("agentModeMismatch")
+            raise ValueError
+        parameters = await document(client, "parameters")
+        fields = parameters["user_input_form"]
+        if not isinstance(fields, list):
+            raise ValueError
+        form = []
+        seen: set[str] = set()
+        for field in fields:
+            if not isinstance(field, dict) or len(field) != 1:
                 raise ValueError
-            form = []
-            for field in fields:
-                if not isinstance(field, dict) or len(field) != 1:
+            name, spec = next(iter(field.items()))
+            if not isinstance(spec, dict) or not isinstance(spec.get("variable"), str):
+                raise ValueError
+            if kind == "agent":
+                variable = spec["variable"]
+                if not variable.strip() or variable in seen or not name:
                     raise ValueError
-                name, spec = next(iter(field.items()))
-                if not isinstance(spec, dict) or not isinstance(spec.get("variable"), str):
-                    raise ValueError
-                form.append(
-                    {
-                        name: {
-                            k: spec[k]
-                            for k in ("variable", "label", "required", "max_length", "options")
-                            if k in spec
-                        }
-                    }
-                )
-            capabilities["user_input_form"] = form
+                seen.add(variable)
+                form.append(field)
+            else:
+                keys = ("variable", "label", "required", "max_length", "options")
+                form.append({name: {k: spec[k] for k in keys if k in spec}})
+        capabilities: dict[str, Any] = {"mode": dify.MODES[kind], "user_input_form": form}
+        if kind == "agent":
+            for key in (
+                "opening_statement",
+                "suggested_questions",
+                "file_upload",
+                "system_parameters",
+            ):
+                if key in parameters:
+                    capabilities[key] = parameters[key]
         return capabilities
     raise ValueError
+
+
+class AgentDiscoveryError(ValueError):
+    pass
 
 
 async def check_connection(
@@ -108,6 +128,8 @@ async def check_connection(
                 if token and token in json.dumps(capabilities, ensure_ascii=False):
                     raise ValueError
                 result.update(reachable=True, capabilities=capabilities)
+    except AgentDiscoveryError as exc:
+        result.update(reachable=True, error=str(exc))
     except PermissionError:
         result["error"] = "forbidden_address"
     except httpx.HTTPStatusError as exc:
@@ -118,11 +140,14 @@ async def check_connection(
             if code in (401, 403)
             else "redirect_refused"
             if 300 <= code < 400
+            else "agentUnavailable"
+            if settings["kind"] == "agent"
             else "http_error",
         )
     except (httpx.HTTPError, OSError, TimeoutError):
         result["error"] = "connection_failed"
     except (ValueError, KeyError, TypeError, RecursionError, AttributeError):
-        result.update(reachable=True, error="incompatible")
+        error = "agentUnavailable" if settings["kind"] == "agent" else "incompatible"
+        result.update(reachable=True, error=error)
     result["checked_at"] = utc_isoformat(datetime.now(UTC))
     return result

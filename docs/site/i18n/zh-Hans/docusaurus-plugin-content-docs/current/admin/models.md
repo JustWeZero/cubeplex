@@ -153,13 +153,15 @@ CLIProxyAPI 的模型列表会与 CubePlex 自带的 models.dev 供应商快照�
 
 要直接保存外部专员草稿，向 `/api/v1/admin/agents`（组织）或 `/api/v1/ws/{workspace_id}/external-workers`（工作空间）发送 POST。提供 `name`、`protocol`（`workflow`、`chatflow`、`agent`、`hermes` 或 `a2a`）、`endpoint` 和 `api_key`（匿名 A2A 可省略）。协议从创建时起固定。用 GET 读取 `/{id}`（组织）或 `/{id}/manage`（工作空间）。密钥加密保存，响应不返回密钥。用 PUT 将完整草稿提交至 `/{id}/draft`。省略密钥会保留原密钥，使用密钥认证时更改地址或 CA 须提供新密钥。保存草稿不会创建独立连接，也不会发布专员。
 
+选择 **Dify Agent**，输入以 `/v1` 结尾的服务地址和应用密钥。**保存并测试**会核对 `/info` 的 `mode=agent`，并从 `/parameters` 读取已发布的定义。旧版 `agent-chat`、其他模式或无法读取的定义都会阻止发布。在专员详情选择**刷新参数**可重新检测。核对检测时间、字段增删和修改，以及只读的变量名、类型、必填规则、默认值和选项。展开**能力**可查看完整定义。页面会标明不支持的输入类型。Agent 字段沿用原名，无需手工映射。
+
 用 POST 请求 `/{id}/check` 检测已保存的草稿。`last_check` 包含时间、实测能力和错误。再次检测会刷新结果。Dify 地址和密钥与同一管理范围内其他专员重复时，保存和检测响应会返回 `duplicate: true`，仍可继续。更改地址、密钥、证书、超时或远端 Profile 后必须重新检测。远端类型不符时无法发布。POST `/{id}/publish` 发布通过检测的草稿。更换草稿密钥不影响当前版本。恢复历史版本到草稿会校验该版本的凭据，重新发布后新调用才切换版本。
 
 组织管理员使用 `/api/v1/admin/external-agents`，工作空间管理员使用 `/api/v1/ws/{workspace_id}/external-agents`。用 POST 新建、GET 列出或读取，用 PATCH 修改 `/{id}` 的设置或切换 `enabled`。提供名称、类型 `kind`（`workflow`、`chatflow`、`agent`、`hermes` 或 `a2a`）、服务地址。Dify 和 Hermes 必须提供 Bearer 密钥 `api_key`。用 POST 创建匿名出站 A2A 连接时可省略该字段。新连接默认停用且禁止所有人使用。密钥加密保存并以掩码显示。PATCH 省略 `api_key` 时保留当前认证方式。使用密钥认证的连接更改地址或私有 CA 时，或从匿名 A2A 切换到其他协议时，必须提供密钥。仅 A2A 可传空字符串清除密钥并改用匿名访问。轮换前用 `GET /{id}/references` 查看引用。有角色或待处理任务引用时，DELETE 返回 409。
 
 默认使用内网地址（RFC 1918 或 IPv6 ULA）。如需例外，在 API 和执行进程上设置 `CUBEPLEX_MULTI_AGENT__TRUSTED_ENDPOINTS`，用 JSON 数组列出完整的基础 URL，协议、主机、端口和路径必须匹配。默认值为 `[]`。公网端点必须使用 HTTPS。回环地址只能填写 `127.0.0.1`，服务必须位于同一网络命名空间。HTTP 会明文传输密钥和内容。建议使用主机名匹配的 HTTPS 证书。可选的 PEM 格式 CA 仅对该连接生效。系统拒绝重定向及包含禁止地址的 DNS 解析结果。
 
-记录远端业务运行数，执行两次 `POST /{id}/check` 并确认计数不变。Dify 读取 `/info`，Workflow 和 Chatflow 还读取 `/parameters`。Hermes 读取 Runs 服务的 `/v1/capabilities`。A2A 核对 Agent Card 与登记的接口地址。查看时间、修订号、可达性、已确认能力和错误。保存修改后旧结果清空。检查通过不能证明业务任务可以执行。
+记录远端业务运行数，执行两次 `POST /{id}/check` 并确认计数不变。Dify 读取 `/info` 和 `/parameters`。Hermes 读取 Runs 服务的 `/v1/capabilities`。A2A 核对 Agent Card 与登记的接口地址。查看时间、修订号、可达性、已确认能力和错误。保存修改后旧结果清空。检查通过不能证明业务任务可以执行。
 
 出站 A2A 的 Agent Card 检查通过仅表示接口匹配，远端仍可能拒绝任务或执行失败。Dify Chatflow 和 Agent 的回复会去除 `<think>…</think>` 思考段。标签不配对或没有可见答案时，系统不交付该回复。
 
