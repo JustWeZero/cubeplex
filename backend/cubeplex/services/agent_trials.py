@@ -18,7 +18,7 @@ from cubeplex.cache import get_redis, get_redis_key_prefix
 from cubeplex.config import config
 from cubeplex.models.attachment import Attachment
 from cubeplex.parsers.mime import sniff_mime_async
-from cubeplex.services.agent_adapters import cancel, dify, dify_files
+from cubeplex.services.agent_adapters import cancel, dify, dify_files, probe
 from cubeplex.services.agent_adapters.network import apply_auth, connection_client
 from cubeplex.services.agent_adapters.wire import Run
 from cubeplex.services.agent_profiles import Data, Definition, Profiles, Strict
@@ -141,6 +141,8 @@ async def run_trial(s: Profiles, row: Definition, upload: Upload) -> StreamingRe
 
     async def execute(client: httpx.AsyncClient) -> str:
         assert run.validated is not None
+        if not await probe(client, "agent"):
+            raise ValueError
         refs = {}
         for i, file in enumerate(files):
             refs[str(i)] = await dify_files.upload_content(

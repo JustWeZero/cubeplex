@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { useTranslations } from 'next-intl'
+import { supportsAgentField } from '@/components/chat/AgentForm'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { profileRequest, type ProfileRecord } from '@/lib/api/agents'
@@ -45,16 +46,7 @@ export function SpecialistStatus({ record }: { record: ProfileRecord }) {
                     .filter(Boolean)
                     .join(' · ')}
                 </p>
-                {![
-                  'select',
-                  'text-input',
-                  'paragraph',
-                  'number',
-                  'checkbox',
-                  'file',
-                  'file-list',
-                  'json_object',
-                ].includes(type) && (
+                {!supportsAgentField(type) && (
                   <p className="text-muted-foreground">{t('unsupportedInput')}</p>
                 )}
               </div>

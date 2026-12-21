@@ -13,6 +13,19 @@ import { Button } from '@/components/ui/button'
 
 export type AgentForm = NonNullable<Conversation['agent_form']>
 
+export function supportsAgentField(type: string) {
+  return [
+    'select',
+    'text-input',
+    'paragraph',
+    'number',
+    'checkbox',
+    'boolean',
+    'file',
+    'file-list',
+  ].includes(type)
+}
+
 function NewAgentChat({ agentId }: { agentId: string }) {
   const { workspaceId } = useWorkspaceContext()
   const router = useRouter()
@@ -192,7 +205,9 @@ export function useAgentForm(
         (limit != null && Array.from(value).length > limit) ||
         (Array.isArray(choices) && !choices.includes(value))
     if (
-      (!bool && !['number', 'text-input', 'paragraph', 'select'].includes(type)) ||
+      !supportsAgentField(type) ||
+      type === 'file' ||
+      type === 'file-list' ||
       (type === 'select' &&
         (!Array.isArray(choices) ||
           !choices.length ||
@@ -215,7 +230,7 @@ export function useAgentForm(
       value,
       required,
       'aria-invalid': invalid,
-      className: 'w-full rounded-md border bg-background px-2 py-1 text-sm',
+      className: 'w-full rounded-md border bg-background px-2 py-1 text-base md:text-sm',
       onChange: (
         e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>,
       ) => setValues({ ...values, [name]: e.target.value }),

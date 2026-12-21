@@ -301,6 +301,8 @@ Choose **Stop generation** on the task card, even before the first reply. CubePl
 
 **Tool calls** opens while the Agent runs and collapses when it finishes. Reopen it in conversation history to review each call in order, including repeated uses of the same tool. If a call has no final status, it shows **Outcome unknown**. Failure summaries omit arguments, returned data and internal reasoning. Dify does not report a reliable duration for each call.
 
+To continue a delegated Dify Agent conversation, pass the earlier task ID as `continue_task_id` and omit `inputs`. CubePlex reuses the original form and values, including defaults. You can attach a file for the new message. Start a new task to change inputs or if the original form is unavailable.
+
 Expand a collaboration task to see each Dify Agent’s live answer and **Tool calls** under its own assignment. Choose **Stop generation** beside one assignment to leave parallel assignments running. Reopen the conversation to review confirmed answers and tool progress by task. The supervisor does not automatically resend an assignment whose outcome is unknown.
 
 In the workspace API, call `POST /conversations?direct_agent_id={agent_id}` and send messages to `POST /conversations/{id}/messages`. The conversation fixes the recipient.

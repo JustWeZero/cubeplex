@@ -193,6 +193,7 @@ async def prepare_managed(
     form: Data,
     rows: dict[Version, Attachment],
     attachment: Version | None,
+    saved: Data | None = None,
 ) -> None:
     assert run.validated is not None
     # Check all groups before any upload, including the per-message attachment.
@@ -203,6 +204,14 @@ async def prepare_managed(
         values[name] = keys if isinstance(run.validated[name], list) else keys[0]
     if not valid_files(form, values, [attachment] if attachment else [], rows):
         raise ValueError
+    if saved is not None:
+        if saved.keys() != variables.keys():
+            raise ValueError
+        run.validated.update(saved)
+        if attachment:
+            row = rows[attachment]
+            run.files = [await upload(client, run, row, text=not row.conversation_id)]
+        return
     remote = {
         key: await upload(client, run, row, text=not row.conversation_id)
         for key, row in rows.items()

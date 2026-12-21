@@ -123,7 +123,7 @@ def pending_actions(
 
 
 async def add_tool_calls(
-    db: AsyncSession, conversation_id: str, items: list[dict[str, Any]]
+    db: AsyncSession, attempt: ExecutionAttempt, items: list[dict[str, Any]]
 ) -> None:
     agents = {i["attempt_id"]: i for i in items if i["protocol"] == "agent"}
     if not agents:
@@ -131,7 +131,9 @@ async def add_tool_calls(
     updates = await db.execute(
         select(ConversationEvent.attempt_id, ConversationEvent.data)
         .where(
-            ConversationEvent.conversation_id == conversation_id,
+            ConversationEvent.org_id == attempt.org_id,
+            ConversationEvent.workspace_id == attempt.workspace_id,
+            ConversationEvent.conversation_id == attempt.conversation_id,
             col(ConversationEvent.attempt_id).in_(list(agents)),
             ConversationEvent.event_type == "tool_activity",
         )
@@ -169,7 +171,7 @@ async def task_views(
             if root not in budgets:
                 budgets[root] = await limits.remaining(db, attempt, now)
             item.update(limits.project(attempt, now, budgets[root]))
-    await add_tool_calls(db, attempts[0].conversation_id, items)
+    await add_tool_calls(db, attempts[0], items)
     await explain_queue(db, items)
     return items
 
@@ -235,7 +237,7 @@ class TaskScope:
         if attempt.intent.get("autonomous"):
             now = datetime.now(UTC)
             item.update(limits.project(attempt, now, await limits.remaining(self.db, attempt, now)))
-        await add_tool_calls(self.db, task.conversation_id, [item])
+        await add_tool_calls(self.db, attempt, [item])
         await explain_queue(self.db, [item])
         view = ConversationView(task.conversation_id, self.ctx)
         if attempt.awaiting_result:

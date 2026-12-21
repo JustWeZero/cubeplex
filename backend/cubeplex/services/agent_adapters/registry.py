@@ -158,6 +158,11 @@ async def admit(
             or source.cancelled
         ):
             raise HTTPException(409)
+        if item.kind == "agent":
+            pinned = (previous.delivery or {}).get("agent_session")
+            if not pinned or body.inputs:
+                raise HTTPException(409, "Start a new Agent task")
+            op.delivery = {**op.delivery, "agent_session": pinned}
         op.previous_id = previous.id
         op.remote_user = previous.remote_user
         op.remote_session = previous.remote_session

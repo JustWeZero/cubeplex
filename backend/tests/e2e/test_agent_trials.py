@@ -20,7 +20,7 @@ async def test_trial_uses_checked_draft_and_private_session(
     trial = item + "/agent-trial"
     with respx.mock as network:
         network.route(url__startswith="http://test/").pass_through()
-        network.get(endpoint + "/info").respond(json={"mode": "agent"})
+        info = network.get(endpoint + "/info").respond(json={"mode": "agent"})
         network.get(endpoint + "/parameters").respond(
             json={
                 "user_input_form": [{"text-input": {"variable": "region", "required": True}}],
@@ -71,6 +71,16 @@ async def test_trial_uses_checked_draft_and_private_session(
         assert second["inputs"] == {"region": "EU"} and "files" not in second
         assert chat.calls.last.request.headers["authorization"] == "Bearer draft-key"
         assert (await admin.post(trial, data=data)).status_code == 409
+        info.respond(json={"mode": "advanced-chat"})
+        other = {
+            "payload": json.dumps(
+                {**payload, "turn": str(uuid4()), "continuation": None, "inputs": {"region": "EU"}}
+            )
+        }
+        rejected = await admin.post(trial, data=other, files={"files": ("a.txt", b"hello")})
+        assert rejected.json() == {"error": "unknown"}
+        assert upload.call_count == 1 and chat.call_count == 2
+        info.respond(json={"mode": "agent"})
         # Stop while the first task id is still in flight.
         turn = str(uuid4())
 

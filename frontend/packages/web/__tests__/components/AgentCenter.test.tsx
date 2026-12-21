@@ -681,7 +681,8 @@ it('refreshes published Agent inputs against the current draft without a manual 
               user_input_form: checks.length
                 ? [
                     { checkbox: { variable: 'query', default: false, required: true } },
-                    { future: { variable: 'unknown' } },
+                    { boolean: { variable: 'enabled', required: true } },
+                    { json_object: { variable: 'unknown' } },
                   ]
                 : [],
               form_changes: checks.length ? { query: 'added' } : {},
@@ -701,7 +702,9 @@ it('refreshes published Agent inputs against the current draft without a manual 
   await screen.findByText(/query · checkbox · Required · Default false/)
   expect(checks).toEqual([['POST', '3', {}]])
   expect(screen.getByText('query · Field added')).toBeTruthy()
-  expect(screen.getByText(en.agentCenter.unsupportedInput)).toBeTruthy()
+  expect(screen.getByText(en.agentCenter.unsupportedInput).parentElement?.textContent).toContain(
+    'unknown · json_object',
+  )
 })
 
 it.each(['chatflow', 'workflow', 'hermes', 'a2a', 'agent'])(

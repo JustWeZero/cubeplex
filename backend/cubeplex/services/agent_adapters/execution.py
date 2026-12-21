@@ -314,6 +314,23 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                 if item.kind == "agent" and request.url.path.endswith("/files/upload"):
                     # Keep the operation pending until the actual chat request.
                     return
+                if item.kind == "agent" and not run.direct_files and not run.session:
+                    assert run.validated is not None
+                    op.delivery = {
+                        **(op.delivery or {}),
+                        "agent_session": {
+                            "form": {
+                                k: run.parameters[k]
+                                for k in ("user_input_form", "file_upload", "system_parameters")
+                                if k in run.parameters
+                            },
+                            "inputs": run.inputs,
+                            "files": {
+                                name: run.validated[name]
+                                for name in dify_files.groups(run.parameters, run.validated)
+                            },
+                        },
+                    }
                 if file_inputs:
                     op.delivery = {**(op.delivery or {}), "agent_file_inputs": file_inputs}
                 if object_key:
@@ -373,6 +390,7 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                 **(attempt.intent.get("route", {}).get("inputs") or {}),
                 **(op.delivery or {}).get("answers", {}),
             }
+            pinned = (op.delivery or {}).get("agent_session")
             if item.kind == "a2a" and run.inputs:
                 run.validated = run.inputs
                 sources = await workflow_sources(scope, task, attempt, op, run)
@@ -418,6 +436,15 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                 except Exception:
                     state = "dify_file"
                     raise PermissionError from None
+            elif item.kind == "agent" and run.session:
+                state = "dify_session"
+                if not pinned or run.inputs or not await probe(client, item.kind):
+                    raise PermissionError
+                run.inputs = pinned["inputs"]
+                if not dify.accepts_input(pinned["form"], item.kind, run):
+                    raise PermissionError
+                run.stoppable = True
+                state = "denied"
             elif not await probe(client, item.kind, run, attachment=bool(object_key)):
                 if item.kind == "a2a":
                     state = "a2a_unsupported"
@@ -443,9 +470,9 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                 variables = dify_files.groups(form, run.validated)
                 if attachment or variables:
                     state = "dify_file"
-                    pinned = item.settings["last_check"]["capabilities"]
+                    published = item.settings["last_check"]["capabilities"]
                     if not item.allow_attachment or any(
-                        form.get(k) != pinned.get(k)
+                        form.get(k) != published.get(k)
                         for k in ("user_input_form", "file_upload", "system_parameters")
                     ):
                         raise PermissionError
@@ -461,7 +488,9 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                         scope, task, _ = await authorize(db, lease, op, actor)
                         rows = await dify_files.resolve_managed(scope, task, versions)
                         managed = {k: row.object_key for k, row in rows.items()}
-                    await dify_files.prepare_managed(client, run, form, rows, attachment)
+                    await dify_files.prepare_managed(
+                        client, run, form, rows, attachment, pinned["files"] if pinned else None
+                    )
                     state = "denied"
             if object_key:
                 data, actual = await store.download_file(object_key)

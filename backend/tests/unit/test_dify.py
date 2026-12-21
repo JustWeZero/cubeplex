@@ -28,6 +28,8 @@ async def test_agent_tool_snapshots_only_publish_public_transitions() -> None:
     def thought(call: str, status: str) -> dict[str, Any]:
         return {
             "event": "agent_thought",
+            # Thought timestamps do not measure tool runtime.
+            "created_at": 123 if status == "started" else 125,
             "thought": "private",
             "tool_input": "private",
             "observation": "private",
@@ -471,3 +473,25 @@ async def test_agent_http_refusal_hides_unrecognized_provider_details(
             await dify.execute(client, "agent", Run("hello", "operation"))
         assert caught.value.reason == reason
         assert "private" not in str(caught.value)
+
+
+async def test_agent_continuation_reuses_only_validated_file_references() -> None:
+    from cubeplex.models.attachment import Attachment
+    from cubeplex.services.agent_adapters.dify_files import prepare_managed
+
+    field = {
+        "variable": "chart",
+        "required": True,
+        "allowed_file_types": ["image"],
+        "allowed_file_upload_methods": ["local_file"],
+    }
+    form = {"user_input_form": [{"file": field}]}
+    run = Run("again", "op", session="saved", inputs={"chart": {"file_id": "f", "version": 1}})
+    assert dify.accepts_input(form, "agent", run)
+    row = Attachment(filename="chart.png", mime_type="image/png", size_bytes=100)
+    saved = {"chart": {"upload_file_id": "original"}}
+    async with stream() as client:
+        with pytest.raises(ValueError):
+            await prepare_managed(client, run, form, {("f", 1): row}, None, {})
+        await prepare_managed(client, run, form, {("f", 1): row}, None, saved)
+    assert run.validated == saved and run.files == []

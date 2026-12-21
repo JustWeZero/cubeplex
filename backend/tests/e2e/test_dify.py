@@ -184,8 +184,14 @@ async def test_dify_delegation_keeps_only_explicit_continuations_and_public_prog
     await claim_external(session_factory, parent, root=True)
     base = f"/api/v1/ws/{ws}"
     path = f"{base}/tasks/{parent['task_id']}/external"
-    body = {"agent_id": role, "content": "authorized", "inputs": {"quantity": 0} if chat else {}}
-    fields = [{"number": {"variable": "count", "required": True}}] if chat else []
+    body = {
+        "agent_id": role,
+        "content": "authorized",
+        "inputs": {"quantity": 0} if chat else {"count": 0},
+    }
+    fields = [{"number": {"variable": "count", "required": True}}]
+    if not chat:
+        fields.append({"checkbox": {"variable": "enabled", "required": True, "default": False}})
     mode = "advanced-chat" if chat else "agent"
     with respx.mock as network:
         network.get(ENDPOINT + "/info").respond(json={"mode": mode})
@@ -199,6 +205,9 @@ async def test_dify_delegation_keeps_only_explicit_continuations_and_public_prog
         for turn in range(3):
             request = {**body, "client_message_id": str(turn)}
             if turn == 2:
+                if not chat:
+                    request.pop("inputs")
+                    network.get(ENDPOINT + "/parameters").respond(json={"user_input_form": []})
                 request["continue_task_id"] = first
                 assert (await admin.post(path, json=request)).status_code == 404
             child = (await member.post(path, json=request)).json()
@@ -241,18 +250,22 @@ async def test_dify_delegation_keeps_only_explicit_continuations_and_public_prog
             assert outgoing == {
                 "user": users[0] if turn == 2 else users[-1],
                 "query": "authorized",
-                "inputs": {"count": 0} if chat else {},
+                "inputs": {"count": 0} if chat else {"count": 0, "enabled": False},
                 "response_mode": "streaming",
                 **({"conversation_id": "first"} if turn == 2 else {}),
             }
             status = await member.get(task + "/external")
             assert "secret" not in status.text
+            assert "agent_session" not in status.json()
             events = [item["event"] for item in status.json()["workflow_events"]]
             assert ("node_started" if chat else "tool_started") in events
             assert "message_end" in events and "message_replace" in events
             ref = (await member.get(task)).json()["result_ref"]
             assert (await member.get(f"{base}/results/{ref}")).json()["data"] == "final"
         assert users[0] != users[1]
+        if not chat:
+            changed = {**request, "inputs": {"count": 1}, "client_message_id": "changed"}
+            assert (await member.post(path, json=changed)).status_code == 409
 
 
 async def test_workflow_maps_inputs_and_returns_one_result(
