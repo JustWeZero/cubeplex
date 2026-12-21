@@ -300,6 +300,9 @@
     "restore": "恢复为草稿",
     "readonly": "定义由组织管理。空间权限只能收窄组织授权。",
     "restrict": "保存空间限制",
+    "copyDestination": "复制前请确认地址。{protocol} 副本将使用 {endpoint}。",
+    "privateKey": "私有 API 密钥",
+    "optionalPrivateKey": "私有 API 密钥（匿名 A2A 可留空）",
     "copy": "复制为私有草稿"
   },
   "sidebar": {

@@ -3,9 +3,10 @@ import { PASSWORD, uniqueEmail } from './_helpers/auth'
 
 test('organization publication, workspace copy and member access', async ({ page, context }) => {
   const url = process.env.AGENT_TEST_MODEL
+  const gateway = process.env.AGENT_TEST_HERMES
   test.skip(
-    process.env.CUBEPLEX_EMPTY_TEST_INSTALL !== '1' || !url,
-    'Fresh isolated installation and test model required',
+    process.env.CUBEPLEX_EMPTY_TEST_INSTALL !== '1' || !url || !gateway,
+    'Fresh installation, test model and a test Hermes gateway for the planner profile required',
   )
   test.setTimeout(240000)
   const button = (name: string) => page.getByRole('button', { name, exact: true })
@@ -44,34 +45,19 @@ test('organization publication, workspace copy and member access', async ({ page
   expect(model.status()).toBe(201)
   const check = await page.request.post(path + '/' + (await model.json()).id + '/test', { headers })
   expect((await check.json()).blocking_failed).toBe(false)
-  await page.goto('/admin/agents/new-connection/edit')
-  await page.getByLabel('Protocol').selectOption('hermes')
-  await page.getByLabel('Hermes remote Profile').fill('planner')
-  await page.getByLabel('Name', { exact: true }).fill('Planning')
-  await page.getByLabel('Service URL').fill('http://localhost')
-  await page.getByLabel('API key').fill('isolated-secret')
-  await page.getByLabel('Enabled', { exact: true }).check()
-  await page.getByLabel('Member access').selectOption('all')
-  await button('Save connection').press('Enter')
-  await expect(button('Test connection')).toBeVisible()
-  const connection = page.url()
-  for (let i = 0; i < 2; i++) {
-    const result = page.waitForResponse((r) => r.url().endsWith('/check'))
-    await button('Test connection').press('Enter')
-    expect((await (await result).json()).error).toBe('forbidden_address')
-    await expect(page.getByText(/Address denied ·/)).toBeVisible()
-  }
   await page.goto('/admin/agents/new-external/edit')
-  await page.getByLabel('Name', { exact: true }).fill('Planner')
-  await page.locator('select[name="connection"]').selectOption({ label: 'Planning' })
-  await button('Save draft').click()
+  await page.locator('select[name="protocol"]').selectOption('hermes')
+  await page.locator('input[name="remote"]').fill('planner')
+  await page.locator('input[name="name"]').fill('Planner')
+  await page.locator('input[name="endpoint"]').fill(gateway!)
+  await page.locator('input[name="secret"]').fill('isolated-secret')
+  await button('Save and test').click()
+  await expect(page.getByText(/Check passed/).first()).toBeVisible()
+  await expect(page.locator('input[name="secret"]')).toHaveValue('')
+  const publication = page.waitForResponse((r) => r.url().endsWith('/publish'))
   await button('Publish saved draft').click()
-  await expect(button('Restore to draft')).toBeVisible()
-  await page.goto(connection)
-  await expect(page.getByLabel('API key')).toHaveValue('')
-  await page.getByText('Delete connection', { exact: true }).click()
-  await button('Confirm deletion').click()
-  await expect(page.getByText(/Reassign the linked Workers/)).toBeVisible()
+  const sourceId = (await (await publication).json()).id
+  expect(sourceId).toBeTruthy()
   for (const name of ['Reviewer', 'Writer']) {
     await page.goto('/admin/agents/new-supervisor/edit')
     await page.getByLabel('Name', { exact: true }).fill(name)
@@ -205,36 +191,26 @@ test('organization publication, workspace copy and member access', async ({ page
   ).json()
   const personal = spaces.find((w) => w.role === 'admin')!
   const root = '/api/v1/ws/' + personal.id
-  const connections = root + '/external-agents'
-  const sourceId = new URL(connection).pathname.split('/').pop()
-  expect((await page.request.get(connections + '/' + sourceId)).status()).toBe(404)
-  const local = await page.request.post(connections, {
-    headers: await csrf(),
-    data: {
-      name: 'My gateway',
-      kind: 'hermes',
-      endpoint: 'https://localhost',
-      remote_profile: 'local',
-      api_key: 'local-key',
-      enabled: true,
-      member_access: 'all',
-    },
-  })
-  expect(local.status()).toBe(201)
+  expect((await page.request.get(root + '/external-workers/' + sourceId)).status()).toBe(404)
   await page.goto('/w/' + personal.id)
   await page.getByLabel('SuperAgent', { exact: true }).selectOption({ label: 'Writer' })
   await expect(supervisor).toContainText('same')
   await expect(supervisor).not.toHaveValue(secondId)
   await page.goto('/w/' + personal.id + '/agents')
   await page.getByRole('button', { name: /Planner/ }).click()
-  await page.locator('select[name="connection_id"]').selectOption({ label: 'My gateway' })
-  const copied = page.waitForResponse((r) => r.url().includes('/copy?connection_id='))
+  const secret = page.getByLabel('Private API key')
+  await expect(secret).toHaveValue('')
+  await secret.fill('local-key')
+  const copied = page.waitForResponse((r) => r.url().endsWith('/copy'))
   await button('Copy to private draft').click()
   const result = await copied
   expect(result.status()).toBe(200)
+  expect(result.request().postDataJSON().api_key).toBe('local-key')
   expect(await result.text()).not.toContain('isolated-secret')
+  expect(await result.text()).not.toContain('local-key')
   expect(await result.text()).not.toContain(String(sourceId))
-  await expect(page.locator('select[name="connection"]')).toHaveValue((await local.json()).id)
+  await expect(page.locator('input[name="endpoint"]')).toHaveValue(gateway!)
+  await expect(page.locator('input[name="secret"]')).toHaveValue('')
   const memberCookies = await context.cookies()
   await page.goto('about:blank')
   await context.clearCookies()

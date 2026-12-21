@@ -80,7 +80,7 @@ class CredentialService:
         cred = await self._repo.lock(credential_id)
         if cred is None:
             return
-        await self._guard_references(credential_id)
+        await self._guard_references(cred)
         await self._repo.session.delete(cred)
         await self._repo.session.flush()
 
@@ -172,13 +172,13 @@ class CredentialService:
         return existing.id
 
     async def delete(self, *, credential_id: str) -> None:
-        cred = await self._repo.get(credential_id)
+        cred = await self._repo.lock(credential_id)
         if cred is None:
             raise CredentialNotFound(credential_id)
-        await self._guard_references(credential_id)
+        await self._guard_references(cred)
         await self._repo.delete(credential_id)
 
-    async def _guard_references(self, credential_id: str) -> None:
+    async def _guard_references(self, credential: Credential) -> None:
         """Refuse deletion while other rows still reference the credential."""
         from sqlalchemy import or_, select
 
@@ -186,6 +186,9 @@ class CredentialService:
         from cubeplex.models.provider import Provider
 
         session = self._repo.session
+        credential_id = credential.id
+        if credential.kind == "agent_adapter":
+            await self._guard_specialist(credential)
         if self._org_id is not None:
             grant_refs = (
                 (
@@ -259,3 +262,39 @@ class CredentialService:
                 f"credential {credential_id} referenced by IMConnectorAccount: "
                 f"{[a.id for a in im_refs]}"
             )
+
+    async def _guard_specialist(self, credential: Credential) -> None:
+        from sqlmodel import col, select
+
+        from cubeplex.models import ExternalOperation
+        from cubeplex.models.agent_role import (
+            AgentDefinition,
+            AgentRevision,
+            OrganizationAgent,
+            OrganizationAgentRevision,
+        )
+
+        pending = select(ExternalOperation.id).where(
+            ExternalOperation.org_id == credential.org_id,
+            col(ExternalOperation.state).in_(
+                ["pending", "unknown", "target_changed", "needs_input"]
+            ),
+            col(ExternalOperation.delivery)["credential_id"].as_string() == credential.id,
+        )
+        if await self._repo.session.scalar(pending.limit(1)):
+            raise CredentialInUseError("Credential needed by an unresolved task")
+        for worker, revision in (
+            (AgentDefinition, AgentRevision),
+            (OrganizationAgent, OrganizationAgentRevision),
+        ):
+            references = (
+                select(worker.id)
+                .outerjoin(revision, col(revision.agent_id) == worker.id)
+                .where(
+                    worker.org_id == credential.org_id,
+                    (col(worker.credential_id) == credential.id)
+                    | (col(revision.snapshot)["credential_id"].as_string() == credential.id),
+                )
+            )
+            if await self._repo.session.scalar(references.limit(1)):
+                raise CredentialInUseError("Credential referenced by a specialist")

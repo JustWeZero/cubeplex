@@ -3,6 +3,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException
+from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
@@ -23,10 +24,12 @@ from cubeplex.services.agent_profiles import (
     Data,
     Draft,
     External,
+    Id,
     Policy,
     Profile,
     Profiles,
     Specialist,
+    Strict,
     draft_of,
 )
 from cubeplex.services.profile_distribution import Confirm, Target, distribution
@@ -155,6 +158,12 @@ async def create_worker(s: Org, body: Draft) -> Data:
     )
 
 
+@router.post("/admin/agents/{agent_id}/check")
+async def check_worker(agent_id: str, s: Org, expected: Match = None) -> Data:
+    row = await s.definition(agent_id, ("external",))
+    return await s.check_specialist(row, expected)
+
+
 @router.post(W)
 async def create_private(ctx: Admin, s: Local, body: Profile) -> Data:
     return await s.create("supervisor", body)
@@ -201,6 +210,11 @@ async def distributed_workers(ctx: Admin, s: Local) -> list[Data]:
         if info:
             result.append(info)
     return result
+
+
+class PrivateAccess(Strict):
+    revision_id: Id | None = None
+    api_key: SecretStr | None = None
 
 
 def workspace_routes(path: str, kind: str) -> None:
@@ -261,14 +275,26 @@ def workspace_routes(path: str, kind: str) -> None:
         async def check(s: Local, row: Private, expected: Match = None) -> Data:
             return await s.check_specialist(row, expected)
 
-    @router.post(path + "/{agent_id}/copy")
-    async def copy(ctx: Admin, s: Local, row: LocalRow, connection_id: str | None = None) -> Data:
+    @draft_routes.post(path + "/{agent_id}/copy")
+    async def copy(
+        ctx: Admin,
+        s: Local,
+        row: LocalRow,
+        body: PrivateAccess | None = None,
+        connection_id: str | None = None,
+    ) -> Data:
         if not row.source_agent_id or not row.active_revision_id:
             raise HTTPException(404)
         revision = await s.roles.revision(row.id, row.active_revision_id)
         draft = draft_of(revision.snapshot)
         if isinstance(draft, Specialist):
-            raise HTTPException(422, "Supply private credentials")
+            if not body or not body.revision_id:
+                raise HTTPException(422, "Supply the selected revision and private credentials")
+            if body.revision_id != revision.id:
+                raise HTTPException(409, "Publication changed. Review the destination again.")
+            draft.api_key = body.api_key
+            draft.policy = Policy()
+            return await s.create("external", draft)
         if isinstance(draft, External):
             if not connection_id:
                 raise HTTPException(422, "Choose a private connection")
@@ -366,9 +392,7 @@ async def workers(ctx: Member, s: Local, agent_id: str) -> list[Data]:
         if agent.kind == "external":
             result[-1].update(await s.a2a_details(agent, data))
             result[-1].update(
-                await s.roles.workflow_inputs(
-                    s.actor, data["connection_id"], bool(agent.source_agent_id)
-                )
+                await s.roles.workflow_inputs(s.actor, data, bool(agent.source_agent_id))
             )
     await s.db.commit()
     return result

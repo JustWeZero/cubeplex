@@ -7,6 +7,8 @@ from cubeplex.services.agent_adapters.registry import Binding
 
 def test_authenticated_service_keeps_its_grant_on_the_configured_endpoint() -> None:
     service = Binding(
+        org_id="org",
+        revision_id="revision",
         agent_id="writer",
         workspace_id="ws",
         user_ids=["member"],
@@ -17,6 +19,9 @@ def test_authenticated_service_keeps_its_grant_on_the_configured_endpoint() -> N
         settings={},
         value_revision=1,
     )
+    for field in ("org_id", "workspace_id", "agent_id", "revision_id"):
+        assert service.model_copy(update={field: "another"}).digest() != service.digest()
+    assert service.model_copy(update={"user_ids": ["other"]}).digest() != service.digest()
     assert service.model_copy(update={"value_revision": 2}).digest() != service.digest()
     assert service.model_copy(update={"timeout_seconds": 30}).digest() == service.digest()
     assert service.permits(httpx.URL("https://service.example/v1/runs"))

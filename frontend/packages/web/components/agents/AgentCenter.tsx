@@ -208,11 +208,16 @@ function WorkspaceActions({
           </form>
           <CopyWorker
             wsId={wsId}
-            kind={row.kind}
+            key={row.active_revision_id}
+            row={row}
             connections={connections}
-            copy={(query) =>
+            copy={(query, body) =>
               void run(async () => {
-                const saved = await profileRequest<ProfileRecord>(path + '/copy' + query, 'POST')
+                const saved = await profileRequest<ProfileRecord>(
+                  path + '/copy' + query,
+                  'POST',
+                  body,
+                )
                 if (native && settings) router.push(settings + '&agent=' + saved.id)
                 else open(saved.id + '/edit')
               })
@@ -537,19 +542,48 @@ function CatalogView(props: CatalogProps) {
 
 function CopyWorker({
   wsId,
-  kind,
+  row,
   connections,
   copy,
 }: {
   wsId: string
-  kind: ProfileKind
+  row: ProfileRecord
   connections: Option[]
-  copy: (query: string) => void
+  copy: (query: string, body?: { revision_id: string; api_key?: string }) => void
 }) {
   const t = useTranslations('agentCenter')
+  const { kind, protocol, active_revision_id: revision } = row
   const { data } = useSWR(kind === 'native' ? ['copyPresets', wsId] : null, () =>
     fetchWorkspaceModelPresets(wsId),
   )
+  if (protocol && revision) {
+    return (
+      <form
+        className="grid gap-3"
+        method="post"
+        onSubmit={(event) => {
+          event.preventDefault()
+          const key = String(new FormData(event.currentTarget).get('api_key') || '')
+          copy('', { revision_id: revision, api_key: key || undefined })
+          event.currentTarget.reset()
+        }}
+      >
+        <p className="break-all text-sm">
+          {t('copyDestination', { protocol, endpoint: row.endpoint ?? '' })}
+        </p>
+        <label>
+          {protocol === 'a2a' ? t('optionalPrivateKey') : t('privateKey')}
+          <Input
+            name="api_key"
+            type="password"
+            autoComplete="new-password"
+            required={protocol !== 'a2a'}
+          />
+        </label>
+        <Button>{t('copy')}</Button>
+      </form>
+    )
+  }
   const options =
     kind === 'external' ? connections : data?.map((m) => ({ id: m.key, name: m.primary }))
   return (
