@@ -319,6 +319,8 @@ Use the HTTPS API address of a self-hosted Dify deployment, for example `https:/
 
 Before submission, the worker checks `GET /info` and `GET /parameters`. Dify file inputs are unsupported.
 
+For a Dify Agent, the task text is the message. A field named `inputs.query` stays separate. Assign the specialist directly or delegate a task with matching input names. An autonomous supervisor uses matching goal inputs first, then fields it selected from authorized results, then app defaults. The task records each source in `input_sources`. No opening message is inserted. If a required field is missing, only that task waits. As the initiator, open the task, fill in the requested fields and confirm. CubePlex checks the form and results again before sending and keeps completed steps.
+
 Test a Workflow or Chatflow connection again to compare its fields with the previous check. The editor marks added, changed and removed fields. Map remote names to local fields, add descriptions for missing inputs, then save and test again.
 
 Before sending, the worker checks required fields and types. A number can be `0` and a checkbox can be `false`. The supervisor can select individual values from authorized results in the same goal. The worker checks these sources again before submission and records the recipient and field origins in the task’s external status. Supply any remaining required fields in the task.

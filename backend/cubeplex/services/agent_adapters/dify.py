@@ -56,6 +56,10 @@ def valid_input(widget: str, spec: dict[str, Any], value: Any) -> bool:
     return widget in ("checkbox", "boolean") and type(value) is bool
 
 
+def absent(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
 def accepts_input(parameters: dict[str, Any], kind: str, run: Run) -> bool:
     run.validated = None
     run.form = parameters.get("user_input_form")
@@ -66,7 +70,7 @@ def accepts_input(parameters: dict[str, Any], kind: str, run: Run) -> bool:
     mapping = dict(run.mapping or {}) if kind in ("workflow", "chatflow") else {}
     if kind == "workflow" and run.mapping is None:
         mapping = {run.variable: "query"}
-    values = {"query": run.text, **run.inputs}
+    values = run.inputs.copy() if kind == "agent" else {"query": run.text, **run.inputs}
     seen: set[str] = set()
     result: dict[str, Any] = {}
     missing = {}
@@ -85,7 +89,13 @@ def accepts_input(parameters: dict[str, Any], kind: str, run: Run) -> bool:
         ):
             return False
         seen.add(name)
-        if kind == "chatflow" or (kind == "workflow" and run.mapping is not None):
+        if kind == "agent":
+            mapping[name] = name
+            if absent(values.get(name)):
+                values.pop(name, None)
+                if not absent(spec.get("default")):
+                    values[name] = spec["default"]
+        elif kind == "chatflow" or (kind == "workflow" and run.mapping is not None):
             if spec.get("required") is False and name not in mapping and name not in run.inputs:
                 continue
             mapping.setdefault(name, name)
@@ -119,6 +129,8 @@ def accepts_input(parameters: dict[str, Any], kind: str, run: Run) -> bool:
                     "options": spec.get("options") if widget == "select" else None,
                     "max_length": spec.get("max_length"),
                 }
+                if kind == "agent" and isinstance(spec.get("label"), str):
+                    missing[key]["description"] = spec["label"]
             continue
         if not valid_input(widget, spec, values[key]):
             return False

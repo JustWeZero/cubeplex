@@ -778,6 +778,13 @@ function ExternalDelivery({
                   <option key={choice}>{choice}</option>
                 ))}
               </select>
+            ) : field.type === 'paragraph' ? (
+              <textarea
+                required
+                name={'field' + i}
+                maxLength={field.max_length ?? undefined}
+                className="min-w-0 rounded border bg-background p-1"
+              />
             ) : (
               <input
                 required

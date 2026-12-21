@@ -307,3 +307,25 @@ def test_query_mapping_accepts_only_an_identical_redundant_result_field(kind: st
         rejected = Run("verified", "op", mapping=mapping, inputs=inputs)
         assert not dify.accepts_input(form, kind, rejected)
         assert rejected.validated is None
+
+
+def test_agent_form_keeps_query_separate_and_preserves_falsy_values() -> None:
+    form = {
+        "opening_statement": "Do not send",
+        "user_input_form": [
+            {"paragraph": {"variable": "query", "label": "Description", "required": True}},
+            {"number": {"variable": "count", "required": True, "default": 2}},
+            {"checkbox": {"variable": "flag", "required": True, "default": False}},
+            {"number": {"variable": "limit", "required": False, "default": 0}},
+        ],
+    }
+    run = Run("task", "op", inputs={"count": 0})
+    assert not dify.accepts_input(form, "agent", run)
+    assert set(run.missing) == {"query"}
+    assert run.missing["query"]["description"] == "Description"
+    run.inputs["query"] = "answer"
+    assert dify.accepts_input(form, "agent", run)
+    assert run.validated == {"query": "answer", "count": 0, "flag": False, "limit": 0}
+    assert run.validated["flag"] is False
+    run.inputs["query"] = {"result_ref": "forged", "path": "/value"}
+    assert not dify.accepts_input(form, "agent", run)

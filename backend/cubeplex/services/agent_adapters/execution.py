@@ -112,16 +112,23 @@ async def authenticate(
 
 
 async def workflow_sources(
-    scope: TaskScope, task: AgentTask, attempt: ExecutionAttempt, op: ExternalOperation, run: Run
+    scope: TaskScope,
+    task: AgentTask,
+    attempt: ExecutionAttempt,
+    op: ExternalOperation,
+    run: Run,
+    *,
+    agent: bool = False,
 ) -> dict[str, Any]:
-    from cubeplex.services.orchestration.plan import resolve_fields
+    from cubeplex.services.orchestration.plan import step_inputs
 
     step = attempt.intent.get("supervisor_step")
     selections = {}
+    inherited: set[str] = set()
     if step:
         if not task.parent_task_id:
             raise PermissionError
-        parent, _ = await scope.load(task.parent_task_id)
+        parent, source = await scope.load(task.parent_task_id)
         if (
             parent.cancelled
             or parent.root_task_id != task.root_task_id
@@ -129,7 +136,9 @@ async def workflow_sources(
         ):
             raise PermissionError
         selections = step["inputs"]
-        values, deliveries = await resolve_fields(scope, parent, selections)
+        values, deliveries, inherited = await step_inputs(
+            scope, parent, source, attempt.agent_id, selections
+        )
         if sorted(deliveries.values()) != step["deliveries"] or fingerprint(values) != fingerprint(
             attempt.intent["route"].get("inputs") or {}
         ):
@@ -138,9 +147,11 @@ async def workflow_sources(
     sources = {}
     for remote in run.validated or {}:
         local = (run.mapping or {}).get(remote, remote)
-        if local in answers:
+        if agent and dify.absent(run.inputs.get(local)):
+            sources[remote] = {"source": "default"}
+        elif local in answers:
             sources[remote] = {"source": "answer", "field": local}
-        elif local in selections:
+        elif local in selections and local not in inherited:
             sources[remote] = {"source": "result", **selections[local]}
         elif local in run.inputs:
             sources[remote] = {"source": "input", "field": local}
@@ -240,8 +251,10 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                     sources = await workflow_sources(scope, task, attempt, op, run)
                     if sources:
                         op.delivery = {**(op.delivery or {}), "input_sources": sources}
-                if item.kind in ("workflow", "chatflow"):
-                    sources = await workflow_sources(scope, task, attempt, op, run)
+                if item.kind in dify.MODES:
+                    sources = await workflow_sources(
+                        scope, task, attempt, op, run, agent=item.kind == "agent"
+                    )
                     op.delivery = {
                         **(op.delivery or {}),
                         "form_revision": fingerprint(run.form),
