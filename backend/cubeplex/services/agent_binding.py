@@ -120,12 +120,10 @@ async def bind_instance(
                 connection_revisions = {}
                 for worker in workers:
                     if worker.kind == "external":
-                        from cubeplex.services.agent_adapters.registry import connection_binding
+                        from cubeplex.services.agent_adapters.registry import worker_binding
 
                         rev = await profiles.roles.revision(worker.id, worker_revisions[worker.id])
-                        item = await connection_binding(
-                            instances.session, worker, user_id, rev.snapshot["connection_id"]
-                        )
+                        item = await worker_binding(instances.session, worker, user_id, rev)
                         connection_revisions[worker.id] = item.revisions()
             if agent_id != "supervisor" and not any(w.id == agent_id for w in workers):
                 raise LookupError("Worker unavailable")

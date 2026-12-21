@@ -19,7 +19,7 @@ CubePlex 允许你选择为每条消息提供支持的 AI 模型。不同模型�
 
 发消息时，在 `model` 对象中填写工作空间已验证模型列表里的 `provider_id` 和 `model_id`。还可以填写模型支持的 `temperature`、`max_tokens` 和 `reasoning_mode`，无需配置预设。选择只影响你在该对话中后续发起的主智能体任务。其他成员和 Worker 保留各自的设置。点名 Worker 时使用 `agent_id` 和可选的 `inputs`，不要指定模型。
 
-主智能体可以委派已发布配置中的 Worker。直接点名同一 Worker 会创建独立的根任务。两种方式都会检查你在当前空间的实时权限。执行队列和外部连接由服务端选择。若父任务仍在运行，可向 `POST /api/v1/ws/{workspace_id}/tasks/{task_id}/delegate` 提交 Worker ID、内容和唯一的 `client_message_id`。外部 Worker 也可使用 `/external`。使用智能体中心发布的 Worker 时，省略 `target`。
+主智能体可以委派已发布配置中的 Worker。直接点名同一 Worker 会创建独立的根任务。两种方式都会检查你在当前空间的实时权限。服务端选择执行队列。外部专员沿用根任务开始时选定的版本，包括服务地址和凭据版本。发布新版不会改变该任务使用的版本。停用专员或撤销你的权限后，系统会阻止新调用。若父任务仍在运行，可向 `POST /api/v1/ws/{workspace_id}/tasks/{task_id}/delegate` 提交 Worker ID、内容和唯一的 `client_message_id`。外部 Worker 也可使用 `/external`。使用智能体中心发布的 Worker 时，省略 `target`。
 
 直接点名外部 Worker 时，任务完成后即使卡片已折叠，也会在对话中显示结果。结果超过 4,096 字节时，请打开任务详情，在 **成果** 中查看。
 

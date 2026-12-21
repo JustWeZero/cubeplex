@@ -1,4 +1,4 @@
-"""User-selected roles resolve only to authorized database connections."""
+"""Resolve external tasks against the authorized worker revision."""
 
 import json
 from hashlib import sha256
@@ -12,7 +12,7 @@ from sqlmodel import col
 
 from cubeplex.llm.snapshot import LLMSnapshot
 from cubeplex.models import AgentTask, ExecutionAttempt, ExternalOperation
-from cubeplex.models.agent_role import AgentDefinition
+from cubeplex.models.agent_role import AgentDefinition, AgentRevision
 from cubeplex.repositories.agent_role import RoleRepository
 from cubeplex.repositories.base import ScopedRepository
 from cubeplex.repositories.credential import CredentialRepository
@@ -28,7 +28,9 @@ def fingerprint(value: Any) -> str:
 
 class Binding(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+    org_id: str
     agent_id: str
+    revision_id: str
     workspace_id: str
     user_ids: list[str]
     kind: Literal["workflow", "chatflow", "agent", "hermes", "a2a"]
@@ -46,12 +48,26 @@ class Binding(BaseModel):
             "protocol": self.kind,
             "identity": fingerprint([self.credential_id, settings.get("remote_profile")]),
             "credential": self.value_revision,
-            "inputs": fingerprint([settings.get("input_mapping"), self.allow_attachment]),
+            "inputs": fingerprint(
+                [
+                    settings.get("input_mapping"),
+                    settings.get("input_schema"),
+                    settings.get("last_check", {}).get("capabilities", {}).get("user_input_form"),
+                    self.allow_attachment,
+                ]
+            ),
         }
 
     def digest(self, revisions: dict[str, Any] | None = None) -> str:
         return fingerprint(
-            [self.workspace_id, self.agent_id, self.user_ids, revisions or self.revisions()]
+            [
+                self.org_id,
+                self.workspace_id,
+                self.agent_id,
+                self.revision_id,
+                self.user_ids,
+                revisions or self.revisions(),
+            ]
         )
 
     def permits(self, url: httpx.URL) -> bool:
@@ -161,7 +177,12 @@ async def resolve_operation(
     db: AsyncSession, attempt: ExecutionAttempt, actor: str, target: str
 ) -> Binding:
     ws, org = attempt.workspace_id, attempt.org_id
-    if attempt.intent.get("role_kind") != "external":
+    if (
+        attempt.intent.get("role_kind") != "external"
+        or not attempt.intent.get("superagent_id")
+        or attempt.intent.get("worker_revisions", {}).get(attempt.agent_id)
+        != attempt.intent.get("revision_id")
+    ):
         raise HTTPException(404)
     roles = RoleRepository(db, org_id=org, workspace_id=ws)
     role = await roles.for_use(attempt.agent_id, actor, attempt.conversation_id)
@@ -173,7 +194,7 @@ async def resolve_operation(
     ):
         raise HTTPException(404)
     rev = await roles.revision(role.id, attempt.intent["revision_id"])
-    if rev.snapshot["connection_id"] != target:
+    if operation_target(rev) != target:
         raise HTTPException(404)
     supervisor = await roles.for_use(
         attempt.intent["superagent_id"], actor, attempt.conversation_id
@@ -184,30 +205,54 @@ async def resolve_operation(
     worker_key = role.source_agent_id if supervisor.source_agent_id else role.id
     if worker_key not in profile.snapshot["worker_ids"]:
         raise HTTPException(404)
-    return await connection_binding(db, role, actor, target)
+    return await worker_binding(db, role, actor, rev)
 
 
-async def connection_binding(
-    db: AsyncSession, role: AgentDefinition, actor: str, target: str
+def operation_target(revision: AgentRevision) -> str:
+    if "protocol" in revision.snapshot:
+        return revision.agent_id
+    return str(revision.snapshot["connection_id"])
+
+
+async def worker_binding(
+    db: AsyncSession, role: AgentDefinition, actor: str, revision: AgentRevision
 ) -> Binding:
     org, ws = role.org_id, role.workspace_id
-    try:
-        row = await Connections(db, org, None if role.source_agent_id else ws).authorized(
-            target, actor
-        )
-    except ValueError as exc:
-        raise HTTPException(404) from exc
-    credential = await CredentialRepository(db, org_id=org).lock(row.credential_id)
-    if not credential or credential.kind != "agent_adapter" or credential.name != row.id:
-        raise HTTPException(404)
-    data = row.settings
+    data = revision.snapshot
+    if "protocol" in data:
+        credential_id = data["credential_id"]
+        owner = role.source_agent_id or role.id
+        credential = await CredentialRepository(db, org_id=org).lock(credential_id)
+        if (
+            not credential
+            or credential.kind != "agent_adapter"
+            or not credential.name.startswith(f"{owner}:")
+            or credential.value_revision != data["credential_revision"]
+        ):
+            raise HTTPException(404)
+        kind = data["protocol"]
+    else:
+        try:
+            row = await Connections(db, org, None if role.source_agent_id else ws).authorized(
+                data["connection_id"], actor
+            )
+        except ValueError as exc:
+            raise HTTPException(404) from exc
+        credential_id = row.credential_id
+        credential = await CredentialRepository(db, org_id=org).lock(credential_id)
+        if not credential or credential.kind != "agent_adapter" or credential.name != row.id:
+            raise HTTPException(404)
+        data = row.settings
+        kind = data["kind"]
     return Binding(
+        org_id=org,
         agent_id=role.id,
+        revision_id=revision.id,
         workspace_id=ws,
         user_ids=[actor],
-        kind=data["kind"],
+        kind=kind,
         endpoint=data["endpoint"],
-        credential_id=row.credential_id,
+        credential_id=credential_id,
         timeout_seconds=data["timeout_seconds"],
         allow_attachment=data["allow_attachment"],
         settings=data,
@@ -231,7 +276,7 @@ def register(
         attempt_id=attempt.id,
         target=target,
         binding_hash=item.digest(revisions),
-        delivery={"revisions": revisions},
+        delivery={"revisions": revisions, "credential_id": item.credential_id},
         previous_id=previous.id if previous else None,
         remote_user=previous.remote_user if previous else attempt.id,
         remote_session=previous.remote_session if previous else None,
