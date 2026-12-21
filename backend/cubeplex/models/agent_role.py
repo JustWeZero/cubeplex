@@ -1,6 +1,6 @@
 from typing import Any, ClassVar
 
-from sqlalchemy import JSON, Column, ForeignKeyConstraint, Index, UniqueConstraint
+from sqlalchemy import JSON, Column, ForeignKey, ForeignKeyConstraint, Index, UniqueConstraint
 from sqlmodel import Field
 
 from cubeplex.models.mixins import CubeplexBase, OrgScopedMixin, org_scope_index
@@ -21,6 +21,10 @@ class OrganizationAgent(CubeplexBase, table=True):
 
     org_id: str = Field(foreign_key="organizations.id", index=True, ondelete="CASCADE")
     kind: str = Field(max_length=20)
+    credential_id: str | None = Field(
+        default=None,
+        sa_column=Column(ForeignKey("credentials.id", name="fk_organization_agents_credential")),
+    )
     draft_version: int = Field(default=1, sa_column_kwargs={"server_default": "1"})
     draft: dict[str, Any] = Field(sa_column=Column(JSON, nullable=False))
     active_revision_id: str | None = Field(default=None, max_length=20)
@@ -64,6 +68,10 @@ class AgentDefinition(CubeplexBase, OrgScopedMixin, table=True):
     )
     source_agent_id: str | None = Field(default=None, max_length=20)
 
+    credential_id: str | None = Field(
+        default=None,
+        sa_column=Column(ForeignKey("credentials.id", name="fk_agent_definitions_credential")),
+    )
     draft_version: int = Field(default=1, sa_column_kwargs={"server_default": "1"})
     draft: dict[str, Any] = Field(sa_column=Column(JSON, nullable=False))
     active_revision_id: str | None = Field(default=None, max_length=20)

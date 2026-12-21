@@ -3,10 +3,11 @@
 from typing import Annotated, Any, Literal, Self
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
+from cubeplex.credentials.dependencies import build_credential_service
 from cubeplex.credentials.encryption import EncryptionBackend
 from cubeplex.llm.direct import DirectModel, resolve_direct_model
 from cubeplex.models import ExecutionAttempt, Membership, Workspace
@@ -29,6 +30,7 @@ from cubeplex.services.agent_distribution import (
     invalidate_visibility,
 )
 from cubeplex.services.agent_env import validate_agent_env
+from cubeplex.services.external_connection import FieldDescriptions, Kind, validate
 from cubeplex.services.profile_resources import Resources
 
 Id = Annotated[str, Field(min_length=1, max_length=20)]
@@ -69,6 +71,29 @@ class External(Description):
     connection_id: Id
 
 
+class Specialist(Description):
+    protocol: Kind
+    endpoint: str
+    timeout_seconds: int = 20
+    ca_pem: str | None = None
+    input_mapping: dict[str, str] = {}
+    field_descriptions: FieldDescriptions = {}
+    remote_profile: str | None = None
+    allow_attachment: bool = False
+    api_key: SecretStr | None = Field(default=None, exclude=True, repr=False)
+
+    def settings(self) -> Data:
+        return validate(
+            {
+                "kind": self.protocol,
+                "name": self.name,
+                "description": self.description,
+                **self.model_dump(exclude=set(Description.model_fields) | {"protocol"}),
+            },
+            self.api_key,
+        )
+
+
 class Profile(Description):
     risk_rules: dict[str, Literal["read", "draft", "allow", "confirm", "deny"]] = {}
     dispatch_mode: Literal["autonomous", "summary_only"] = "summary_only"
@@ -82,11 +107,15 @@ class Profile(Description):
 
 
 Definition = AgentDefinition | OrganizationAgent
-Draft = External | Profile
+Draft = External | Specialist | Profile
 
 
 def draft_of(data: Data) -> Draft:
-    schema = External if "connection_id" in data else Profile
+    schema: type[Draft]
+    if "protocol" in data:
+        schema = Specialist
+    else:
+        schema = External if "connection_id" in data else Profile
     fields = {k: v for k, v in data.items() if k in schema.model_fields}
     if "mcp_identities" in data:
         fields["tools"] = [name for name in data["tools"] if name not in data["mcp_identities"]]
@@ -137,7 +166,26 @@ class Profiles:
             self.db.add(AgentPolicy(org_id=self.org, workspace_id=self.ws, agent_id=row.id))
         else:
             row = await self.sources.create(kind, draft.model_dump())
+        if isinstance(draft, Specialist):
+            await self.save_access(row, draft)
         return await self.save(row)
+
+    async def save_access(self, row: Definition, draft: Specialist) -> None:
+        settings = draft.settings()
+        if draft.api_key is None and row.credential_id:
+            if any(settings[k] != row.draft[k] for k in ("endpoint", "ca_pem")):
+                raise HTTPException(422, "Supply a key when changing destination or trust")
+            return
+        token = draft.api_key.get_secret_value() if draft.api_key else ""
+        if not token and draft.protocol != "a2a":
+            raise HTTPException(422, "Supply a key for this protocol")
+        vault = build_credential_service(
+            self.db, self.backend, org_id=self.org, actor_user_id=self.actor
+        )
+        # Published revisions can still depend on the previous credential.
+        row.credential_id = await vault.stage_create(
+            kind="agent_adapter", name=f"{row.id}:{row.draft_version}", plaintext=token
+        )
 
     async def history(
         self, row: Definition
@@ -219,14 +267,18 @@ class Profiles:
 
     async def edit(self, row: Definition, body: Draft, expected: str | None) -> Data:
         self.check_version(row, expected)
-        if isinstance(body, External) != (row.kind == "external"):
+        if isinstance(body, (External, Specialist)) != (row.kind == "external"):
             raise HTTPException(422, "Wrong agent kind")
         if isinstance(body, Profile) and "dispatch_mode" not in body.model_fields_set:
             body.dispatch_mode = row.draft.get("dispatch_mode", "summary_only")
         if isinstance(body, Profile) and "risk_rules" not in body.model_fields_set:
             body.risk_rules = row.draft.get("risk_rules", {})
-        row.draft = body.model_dump()
+        if row.draft.get("protocol") != getattr(body, "protocol", None):
+            raise HTTPException(422, "Protocol is fixed at creation")
         row.draft_version += 1
+        if isinstance(body, Specialist):
+            await self.save_access(row, body)
+        row.draft = body.model_dump()
         return await self.save(row)
 
     async def save(self, row: Definition) -> Data:
@@ -245,6 +297,8 @@ class Profiles:
                 draft.connection_id, self.actor if self.ws else None, lock=self.lock_connections
             )
             return data
+        if isinstance(draft, Specialist):
+            raise ValueError("Verify the specialist before publishing")
         if not draft.model:
             raise ValueError("Select a verified model")
         model = await resolve_direct_model(self.db, self.org, self.backend, draft.model)

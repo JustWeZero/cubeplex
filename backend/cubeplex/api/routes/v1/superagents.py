@@ -6,6 +6,7 @@ from fastapi import APIRouter, Body, Depends, Header, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
+from cubeplex.api.routes.v1._connection_validation import ConnectionRoute
 from cubeplex.auth.context import RequestContext
 from cubeplex.auth.dependencies import (
     require_admin,
@@ -25,12 +26,14 @@ from cubeplex.services.agent_profiles import (
     Policy,
     Profile,
     Profiles,
+    Specialist,
     draft_of,
 )
 from cubeplex.services.profile_distribution import Confirm, Target, distribution
 from cubeplex.services.supervisor_trials import TrialMessage, Trials
 
 router = APIRouter(tags=["superagents"])
+draft_routes = APIRouter(route_class=ConnectionRoute)
 Session = Annotated[AsyncSession, Depends(get_session)]
 Backend = Annotated[EncryptionBackend, Depends(get_encryption_backend)]
 Member = Annotated[RequestContext, Depends(require_member)]
@@ -102,7 +105,7 @@ def organization_routes(path: str, kinds: tuple[str, ...]) -> None:
     async def details(s: Org, row: Source) -> Data:
         return await s.managed(row)
 
-    @router.put(path + "/{agent_id}/draft")
+    @draft_routes.put(path + "/{agent_id}/draft")
     async def edit(s: Org, row: Source, body: Draft, expected: Match = None) -> Data:
         return await s.edit(row, body, expected)
 
@@ -145,9 +148,11 @@ async def create_supervisor(s: Org, body: Profile) -> Data:
     return await s.create("supervisor", body)
 
 
-@router.post("/admin/agents")
+@draft_routes.post("/admin/agents")
 async def create_worker(s: Org, body: Draft) -> Data:
-    return await s.create("external" if isinstance(body, External) else "native", body)
+    return await s.create(
+        "external" if isinstance(body, (External, Specialist)) else "native", body
+    )
 
 
 @router.post(W)
@@ -155,8 +160,8 @@ async def create_private(ctx: Admin, s: Local, body: Profile) -> Data:
     return await s.create("supervisor", body)
 
 
-@router.post(E)
-async def create_external(ctx: Admin, s: Local, body: External) -> Data:
+@draft_routes.post(E)
+async def create_external(ctx: Admin, s: Local, body: External | Specialist) -> Data:
     return await s.create("external", body)
 
 
@@ -256,6 +261,8 @@ def workspace_routes(path: str, kind: str) -> None:
             raise HTTPException(404)
         revision = await s.roles.revision(row.id, row.active_revision_id)
         draft = draft_of(revision.snapshot)
+        if isinstance(draft, Specialist):
+            raise HTTPException(422, "Supply private credentials")
         if isinstance(draft, External):
             if not connection_id:
                 raise HTTPException(422, "Choose a private connection")
@@ -284,7 +291,7 @@ def workspace_routes(path: str, kind: str) -> None:
         await s.db.commit()
         return info
 
-    @router.put(path + "/{agent_id}/draft")
+    @draft_routes.put(path + "/{agent_id}/draft")
     async def edit(s: Local, row: Private, body: Draft, expected: Match = None) -> Data:
         return await s.edit(row, body, expected)
 
@@ -309,6 +316,7 @@ def workspace_routes(path: str, kind: str) -> None:
 
 workspace_routes(W, "supervisor")
 workspace_routes(E, "external")
+router.include_router(draft_routes)
 
 
 @router.put(W + "/{agent_id}/default")
