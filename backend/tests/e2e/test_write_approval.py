@@ -143,6 +143,10 @@ async def test_write_requires_current_consent(
     async with session_factory.begin() as db:
         repo = ExecutionAttemptRepository(db)
         cmd = await repo.reserve(child["attempt_id"])
+        if case == "revoke":
+            attempt = await db.get(ExecutionAttempt, child["attempt_id"])
+            assert attempt and attempt.status == "cancelled" and cmd is None
+            return
         assert cmd
         resumed = await repo.claim(cmd)
         assert resumed

@@ -65,14 +65,17 @@ async def test_explicit_external_admission(
 
     import respx
 
+    from cubeplex.models import ExecutionAttempt
     from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
     from cubeplex.workers.step import execute_step
 
-    await publish_specialist(admin, specialist, policy={"enabled": False})
-    with respx.mock(assert_all_called=False) as network:
-        await execute_step(await claim_external(session_factory, task))
-        assert not network.calls
-    assert (await member.get(status)).json()["state"] == "denied"
+    async def revoke_before_dispatch(attempt_id: str) -> None:
+        await publish_specialist(admin, specialist, policy={"enabled": False})
+        async with session_factory() as db:
+            attempt = await db.get(ExecutionAttempt, attempt_id)
+            assert attempt and attempt.status == "cancelled"
+
+    await revoke_before_dispatch(task["attempt_id"])
 
     from cubeplex.workers.files import Publish, Read, file_tools, mutate
 
@@ -367,10 +370,7 @@ async def test_explicit_external_admission(
 
     revoked = await member.post(url, json={**body, "client_message_id": "revoked"})
     assert revoked.is_success
-    await publish_specialist(admin, specialist, policy={"enabled": False})
-    with respx.mock(assert_all_called=False) as network:
-        await execute_step(await claim_external(session_factory, revoked.json()))
-        assert not network.calls
+    await revoke_before_dispatch(revoked.json()["attempt_id"])
 
 
 @pytest.mark.parametrize("missing_task", [False, True, "recover"])
