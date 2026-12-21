@@ -194,6 +194,8 @@
     "saveConnection": "保存连接",
     "ca": "私有 CA 证书（PEM）",
     "testConnection": "测试连接",
+    "saveAndCheck": "保存并测试",
+    "duplicateSpecialist": "当前范围内已有 Dify 专员使用相同的地址和密钥。你仍可继续发布。",
     "unchecked": "尚未检查",
     "checked": "检查通过",
     "disabled": "已停用",

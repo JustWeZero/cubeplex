@@ -194,6 +194,8 @@
     "saveConnection": "Save connection",
     "ca": "Private CA certificate (PEM)",
     "testConnection": "Test connection",
+    "saveAndCheck": "Save and test",
+    "duplicateSpecialist": "Another Dify Worker here uses the same URL and key. You can still publish.",
     "unchecked": "Not checked",
     "checked": "Check passed",
     "disabled": "Disabled",

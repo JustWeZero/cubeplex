@@ -22,6 +22,7 @@ import { SectionHeader } from '@/components/shared/SectionHeader'
 import { ConnectionEditor, type Connection, checkLabel } from './ConnectionEditor'
 import { Distribution } from './Distribution'
 import { CandidateBoard, PublishedCandidates } from './CandidateBoard'
+import { SpecialistEditor, SpecialistStatus } from './SpecialistEditor'
 import { AudienceFields, audience, ProfileEditor, selectClass, type Option } from './ProfileEditor'
 
 type Selection = { id?: string; edit?: boolean }
@@ -377,6 +378,14 @@ function CatalogView(props: CatalogProps) {
           run={run}
           open={(key) => (key ? open(key) : router.push(base))}
         />
+      ) : kind === 'external' && edit && manage && (create || row?.draft?.protocol) ? (
+        <SpecialistEditor
+          path={root + props.endpoint(kind)}
+          record={row}
+          run={run}
+          refresh={() => void mutate()}
+          open={open}
+        />
       ) : kind && edit && manage && !native && (create || row?.draft) ? (
         <ProfileEditor
           root={root}
@@ -416,6 +425,7 @@ function CatalogView(props: CatalogProps) {
           <h2 className="text-lg font-semibold">{row.name}</h2>
           <p className="text-muted-foreground">{status(row)}</p>
           <p>{row.draft?.description ?? row.description}</p>
+          {row.draft?.protocol && <SpecialistStatus record={row} />}
           {kind === 'supervisor' &&
             (row.draft ? (
               <CandidateBoard workers={workers} ids={row.draft.worker_ids ?? []} name={row.name} />
@@ -469,7 +479,11 @@ function CatalogView(props: CatalogProps) {
                   {t('notes')}
                   <Input name="notes" maxLength={2000} />
                 </label>
-                <Button>{t('publish')}</Button>
+                <Button
+                  disabled={!!row.draft.protocol && (!row.last_check || !!row.last_check.error)}
+                >
+                  {t('publish')}
+                </Button>
               </form>
               {row.revisions?.map((r) => (
                 <div className="grid gap-2 border-t pt-3" key={r.id}>
