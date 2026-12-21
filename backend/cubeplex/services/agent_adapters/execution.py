@@ -23,6 +23,7 @@ from cubeplex.services.credential import CredentialService
 from cubeplex.services.orchestration.file_content import LIMIT, validate
 from cubeplex.services.orchestration.files import authorized_version, record_transfer
 from cubeplex.services.orchestration.tasks import TaskScope
+from cubeplex.streams import worker_fragments
 from cubeplex.utils.time import utc_isoformat
 
 from . import a2a, cancel, dify, hermes, probe
@@ -337,6 +338,17 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                             output = await hermes.execute(client, run)
                         elif item.kind == "a2a":
                             output = await a2a.execute(client, run)
+                        elif item.kind == "agent":
+                            async with worker_fragments.cache() as cache:
+
+                                async def publish(text: str, replace: bool) -> None:
+                                    if not await worker_fragments.publish(
+                                        cache, attempt.id, text, replace=replace
+                                    ):
+                                        run.on_answer = None
+
+                                run.on_answer = publish
+                                output = await dify.execute(client, item.kind, run)
                         else:
                             output = await dify.execute(client, item.kind, run)
                         break

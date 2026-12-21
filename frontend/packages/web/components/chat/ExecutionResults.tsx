@@ -184,7 +184,15 @@ function FileVersion({ client, url, label }: { client: ApiClient; url: string; l
   )
 }
 
-export function TaskResult({ client, task }: { client: ApiClient; task: ExecutionTask }) {
+export function TaskResult({
+  client,
+  task,
+  answerOnly,
+}: {
+  client: ApiClient
+  task: ExecutionTask
+  answerOnly?: boolean
+}) {
   const t = useTranslations('executionTasks')
   const result = useRead<Result>(client, '/api/v1/results/' + encodeURIComponent(task.result_ref!))
   if (result === undefined) return <p>{t('loading')}</p>
@@ -195,6 +203,7 @@ export function TaskResult({ client, task }: { client: ApiClient; task: Executio
     result.producer.attempt_id !== task.attempt_id
   )
     return <p>{t('unavailable')}</p>
+  if (answerOnly) return renderData(result)
   return (
     <section className="space-y-1 border-t py-2 text-foreground">
       <strong>{task.goal}</strong>

@@ -339,6 +339,48 @@ it('keeps completed cards out of later pages until the original turn is loaded',
   expect(page.detached).toEqual([[current]])
 })
 
+it('keeps the live answer on the current external root until the committed result arrives', () => {
+  const root = { ...task('calc'), external: true }
+  const view = (status: 'running' | 'completed') => (
+    <NextIntlClientProvider locale="en" messages={en}>
+      <ExecutionCard
+        conversationId="direct"
+        tasks={[{ ...root, status, result: status === 'completed' ? 'final' : null }]}
+        activeRuns={[
+          { ...root, attempt_id: 'prior', text: 'stale' },
+          { ...task('child'), text: 'child answer' },
+          { ...root, text: 'draft' },
+        ]}
+        receipts={new Set()}
+        onDetails={vi.fn()}
+      />
+    </NextIntlClientProvider>
+  )
+  const card = render(view('running'))
+  expect(screen.getByText('draft')).toBeTruthy()
+  card.rerender(view('completed'))
+  expect(screen.getByText('final')).toBeTruthy()
+  expect(screen.queryByText('draft')).toBeNull()
+})
+
+it('restores the referenced answer after a long external response', async () => {
+  const root = { ...task('calc'), external: true, status: 'completed' as const, result_ref: 'r' }
+  const data = 'long answer'.repeat(400)
+  vi.stubGlobal('fetch', async () => Response.json({ result_id: 'r', producer: root, data }))
+  render(
+    <NextIntlClientProvider locale="en" messages={en}>
+      <ExecutionCard
+        workspaceId="ws"
+        conversationId="direct"
+        tasks={[root]}
+        receipts={new Set()}
+        onDetails={vi.fn()}
+      />
+    </NextIntlClientProvider>,
+  )
+  expect(await screen.findByText(data)).toBeTruthy()
+})
+
 it('shows external root results when collapsed and leaves native replies to chat', () => {
   const view = (external: boolean) => (
     <NextIntlClientProvider locale="en" messages={en}>

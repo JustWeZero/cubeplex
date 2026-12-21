@@ -20,6 +20,57 @@ def stream(*events: dict[str, Any]) -> httpx.AsyncClient:
     return httpx.AsyncClient(base_url="https://service/v1", transport=httpx.MockTransport(respond))
 
 
+@pytest.mark.parametrize("end", ["message_end", "error", "disconnect", "empty", "incomplete"])
+async def test_agent_stream_replaces_visible_text_before_end(end: str) -> None:
+    updates: list[tuple[str, bool]] = []
+
+    async def publish(text: str, replace: bool) -> None:
+        updates.append((text, replace))
+
+    class Segments(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b'data: {"event":"agent_message","answer":"one<thi'
+            yield b'nk>secret</th"}\r\n\r\n'
+            assert updates == [("one", False)]
+            yield b'data: {"event":"agent_message","answer":"ink> two<think>hidden"}\n\n'
+            yield b'data: {"event":"message","answer":"<think>private</think>three"}\n\n'
+            yield b'data: {"event":"message_replace","answer":"four<thi"}\n\n'
+            yield b'data: {"event":"agent_message","answer":"nk>private</think>!"}\n\n'
+            assert updates == [
+                ("one", False),
+                (" two", False),
+                ("three", True),
+                ("four", True),
+                ("!", False),
+            ]
+            if end == "disconnect":
+                return
+            if end == "error":
+                yield b'data: {"event":"error"}\n\n'
+                return
+            if end == "empty":
+                yield b'data: {"event":"message_replace","answer":""}\n\n'
+                assert updates[-1] == ("", True)
+            if end == "incomplete":
+                yield b'data: {"event":"agent_message","answer":"<think>unfinished"}\n\n'
+            yield b'data: {"event":"message_end","conversation_id":"session"}\n\n'
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Segments())
+
+    async with httpx.AsyncClient(
+        base_url="https://service/v1", transport=httpx.MockTransport(respond)
+    ) as client:
+        run = Run("query", "op", on_answer=publish)
+        if end == "message_end":
+            assert await dify.execute(client, "agent", run) == "four!"
+            assert run.session == "session"
+        else:
+            with pytest.raises(Rejected if end == "error" else ValueError):
+                await dify.execute(client, "agent", run)
+            assert run.session is None
+
+
 async def test_agent_closing_message_replaces_streamed_fragments() -> None:
     async with stream(
         {"event": "agent_message", "answer": "hel"},
