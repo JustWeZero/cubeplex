@@ -2,10 +2,14 @@
 
 from collections.abc import Sequence
 
+from fastapi import HTTPException
 from sqlalchemy import delete, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
+from cubeplex.credentials.dependencies import build_credential_service
+from cubeplex.credentials.encryption import EncryptionBackend
+from cubeplex.credentials.exceptions import CredentialInUseError
 from cubeplex.models.agent_role import AgentDefinition, AgentInstance, AgentPolicy, AgentRevision
 from cubeplex.models.background_task import BackgroundTask, BackgroundTaskEvent
 from cubeplex.models.conversation import Conversation
@@ -22,6 +26,7 @@ from cubeplex.models.user_sandbox import UserSandbox
 async def purge_workspace_execution_state(
     session: AsyncSession,
     *,
+    backend: EncryptionBackend,
     workspace_id: str,
 ) -> None:
     """Delete one workspace's lifecycle rows only after cleanup is terminal."""
@@ -32,6 +37,18 @@ async def purge_workspace_execution_state(
         )"""),
         {"ws": workspace_id},
     )
+    # Organization keys belong to the source, even after the last workspace is removed.
+    owners = (
+        await session.execute(
+            select(col(AgentDefinition.org_id), col(AgentDefinition.id))
+            .where(
+                col(AgentDefinition.workspace_id) == workspace_id,
+                col(AgentDefinition.kind) == "external",
+                col(AgentDefinition.source_agent_id).is_(None),
+            )
+            .with_for_update()
+        )
+    ).all()
     for model in (
         ExecutionDispatch,
         ExecutionAttempt,
@@ -50,17 +67,24 @@ async def purge_workspace_execution_state(
         ConversationExecutionAdmission,
     ):
         await session.execute(delete(model).where(col(model.workspace_id) == workspace_id))
+    for org_id, agent_id in owners:
+        vault = build_credential_service(session, backend, org_id=org_id, actor_user_id=None)
+        try:
+            await vault.stage_delete_specialist_keys(agent_id)
+        except CredentialInUseError:
+            raise HTTPException(409, "Specialist credentials are in use") from None
 
 
 async def purge_user_execution_state(
     session: AsyncSession,
     *,
+    backend: EncryptionBackend,
     user_id: str,
     extra_workspace_ids: Sequence[str] = (),
 ) -> None:
     """Delete actor-owned work and all work in conversations or sandboxes the account owns."""
     for workspace_id in extra_workspace_ids:
-        await purge_workspace_execution_state(session, workspace_id=workspace_id)
+        await purge_workspace_execution_state(session, workspace_id=workspace_id, backend=backend)
     owned_conversation_ids = select(col(Conversation.id)).where(
         col(Conversation.creator_user_id) == user_id
     )

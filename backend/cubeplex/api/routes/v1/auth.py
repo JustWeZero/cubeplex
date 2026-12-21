@@ -813,6 +813,7 @@ async def delete_account(
         session,
         user_id=user.id,
         extra_workspace_ids=sole_member_ws_ids,
+        backend=request.app.state.encryption_backend,
     )
 
     # Break bidirectional FK between user_sandboxes and user_sandbox_sync_events
