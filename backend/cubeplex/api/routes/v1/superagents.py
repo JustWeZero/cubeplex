@@ -111,7 +111,7 @@ def organization_routes(path: str, kinds: tuple[str, ...]) -> None:
 
     @router.post(path + "/{agent_id}/preview")
     async def preview(s: Org, row: Source) -> Data:
-        return await s.checked(row, draft_of(row.draft))
+        return await s.preview(row)
 
     @router.post(path + "/{agent_id}/publish")
     async def publish(
@@ -313,7 +313,7 @@ def workspace_routes(path: str, kind: str) -> None:
 
     @router.post(path + "/{agent_id}/preview")
     async def preview(s: Local, row: Private) -> Data:
-        return await s.checked(row, draft_of(row.draft))
+        return await s.preview(row)
 
     @router.post(path + "/{agent_id}/revisions/{revision_id}/restore")
     async def restore(s: Local, row: Private, revision_id: str, expected: Match = None) -> Data:

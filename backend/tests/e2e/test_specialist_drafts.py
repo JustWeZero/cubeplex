@@ -2,6 +2,7 @@ import pytest
 import respx
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from cubeplex.models import Credential
 from cubeplex.models.agent_role import AgentDefinition, AgentRevision, OrganizationAgent
 from tests.e2e.external_fixtures import Clients
 
@@ -76,6 +77,8 @@ async def test_workspace_specialist_release(
         network.get(endpoint + "/parameters").respond(json={"user_input_form": []})
         checked = (await admin.post(item + "/check")).json()
         assert checked["last_check"]["capabilities"]["mode"] == "workflow"
+        preview = await admin.post(item + "/preview")
+        assert preview.is_success and "credential_id" not in preview.json()
         live = (await admin.post(item + "/publish")).json()["active_revision_id"]
         change = await admin.put(item + "/draft", json={**body, "api_key": "secret2"})
         assert not change.json()["duplicate"] and change.json()["last_check"] is None
@@ -91,3 +94,10 @@ async def test_workspace_specialist_release(
         assert (await admin.post(item + f"/revisions/{live}/restore")).is_success
         await admin.post(item + "/check")
         assert info.calls.last.request.headers["Authorization"] == "Bearer secret1"
+        async with session_factory.begin() as db:
+            credential = await db.get(Credential, v1.snapshot["credential_id"])
+            assert credential
+            credential.value_revision += 1
+        assert (await admin.post(item + "/publish")).status_code == 422
+        assert (await admin.post(item + f"/revisions/{live}/restore")).status_code == 422
+        assert (await member.get(item)).json()["active_revision_id"] == updated

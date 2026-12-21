@@ -575,6 +575,12 @@ class Profiles:
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
+    async def preview(self, row: Definition) -> Data:
+        data = await self.checked(row, draft_of(row.draft))
+        data.pop("credential_id", None)
+        data.pop("credential_revision", None)
+        return data
+
     async def publish(
         self, row: Definition, notes: str = "", version_name: str = "", expected: str | None = None
     ) -> Data:
