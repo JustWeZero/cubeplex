@@ -65,7 +65,45 @@ export interface Audience {
   allowed_user_ids: string[]
 }
 export type ProfileKind = 'supervisor' | 'native' | 'external'
+export const protocols = {
+  workflow: 'Dify Workflow',
+  chatflow: 'Dify Chatflow',
+  agent: 'Dify Agent',
+  hermes: 'Hermes',
+  a2a: 'A2A',
+}
+interface Field {
+  variable: string
+  label?: string
+  required?: boolean
+  max_length?: number
+  options?: string[]
+}
+export interface SpecialistCheck {
+  checked_at: string
+  error:
+    | 'authentication_failed'
+    | 'forbidden_address'
+    | 'redirect_refused'
+    | 'http_error'
+    | 'connection_failed'
+    | 'incompatible'
+    | null
+  capabilities: {
+    form_changes?: Record<string, 'added' | 'removed' | 'changed'>
+    profile_verified?: boolean
+    user_input_form?: Record<string, Field>[]
+  }
+}
 export interface ProfileDraft {
+  protocol?: keyof typeof protocols
+  endpoint?: string
+  api_key?: string
+  ca_pem?: string | null
+  remote_profile?: string | null
+  timeout_seconds?: number
+  input_mapping?: Record<string, string>
+  field_descriptions?: Record<string, string>
   dispatch_mode?: 'autonomous' | 'summary_only'
   name: string
   description: string
@@ -83,6 +121,10 @@ export interface ProfileDraft {
   policy: Audience
 }
 export interface ProfileRecord {
+  protocol?: ProfileDraft['protocol']
+  endpoint?: string
+  last_check?: SpecialistCheck | null
+  duplicate?: boolean
   id: string
   kind: ProfileKind
   name: string

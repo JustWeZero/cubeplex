@@ -27,8 +27,15 @@ class Confirm(Target):
     confirmed_ids: list[Id] = []
 
 
-async def check_references(s: Profiles, owner: str, data: Data, resources: Resources) -> Data:
+async def check_references(
+    s: Profiles, owner: OrganizationAgent, data: Data, resources: Resources
+) -> Data:
     evidence: Data = {}
+    if data.get("protocol"):
+        try:
+            await s.specialist_token(owner, data)
+        except ValueError:
+            resources.invalid.add(owner.id)
     if key := data.get("connection_id"):
         pair = (
             await s.db.execute(
@@ -65,7 +72,7 @@ async def check_references(s: Profiles, owner: str, data: Data, resources: Resou
             .join(AgentEnv, col(AgentEnv.credential_id) == Credential.id)
             .where(
                 AgentEnv.org_id == s.org,
-                AgentEnv.source_id == owner,
+                AgentEnv.source_id == owner.id,
                 AgentEnv.id == entry,
                 Credential.org_id == s.org,
             )
@@ -100,14 +107,14 @@ async def distribution(s: Profiles, row: OrganizationAgent, target: Target) -> D
     workers = []
     resources = Resources(s.db, s.org)
     await resources.load(snapshot)
-    evidence = [await check_references(s, row.id, snapshot, resources)]
+    evidence = [await check_references(s, row, snapshot, resources)]
     for key in sorted(snapshot.get("worker_ids", [])):
         worker = await s.sources.locked(key)
         workers.append(worker)
         if worker.active_revision_id:
             version = (await s.history(worker))[0].snapshot
             await resources.load(version)
-            evidence.append(await check_references(s, key, version, resources))
+            evidence.append(await check_references(s, worker, version, resources))
         for ws, deps in plan.items():
             status = (
                 "satisfied"

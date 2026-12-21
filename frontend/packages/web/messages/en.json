@@ -298,6 +298,9 @@
     "restore": "Restore to draft",
     "readonly": "The organization manages this definition. Local access can only narrow its audience.",
     "restrict": "Save local restrictions",
+    "copyDestination": "Check the destination before copying. The {protocol} copy will use {endpoint}.",
+    "privateKey": "Private API key",
+    "optionalPrivateKey": "Private API key (optional for anonymous A2A)",
     "copy": "Copy to private draft"
   },
   "sidebar": {

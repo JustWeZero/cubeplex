@@ -228,13 +228,15 @@ API 调用方可以向 `POST /api/v1/ws/{workspace_id}/tasks/{root_task_id}/inpu
 空间管理员可 PUT `/superagents/{id}/default` 选择可用的默认助手，PUT `/superagents/{id}/policy` 停用分发的助手或缩小成员范围。组织更新保留本地限制。POST `/superagents/{id}/copy` 创建独立私有草稿。发布前检查 Worker 绑定，添加私有变量并核对成员范围。副本不继承凭据。如果 `available` 为假，请检查当前授权、模型验证和个人连接。
 
 
-对于分发的原生 Worker，可 PUT `/agents/{id}/restriction` 缩小范围，或 POST `/agents/{id}/copy?model_id=...` 并指定空间内有效的模型预设。外部 Worker 使用 PUT `/external-workers/{id}/policy`，或 POST `/external-workers/{id}/copy?connection_id=...` 并指定已启用的私有连接。停用必需的 Worker 后，该空间内使用它的所有助手都将不可用。恢复访问前，这些助手的 `GET /superagents/{id}/workers` 接口返回 404。
+对于分发的原生 Worker，可 PUT `/agents/{id}/restriction` 缩小范围，或 POST `/agents/{id}/copy?model_id=...` 并指定空间内有效的模型预设。外部 Worker 使用 PUT `/external-workers/{id}/policy` 收窄权限。停用必需的 Worker 后，该空间内使用它的所有助手都将不可用。恢复访问前，这些助手的 `GET /superagents/{id}/workers` 接口返回 404。
+
+组织管理员保存外部专员后，用 POST `/api/v1/admin/agents/{id}/check` 检测草稿，检测通过后发布并分发。接收方使用组织维护的凭据，无法读取密钥或修改源配置。工作空间管理员可从 `GET /external-workers/manage` 确认目标地址，再向 `POST /external-workers/{id}/copy` 提交 JSON，填写工作空间条目的 `active_revision_id` 作为 `revision_id`，并提供自己的 `api_key`（匿名 A2A 可省略）。若返回 409，请刷新并再次确认目标地址。副本是独立草稿，不继承密钥或检测结果。撤销分发后，该空间不能再调用组织专员，私有副本不受影响。
 
 ## 在浏览器中管理智能体
 
 从组织管理打开**智能体中心**（`/admin/agents`）。创建 SuperAgent 或 Worker，保存草稿，填写修订说明后发布。发布新版会更新已接收该定义的空间。可预览分发到指定空间或全部现有和未来空间的变更。确认前核对撤回范围和各项依赖，先修复不可用的依赖。**恢复为草稿**不改变线上版本。
 
-在工作空间打开**智能体中心**（`/w/{workspace_id}/agents`）。管理员可将可用的 SuperAgent 设为默认。对组织来源的智能体，可在本空间停用、按用户 ID 收窄权限，或选择**复制为私有草稿**。外部 Worker 需选择私有连接，原生 Worker 需选择空间模型预设。检查草稿和成员范围后独立发布副本。成员只看到获准资源。组织管理员通过**模型管理**进入服务商管理，其他用户看到已验证的模型。**开发者文档**打开 `/docs/guide`。
+在工作空间打开**智能体中心**（`/w/{workspace_id}/agents`）。管理员可将可用的 SuperAgent 设为默认。对组织来源的智能体，可在本空间停用、按用户 ID 收窄权限，或选择**复制为私有草稿**。外部专员需核对地址，按协议提供私有密钥并重新检测，原生 Worker 需选择空间模型预设。检查草稿和成员范围后独立发布副本。成员只看到获准资源。组织管理员通过**模型管理**进入服务商管理，其他用户看到已验证的模型。**开发者文档**打开 `/docs/guide`。
 
 <!-- 待补截图。使用示例数据展示分发预览和工作空间中的复制操作。 -->
 
