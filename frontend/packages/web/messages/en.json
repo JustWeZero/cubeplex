@@ -239,6 +239,7 @@
     "dropHint": "Drag a Worker here or use Add.",
     "workerInputs": "Inputs",
     "workerOutputs": "Outputs",
+    "allowTaskFiles": "Allow the supervisor to send authorized task files to this Agent",
     "legacyAgent": "Legacy agent-chat is unsupported. Publish a new Dify Agent.",
     "agentModeMismatch": "The selected Dify app is not in agent mode. Check the app key.",
     "agentUnavailable": "Cannot read the published Dify Agent. Check publication and API access.",

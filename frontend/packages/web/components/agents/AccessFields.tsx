@@ -47,6 +47,7 @@ export function useAccess(c?: Access) {
       timeout_seconds: Number(value('timeout')),
       ca_pem: ca.trim() || null,
       remote_profile: value('remote') || null,
+      ...(kind === 'agent' ? { allow_attachment: form.has('allowAttachment') } : {}),
       input_mapping: mapping,
       field_descriptions: checked
         ? fields.length
@@ -87,6 +88,12 @@ export function useAccess(c?: Access) {
         {t('description')}
         <Textarea name="description" maxLength={2000} defaultValue={c?.description} />
       </label>
+      {kind === 'agent' && (
+        <label className="flex items-center gap-2">
+          <input type="checkbox" name="allowAttachment" defaultChecked={c?.allow_attachment} />
+          {t('allowTaskFiles')}
+        </label>
+      )}
       {kind === 'hermes' && (
         <>
           <label>

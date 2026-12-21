@@ -98,6 +98,7 @@ export interface ProfileDraft {
   protocol?: keyof typeof protocols
   endpoint?: string
   api_key?: string
+  allow_attachment?: boolean
   ca_pem?: string | null
   remote_profile?: string | null
   timeout_seconds?: number

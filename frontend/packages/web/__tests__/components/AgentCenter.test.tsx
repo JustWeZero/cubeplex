@@ -256,6 +256,40 @@ it('pins an installed Skill version and distinguishes same-named MCP tools', asy
   )
 })
 
+it('requires an explicit grant before delegating task files to a Dify Agent', async () => {
+  const { SpecialistEditor } = await import('@/components/agents/SpecialistEditor')
+  const writes: unknown[] = []
+  vi.stubGlobal('fetch', async (_: string, init: RequestInit) => {
+    writes.push(JSON.parse(String(init.body)))
+    return Response.json({ id: 'saved' })
+  })
+  render(
+    <NextIntlClientProvider locale="en" messages={en}>
+      <SpecialistEditor
+        path="/api/v1/admin/agents"
+        refresh={vi.fn()}
+        run={(f) => void f()}
+        open={vi.fn()}
+      />
+    </NextIntlClientProvider>,
+  )
+  fireEvent.change(screen.getByLabelText(en.agentCenter.name), { target: { value: 'Assistant' } })
+  fireEvent.change(screen.getByLabelText(en.agentCenter.endpoint), {
+    target: { value: 'http://127.0.0.1:9999' },
+  })
+  fireEvent.change(screen.getByLabelText(en.agentCenter.protocol), { target: { value: 'agent' } })
+  fireEvent.change(screen.getByLabelText(en.agentCenter.secret), { target: { value: 'test' } })
+  const grant = screen.getByLabelText(en.agentCenter.allowTaskFiles) as HTMLInputElement
+  expect(grant.checked).toBe(false)
+  fireEvent.click(grant)
+  fireEvent.click(screen.getByText(en.agentCenter.save))
+  await waitFor(() =>
+    expect(writes).toEqual([
+      expect.objectContaining({ protocol: 'agent', allow_attachment: true }),
+    ]),
+  )
+})
+
 it('only submits a new specialist without a key for A2A', async () => {
   const { SpecialistEditor } = await import('@/components/agents/SpecialistEditor')
   const writes: unknown[] = []

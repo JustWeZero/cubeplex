@@ -98,7 +98,7 @@ export function SpecialistEditor({
       className="grid min-w-0 gap-4"
       onChange={(e) => {
         if (
-          ['secret', 'endpoint', 'timeout', 'remote', 'ca'].includes(
+          ['secret', 'endpoint', 'timeout', 'remote', 'ca', 'allowAttachment'].includes(
             e.target.getAttribute('name') ?? '',
           )
         )

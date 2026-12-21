@@ -262,7 +262,7 @@ A2A 入站默认关闭。工作空间管理员可为私有原生 Worker 调用 `
 
 向主智能体任务一次上传多个同名文件时，系统按消息中的顺序分配版本。委派时用 `attachment` 中的 `file_id` 和 `version` 指定固定版本。具备 `read_file` 工具的原生 Worker 可以读取文本和图片。文件操作记录列出接收方，`expected_version` 表示传递的版本。
 
-使用 A2A 时需要启用 `allow_attachment`。HTTP+JSON 要求能力卡同时声明 `text/plain` 和文件的 MIME 类型。原件上限为 1 MiB，支持 UTF-8 纯文本、Markdown、CSV、PNG、JPEG、WebP、GIF、PDF、DOCX、XLSX 和 PPTX。图片最多 2500 万像素。JSON-RPC 仅接受文本。如果纯文本足以完成任务，可在显式外发请求中设置 `accept_extracted_text: true`，允许在原件不受支持时从纯文本、Markdown 或 CSV 提取 UTF-8 文本并标明来源。外部状态中的 `attachment_delivery.mode` 记录 `original` 或 `extracted_text`。出现 `attachment_unsupported` 时，请补充支持的文件或粘贴必要信息。发送前会再次核验权限。
+使用 A2A 时需要勾选**允许主管将已授权的任务文件发送给此 Agent**（`allow_attachment`）。HTTP+JSON 要求能力卡同时声明 `text/plain` 和文件的 MIME 类型。原件上限为 1 MiB，支持 UTF-8 纯文本、Markdown、CSV、PNG、JPEG、WebP、GIF、PDF、DOCX、XLSX 和 PPTX。图片最多 2500 万像素。JSON-RPC 仅接受文本。如果纯文本足以完成任务，可在显式外发请求中设置 `accept_extracted_text: true`，允许在原件不受支持时从纯文本、Markdown 或 CSV 提取 UTF-8 文本并标明来源。外部状态中的 `attachment_delivery.mode` 记录 `original` 或 `extracted_text`。出现 `attachment_unsupported` 时，请补充支持的文件或粘贴必要信息。发送前会再次核验权限。
 
 续聊 Dify 或 A2A 会话时，Worker 会核对原会话和响应中的标识。若标识冲突或最终答复缺失原会话标识，Worker 会保留原绑定，报告 `unknown`，并停止发布成果。
 

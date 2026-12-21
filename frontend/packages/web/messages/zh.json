@@ -239,6 +239,7 @@
     "dropHint": "拖入执行智能体，或点击添加。",
     "workerInputs": "输入",
     "workerOutputs": "输出",
+    "allowTaskFiles": "允许主管将已授权的任务文件发送给此 Agent",
     "legacyAgent": "不支持旧版 agent-chat，请发布新版 Dify Agent。",
     "agentModeMismatch": "该 Dify 应用的模式不是 agent，请核对应用密钥。",
     "agentUnavailable": "无法读取已发布的 Dify Agent，请检查发布状态和 API 访问权限。",
