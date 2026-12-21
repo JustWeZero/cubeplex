@@ -454,6 +454,7 @@ async def create_conversation(
         profiles = Profiles(session, backend, ctx.org_id, ctx.user.id, ctx.workspace_id)
         direct = await direct_revision(profiles.roles, direct_agent_id, ctx.user.id)
         if direct.snapshot["protocol"] == "agent":
+            direct_attributes["agent_revision"] = direct.id
             direct_attributes["agent_form"] = await profiles.direct_agent_form(direct)
         elif form := single_run(direct.snapshot):
             direct_attributes.update(single_run=form, single_revision=direct.id)

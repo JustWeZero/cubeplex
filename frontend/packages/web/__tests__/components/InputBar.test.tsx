@@ -8,6 +8,8 @@ import { ApiError } from '@cubeplex/core'
 import { toast } from 'sonner'
 
 const storeMocks = vi.hoisted(() => ({
+  create: vi.fn(),
+  push: vi.fn(),
   fetchSuperagentModels: vi.fn(),
   send: vi.fn(),
   loadMessages: vi.fn(),
@@ -32,7 +34,7 @@ const storeMocks = vi.hoisted(() => ({
 }))
 
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: storeMocks.push }),
 }))
 
 vi.mock('sonner', () => ({
@@ -50,6 +52,7 @@ vi.mock('@cubeplex/core', () => ({
       super(message)
     }
   },
+  useConversationStore: { getState: () => ({ create: storeMocks.create }) },
   createApiClient: () => ({
     setWorkspaceId: storeMocks.setWorkspaceId,
   }),
@@ -536,6 +539,34 @@ describe('InputBar', () => {
       multiAgent: true,
       inputs: { query: 'East', count: 0, active: false, unit: 'cm' },
     })
+  })
+
+  it('continues with saved values and opens a separate chat to change them', async () => {
+    storeMocks.send.mockResolvedValue(undefined)
+    storeMocks.create.mockResolvedValue({ id: 'fresh' })
+    renderWithIntl(
+      <InputBar
+        conversationId="delegated"
+        multiAgent
+        directAgentId="ask"
+        agentForm={{
+          name: 'Ask',
+          avatar: '',
+          description: '',
+          user_input_form: [{ number: { variable: 'customer', required: true } }],
+        }}
+      />,
+    )
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'continue' } })
+    fireEvent.click(screen.getByTestId('send-button'))
+    await waitFor(() => expect(storeMocks.send).toHaveBeenCalled())
+    expect(storeMocks.send.mock.calls[0][5]).toEqual({ multiAgent: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Start a new conversation' }))
+    await waitFor(() => expect(storeMocks.push).toHaveBeenCalledWith('/w/ws-1/conversations/fresh'))
+    expect(storeMocks.create).toHaveBeenCalledWith(expect.anything(), undefined, {
+      directAgentId: 'ask',
+    })
+    expect(storeMocks.send).toHaveBeenCalledTimes(1)
   })
 
   it('sends a direct conversation turn without a supervisor or a selected model', async () => {

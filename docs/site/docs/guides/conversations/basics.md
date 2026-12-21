@@ -291,6 +291,8 @@ To chat without a SuperAgent, open an available published Chatflow in **Agent Ce
 
 For a published Dify Agent, choose **Start using** to load its current form. A suggested question fills the message box so you can edit it before sending. If there are no inputs, send your message directly. Otherwise expand **Agent inputs**, check the defaults and complete the required fields. Zero and **No** are valid values. A field called `query` is separate from your message. Unsupported fields block sending and are identified in the form.
 
+The first message saves the form values, including defaults. CubePlex resends them on each turn, even after a new release. Choose **Start a new conversation** to change the values. This loads the latest form and keeps the original chat in history. Start a new conversation if the form changed before your first message, the app rejects the old session, or the destination or credential changed. CubePlex does not move your conversation to another app automatically.
+
 While the Dify Agent replies, its task card shows the public answer as it arrives. A revision replaces the earlier text. Internal thinking stays hidden. Only a confirmed final answer appears in history. If the stream breaks, the partial text is not saved as a result.
 
 **Tool calls** opens while the Agent runs and collapses when it finishes. Reopen it in conversation history to review each call in order, including repeated uses of the same tool. If a call has no final status, it shows **Outcome unknown**. Failure summaries omit arguments, returned data and internal reasoning. Dify does not report a reliable duration for each call.

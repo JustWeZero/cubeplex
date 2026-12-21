@@ -327,7 +327,21 @@ async def dispatch(lease: ExecutionLease, attempt: ExecutionAttempt, actor: str)
                     raise a2a.UnsupportedAttachment
                 run.media_type = mime if file.call_key.startswith("upload:") else "text/plain"
                 run.accept_extracted_text = bool((op.delivery or {}).get("accept_extracted_text"))
-            if not await probe(client, item.kind, run, attachment=bool(object_key)):
+            if form := attempt.intent.get("agent_form"):
+                # The remote conversation still validates against the original release.
+                if run.session:
+                    valid = await probe(client, item.kind) and dify.accepts_input(
+                        form, item.kind, run
+                    )
+                else:
+                    valid = (
+                        await probe(client, item.kind, run) and run.form == form["user_input_form"]
+                    )
+                if not valid:
+                    state = "dify_session"
+                    raise PermissionError
+                run.stoppable = True
+            elif not await probe(client, item.kind, run, attachment=bool(object_key)):
                 if item.kind == "a2a":
                     state = "a2a_unsupported"
                 if item.kind in dify.MODES:

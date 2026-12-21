@@ -145,7 +145,7 @@ export function InputBar({
     assistant,
   )
   const target = multiAgent && !directAgentId ? picker.target : undefined
-  const form = useAgentForm(directAgentId ? agentForm : null, !last, setContent)
+  const form = useAgentForm(directAgentId, agentForm, !last, setContent)
   const modelT = useTranslations('chat.modelPicker')
   const homeT = useTranslations('home')
   const [override, setOverride] = useState<DirectModel>()

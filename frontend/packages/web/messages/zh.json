@@ -1,5 +1,7 @@
 {
   "specialists": {
+    "savedInputs": "续聊会沿用原参数。如需修改，或应用已不再接受原参数，请新开对话。",
+    "restartChat": "新开对话",
     "agentInputs": "应用参数",
     "unsupportedField": "暂不支持此字段：{name}（{type}）",
     "yesValue": "是",

@@ -1147,6 +1147,8 @@ class ConversationExecutionService:
         if trial_id != conversation.attributes.get("trial_id"):
             raise LookupError("Conversation not found")
         direct_agent_id = conversation.attributes.get("direct_agent_id")
+        agent_form = conversation.attributes.get("agent_form")
+        continuing = "agent_inputs" in conversation.attributes
         if conversation.multi_agent:
             if namespace != "web":
                 raise ExecutionConflictError("worker admission disabled")
@@ -1245,14 +1247,26 @@ class ConversationExecutionService:
                     self.session, backend, self.org_id, actor_user_id, self.workspace_id
                 )
                 direct = await direct_revision(profiles.roles, direct_agent_id, actor_user_id)
-                if direct.snapshot["protocol"] == "agent":
+                if agent_form is not None or direct.snapshot["protocol"] == "agent":
                     from cubeplex.services.agent_adapters import dify
                     from cubeplex.services.agent_adapters.wire import Run
 
-                    form = conversation.attributes.get("agent_form") or {}
-                    run = Run(intent.content, source_id, inputs=route.inputs or {})
-                    if not dify.accepts_input(form, "agent", run):
+                    pinned = conversation.attributes.get("agent_revision")
+                    if not pinned or not agent_form:
+                        raise ExecutionConflictError("Start a new Agent conversation")
+                    direct = await profiles.roles.revision(direct_agent_id, pinned)
+                    saved = conversation.attributes.get("agent_inputs")
+                    run = Run(intent.content, source_id, inputs=route.inputs or saved or {})
+                    if not dify.accepts_input(agent_form, "agent", run):
                         raise ExecutionConflictError("Check the Agent form inputs")
+                    if continuing and saved != run.validated:
+                        raise ExecutionConflictError("Change inputs in a new conversation")
+                    route.inputs = run.validated
+                    if not continuing:
+                        conversation.attributes = {
+                            **conversation.attributes,
+                            "agent_inputs": route.inputs,
+                        }
                 if form := conversation.attributes.get("single_run"):
                     if conversation.attributes["single_revision"] != direct.id or form.get(
                         "submitted"
@@ -1439,6 +1453,13 @@ class ConversationExecutionService:
             item = await resolve_operation(self.session, attempt, actor_user_id, target)
             ops = Operations(self.session, org_id=self.org_id, workspace_id=self.workspace_id)
             prior = await ops.conversation(attempt, item, actor_user_id)
+            if direct_agent_id and agent_form:
+                if continuing and not prior:
+                    raise ExecutionConflictError("Wait for the reply or start a new conversation")
+                attempt.intent = {
+                    **attempt.intent,
+                    "agent_form": {"user_input_form": agent_form["user_input_form"]},
+                }
             register(self.session, task, attempt, target, item, prior)
         await self.session.flush()
         self.session.add(
