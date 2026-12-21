@@ -65,14 +65,14 @@
                       "Show the local task status and the external operation state separately, "
                       "so users can see what still needs verification.") }}</p>
   <h2>{{ t("连接 Worker 与只读检查", "Connect a Worker and check access") }}</h2>
-  {{ api("POST", "/external-agents") }}
-  {{ api("POST", "/external-agents/{key}/check") }}
-  {{ api("POST", "/api/v1/admin/external-agents/{key}/check") }}
+  {{ api("POST", "/external-workers") }}
+  {{ api("POST", "/external-workers/{agent_id}/check") }}
+  {{ api("POST", "/api/v1/admin/agents/{agent_id}/check") }}
   <p>{{ t(
-    "管理员在智能体中心保存连接，启用并授权成员，发布绑定连接的 Worker，再将其加入助手。组织资源还要分发到目标空间。"
+    "管理员在智能体中心为外部专员配置接入、授权成员、检查并发布，再将其加入助手。组织资源还要分发到目标空间。"
     "检查只读取远端元数据。记录检查前后的业务执行次数，应保持不变。检查成功后另用获准的测试任务验证结果。",
-    "In Agent center an admin saves the connection, enables member access, publishes a Worker bound to it "
-    "and selects it in the assistant. Distribute organization resources to the target workspace. "
+    "In Agent Center, configure the specialist, grant access, check and publish it, "
+    "and select it in the assistant. Distribute organization resources to the target workspace. "
     "Checks only read remote metadata. Verify that the remote run count stays unchanged, then verify "
     "the output separately with an authorized test task.") }}</p>
   <table>

@@ -90,7 +90,6 @@ export function SpecialistEditor({
   const draft = saved?.draft
   const { inputs, settings } = useAccess(
     draft ? { ...draft, kind: draft.protocol, last_check: saved?.last_check } : undefined,
-    true,
   )
   const verified = !changed && saved?.last_check && !saved.last_check.error
   return (

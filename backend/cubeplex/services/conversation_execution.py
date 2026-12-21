@@ -1133,7 +1133,7 @@ class ConversationExecutionService:
         trial_id: str | None = None,
         profile_revision_id: str | None = None,
         worker_revisions: dict[str, str] | None = None,
-        connection_revisions: dict[str, dict[str, Any]] | None = None,
+        agent_revisions: dict[str, dict[str, Any]] | None = None,
         external: bool = False,
         in_flight: bool = False,
     ) -> AdmittedExecution:
@@ -1243,7 +1243,7 @@ class ConversationExecutionService:
                 conversation.superagent_id,
                 profile_revision_id,
                 worker_revisions,
-                connection_revisions,
+                agent_revisions,
             )
             supervisor = binding.kind == "supervisor"
             autonomous = bool(
@@ -1366,7 +1366,7 @@ class ConversationExecutionService:
                 "previous_instance_id": binding.previous_instance_id,
                 "autonomous": autonomous,
                 "worker_revisions": binding.worker_revisions,
-                "connection_revisions": binding.connection_revisions,
+                "agent_revisions": binding.agent_revisions,
                 "model": selection.model_dump(exclude_none=True) if selection else None,
             },
             deadline=now + timedelta(seconds=worker_timeout_seconds("attempt")),
@@ -1396,13 +1396,11 @@ class ConversationExecutionService:
         if binding.kind == "external":
             from cubeplex.services.agent_adapters.registry import (
                 Operations,
-                operation_target,
                 register,
                 resolve_operation,
             )
 
-            assert binding.revision
-            target = operation_target(binding.revision)
+            target = attempt.agent_id
             item = await resolve_operation(self.session, attempt, actor_user_id, target)
             ops = Operations(self.session, org_id=self.org_id, workspace_id=self.workspace_id)
             prior = await ops.conversation(attempt, item, actor_user_id)

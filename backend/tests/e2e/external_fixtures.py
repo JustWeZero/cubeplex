@@ -136,7 +136,8 @@ async def claim_external(
 async def publish_specialist(
     admin: httpx.AsyncClient, path: str, *, live: bool = False, **changes: Any
 ) -> None:
-    draft = (await admin.get(path + "/manage")).json()["draft"]
+    suffix = "" if path.startswith("/api/v1/admin/") else "/manage"
+    draft = (await admin.get(path + suffix)).json()["draft"]
     if changes:
         draft.update(changes)
         edit = await admin.put(path + "/draft", json=draft)

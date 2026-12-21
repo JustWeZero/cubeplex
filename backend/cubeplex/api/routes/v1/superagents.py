@@ -23,7 +23,6 @@ from cubeplex.models.agent_role import AgentDefinition, OrganizationAgent
 from cubeplex.services.agent_profiles import (
     Data,
     Draft,
-    External,
     Id,
     Policy,
     Profile,
@@ -55,15 +54,6 @@ def workspace(ctx: Member, session: Session, backend: Backend) -> Profiles:
     return Profiles(session, backend, ctx.org_id, ctx.user.id, ctx.workspace_id)
 
 
-def catalog_profiles(ctx: Member, session: Session, backend: Backend) -> Profiles:
-    # Catalogs traverse shared connections in different orders (Python vs DB collation).
-    # Reading availability needs no reservation for a subsequent publish or dispatch.
-    return Profiles(
-        session, backend, ctx.org_id, ctx.user.id, ctx.workspace_id, lock_connections=False
-    )
-
-
-Catalog = Annotated[Profiles, Depends(catalog_profiles)]
 Org = Annotated[Profiles, Depends(organization)]
 Local = Annotated[Profiles, Depends(workspace)]
 
@@ -153,9 +143,12 @@ async def create_supervisor(s: Org, body: Profile) -> Data:
 
 @draft_routes.post("/admin/agents")
 async def create_worker(s: Org, body: Draft) -> Data:
-    return await s.create(
-        "external" if isinstance(body, (External, Specialist)) else "native", body
-    )
+    return await s.create("external" if isinstance(body, Specialist) else "native", body)
+
+
+@router.delete("/admin/agents/{agent_id}", status_code=204)
+async def delete_specialist(agent_id: str, s: Org) -> None:
+    await s.delete_specialist(await s.definition(agent_id, ("external",)))
 
 
 @router.post("/admin/agents/{agent_id}/check")
@@ -170,7 +163,7 @@ async def create_private(ctx: Admin, s: Local, body: Profile) -> Data:
 
 
 @draft_routes.post(E)
-async def create_external(ctx: Admin, s: Local, body: External | Specialist) -> Data:
+async def create_external(ctx: Admin, s: Local, body: Specialist) -> Data:
     return await s.create("external", body)
 
 
@@ -237,7 +230,7 @@ def workspace_routes(path: str, kind: str) -> None:
     LocalRow = Annotated[AgentDefinition, Depends(lookup)]
 
     @router.get(path)
-    async def catalog(ctx: Member, s: Catalog) -> list[Data]:
+    async def catalog(ctx: Member, s: Local) -> list[Data]:
         await s.dist.refresh_catalog(s.actor, kind)
         await s.db.commit()
         result = []
@@ -248,7 +241,7 @@ def workspace_routes(path: str, kind: str) -> None:
         return result
 
     @router.get(path + "/manage")
-    async def management(ctx: Admin, s: Catalog) -> list[Data]:
+    async def management(ctx: Admin, s: Local) -> list[Data]:
         await s.dist.refresh_catalog(s.actor, kind)
         await s.db.commit()
         result = []
@@ -271,6 +264,10 @@ def workspace_routes(path: str, kind: str) -> None:
 
     if kind == "external":
 
+        @router.delete(path + "/{agent_id}", status_code=204)
+        async def remove(s: Local, row: Private) -> None:
+            await s.delete_specialist(row)
+
         @router.post(path + "/{agent_id}/check")
         async def check(s: Local, row: Private, expected: Match = None) -> Data:
             return await s.check_specialist(row, expected)
@@ -281,7 +278,6 @@ def workspace_routes(path: str, kind: str) -> None:
         s: Local,
         row: LocalRow,
         body: PrivateAccess | None = None,
-        connection_id: str | None = None,
     ) -> Data:
         if not row.source_agent_id or not row.active_revision_id:
             raise HTTPException(404)
@@ -295,15 +291,6 @@ def workspace_routes(path: str, kind: str) -> None:
             draft.api_key = body.api_key
             draft.policy = Policy()
             return await s.create("external", draft)
-        if isinstance(draft, External):
-            if not connection_id:
-                raise HTTPException(422, "Choose a private connection")
-            draft.connection_id = connection_id
-            draft.policy = Policy()
-            external = await s.dist.copy_private(row.source_agent_id, s.actor)
-            await s.checked(external, draft)
-            external.draft = draft.model_dump()
-            return await s.save(external)
         try:
             draft.worker_ids = [(await s.worker(key, True)).id for key in draft.worker_ids]
         except ValueError as exc:
@@ -390,10 +377,8 @@ async def workers(ctx: Member, s: Local, agent_id: str) -> list[Data]:
             }
         )
         if agent.kind == "external":
-            result[-1].update(await s.a2a_details(agent, data))
-            result[-1].update(
-                await s.roles.workflow_inputs(s.actor, data, bool(agent.source_agent_id))
-            )
+            result[-1].update(s.a2a_details(data))
+            result[-1].update(s.roles.workflow_inputs(data))
     await s.db.commit()
     return result
 

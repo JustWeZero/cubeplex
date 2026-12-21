@@ -133,22 +133,21 @@ it.each(['workflow', 'chatflow'])('maps %s fields without sending saved keys', a
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (init.method !== 'GET')
       writes.push([url, String(init.method), JSON.parse(String(init.body))])
-    if (url.endsWith('/references')) return Response.json({ agents: ['worker'], tasks: ['task'] })
-    if (url.endsWith('/external-agents'))
+    if (url.endsWith('/admin/agents'))
       return Response.json([
         {
           id: 'conn',
           name: 'Planner',
-          kind,
-          endpoint: 'https://private/v1',
-          timeout_seconds: 20,
-          description: 'Plan',
-          input_mapping: {},
-          enabled: true,
-          member_access: 'all',
-          allowed_user_ids: [],
-          api_key_mask: '********',
-          revision: 1,
+          kind: 'external',
+          draft: {
+            name: 'Planner',
+            protocol: kind,
+            endpoint: 'https://private/v1',
+            timeout_seconds: 20,
+            description: 'Plan',
+            input_mapping: {},
+          },
+          draft_version: 1,
           last_check: {
             checked_at: '2026-12-17',
             capabilities: {
@@ -169,7 +168,7 @@ it.each(['workflow', 'chatflow'])('maps %s fields without sending saved keys', a
   })
   render(
     <NextIntlClientProvider locale="en" messages={en}>
-      <OrganizationAgents id="conn" />
+      <OrganizationAgents id="conn" edit />
     </NextIntlClientProvider>,
   )
   fireEvent.change(await screen.findByLabelText(/department.*Sales.*Research/), {
@@ -178,13 +177,12 @@ it.each(['workflow', 'chatflow'])('maps %s fields without sending saved keys', a
   fireEvent.change(screen.getByLabelText('Field description · department'), {
     target: { value: 'Employee team' },
   })
-  expect(screen.getByText(/task$/)).toBeTruthy()
-  fireEvent.click(screen.getByText('Save connection'))
+  fireEvent.click(screen.getByText(en.agentCenter.save))
   await waitFor(() =>
     expect(writes).toEqual([
       [
-        '/api/v1/admin/external-agents/conn',
-        'PATCH',
+        '/api/v1/admin/agents/conn/draft',
+        'PUT',
         expect.objectContaining({
           input_mapping: { department: 'team' },
           field_descriptions: { department: 'Employee team' },
@@ -238,7 +236,6 @@ it('pins an installed Skill version and distinguishes same-named MCP tools', asy
           },
         ]}
         workers={[]}
-        connections={[]}
         save={save}
       />
     </NextIntlClientProvider>,
@@ -257,8 +254,8 @@ it('pins an installed Skill version and distinguishes same-named MCP tools', asy
   )
 })
 
-it('only submits a new connection without a key for A2A', async () => {
-  const { ConnectionEditor } = await import('@/components/agents/ConnectionEditor')
+it('only submits a new specialist without a key for A2A', async () => {
+  const { SpecialistEditor } = await import('@/components/agents/SpecialistEditor')
   const writes: unknown[] = []
   vi.stubGlobal('fetch', async (_: string, init: RequestInit) => {
     writes.push(JSON.parse(String(init.body)))
@@ -266,10 +263,9 @@ it('only submits a new connection without a key for A2A', async () => {
   })
   render(
     <NextIntlClientProvider locale="en" messages={en}>
-      <ConnectionEditor
-        root="/api/v1/admin"
-        base="/"
-        rows={[]}
+      <SpecialistEditor
+        path="/api/v1/admin/agents"
+        refresh={vi.fn()}
         run={(f) => void f()}
         open={vi.fn()}
       />
@@ -279,12 +275,12 @@ it('only submits a new connection without a key for A2A', async () => {
   fireEvent.change(screen.getByLabelText(en.agentCenter.endpoint), {
     target: { value: 'http://127.0.0.1:9999' },
   })
-  fireEvent.click(screen.getByText('Save connection'))
+  fireEvent.click(screen.getByText(en.agentCenter.save))
   expect(writes).toEqual([])
   fireEvent.change(screen.getByLabelText(en.agentCenter.protocol), { target: { value: 'a2a' } })
-  fireEvent.click(screen.getByText('Save connection'))
+  fireEvent.click(screen.getByText(en.agentCenter.save))
   await waitFor(() =>
-    expect(writes).toEqual([expect.objectContaining({ kind: 'a2a', api_key: '' })]),
+    expect(writes).toEqual([expect.objectContaining({ protocol: 'a2a', api_key: '' })]),
   )
 })
 it('autosaves the same candidates across canvas and list', async () => {

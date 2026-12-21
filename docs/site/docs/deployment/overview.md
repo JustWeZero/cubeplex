@@ -246,6 +246,13 @@ uv run pytest tests/e2e/test_initial_setup.py::test_installation \
 
 For a fresh install, force the setup transaction to fail. Confirm that no owner or setup receipt survived, then retry with the original key. Exactly one owner can succeed. If setup has committed, preserve the receipt and use account recovery.
 
+Before upgrading an installation with standalone connections to revision `871419f91588`, run this read-only query. The migration drops both tables without converting their data. If either count is nonzero, stop, back up the database, inventory affected Workers and unresolved tasks, and plan to recreate specialists and rotate credentials before resuming.
+
+```sql
+SELECT (SELECT count(*) FROM organization_connections) AS organization_count,
+       (SELECT count(*) FROM workspace_connections) AS workspace_count;
+```
+
 For an upgrade, record the following checkpoints.
 
 1. Block release on unauthorized access, missing history, delivery to the wrong target or duplicate execution. Block new submissions at ingress and stop dispatchers and consumers across all replicas. Restrict egress while keeping status, cancellation and audit available. Verify remote cancellation separately.

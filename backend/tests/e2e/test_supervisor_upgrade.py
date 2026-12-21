@@ -22,7 +22,6 @@ from cubeplex.models import (
 )
 from cubeplex.models.agent_role import AgentDefinition
 from cubeplex.models.conversation_event import ConversationEvent
-from cubeplex.models.external_connection import WorkspaceConnection
 from cubeplex.services.worker_approval import pending_request
 from tests.e2e.test_background_task_migration import _migrate
 from tests.e2e.test_background_task_migration import isolated_lifecycle_db as isolated_lifecycle_db
@@ -61,7 +60,6 @@ async def test_expand_preserves_waiting_and_uncertain_work(
         [
             conv,
             Membership(user_id=user.id, workspace_id=ws.id, role="member"),
-            WorkspaceConnection(**scope, credential_id=secret.id, settings={"name": "legacy"}),
             Model(
                 org_id=org.id,
                 provider_id=provider.id,
@@ -153,7 +151,6 @@ async def test_expand_preserves_waiting_and_uncertain_work(
                 "models",
                 "providers",
                 "credentials",
-                "workspace_connections",
                 "conversations",
                 "execution_attempts",
                 "conversation_events",

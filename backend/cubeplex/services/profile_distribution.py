@@ -10,7 +10,6 @@ from sqlmodel import col, select
 from cubeplex.llm.direct import DirectModel, resolve_direct_model
 from cubeplex.models import Credential, Workspace
 from cubeplex.models.agent_role import AgentDefinition, AgentPolicy, OrganizationAgent
-from cubeplex.models.external_connection import OrganizationConnection
 from cubeplex.models.sandbox_env import AgentEnv
 from cubeplex.services.agent_profiles import Data, Id, Profiles, Strict
 from cubeplex.services.profile_resources import Resources
@@ -36,25 +35,6 @@ async def check_references(
             await s.specialist_token(owner, data)
         except ValueError:
             resources.invalid.add(owner.id)
-    if key := data.get("connection_id"):
-        pair = (
-            await s.db.execute(
-                select(OrganizationConnection, Credential.value_revision)
-                .join(Credential, col(Credential.id) == OrganizationConnection.credential_id)
-                .where(
-                    OrganizationConnection.id == key,
-                    OrganizationConnection.org_id == s.org,
-                    Credential.org_id == s.org,
-                    Credential.kind == "agent_adapter",
-                    Credential.name == key,
-                )
-                .with_for_update()
-            )
-        ).first()
-        if not pair or not pair[0].settings.get("enabled"):
-            resources.invalid.add(key)
-        else:
-            evidence[key] = [pair[0].revision, pair[1]]
     if data.get("model"):
         selected = DirectModel.model_validate(data["model"])
         try:

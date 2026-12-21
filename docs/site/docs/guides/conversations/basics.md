@@ -285,7 +285,7 @@ Use `GET /managed-files/{file_id}/versions/{version}` to download an authorized 
 
 ## Delegate to an external service
 
-In Agent Center, create a connection, enter its API key and grant access. Use a private network address and prefer HTTPS. A private CA applies only to this connection. Publish a Worker that uses the connection and include it in the assistant. Test Connection checks capabilities without starting work. Disabling the connection blocks new requests. Deleting a referenced connection returns 409 with references.
+In Agent Center, create an external Worker, choose its protocol and enter the endpoint, API key and audience. Prefer HTTPS on a private network. A private CA applies only to this Worker. **Save and test** reads capabilities without starting a task. Publish the Worker and add it to one or more assistants. Publish it disabled to block new requests.
 
 Under `/api/v1/ws/{workspace_id}`, send `POST /tasks/{parent_id}/external` with `agent_id`, `client_message_id`, `content` and optional `inputs`. The published specialist determines the destination. Pass `continue_task_id` to resume a successful session under the same root with the same specialist and target. Workflow returns a single result and cannot resume a session. Following up in the conversation reuses the authorized instance.
 
@@ -307,7 +307,7 @@ Check `GET /tasks/{child_id}/external` separately from the local task. `remote_i
 
 For five minutes, the dispatcher checks known A2A task IDs and Hermes run IDs using read-only requests. Without a verified reply, `verification` changes to `manual`. An autonomous task stays in **Checking outcome** and dependent work remains blocked. You can cancel the task and its children.
 
-The initiator must still have access to the original worker and connection. Send the current `operation_id` and `state_version` from the status response, a unique `client_message_id` and `action` to `POST /tasks/{child_id}/reconcile`. Use `query` to check again or `record` to log a `conclusion` (`executed`, `not_executed` or `unknown`) and an `evidence_ref` such as a receipt number. Keep secrets out of the reference. Reuse the same message ID for identical requests. A conflicting revision returns 409. Manual records preserve the actor and time. Without a supported remote ID, verification starts in manual mode. For an autonomous task awaiting verification, recording `executed` or `not_executed` settles the operation but fails the local task because no result was received. Dependent steps cannot consume a receipt. Recording `unknown` leaves verification open.
+The initiator must still have access to the original Worker. Send the current `operation_id` and `state_version` from the status response, a unique `client_message_id` and `action` to `POST /tasks/{child_id}/reconcile`. Use `query` to check again or `record` to log a `conclusion` (`executed`, `not_executed` or `unknown`) and an `evidence_ref` such as a receipt number. Keep secrets out of the reference. Reuse the same message ID for identical requests. A conflicting revision returns 409. Manual records preserve the actor and time. Without a supported remote ID, verification starts in manual mode. For an autonomous task awaiting verification, recording `executed` or `not_executed` settles the operation but fails the local task because no result was received. Dependent steps cannot consume a receipt. Recording `unknown` leaves verification open.
 
 The root task lists `pending_actions` for waiting steps. When no branch can proceed, check `business_status` for `waiting_confirmation` or `reconciling`. The timeline records `operation_reconciled` with the evidence reference and one `execution_finished` event per finished autonomous root with its business status, final result reference when available, unmet requirements and counts. Evidence received after cancellation never resumes work.
 
@@ -319,7 +319,7 @@ Use the HTTPS API address of a self-hosted Dify deployment, for example `https:/
 
 Before submission, the worker checks `GET /info` and `GET /parameters`. Dify file inputs are unsupported.
 
-Test a Workflow or Chatflow connection again to compare its fields with the previous check. The editor marks added, changed and removed fields. Map remote names to local fields, add descriptions for missing inputs, then save and test again.
+Test a Workflow or Chatflow Worker again to compare its fields with the previous check. The editor marks added, changed and removed fields. Map remote names to local fields, add descriptions for missing inputs, then save and test again.
 
 Before sending, the worker checks required fields and types. A number can be `0` and a checkbox can be `false`. The supervisor can select individual values from authorized results in the same goal. The worker checks these sources again before submission and records the recipient and field origins in the task’s external status. Supply any remaining required fields in the task.
 

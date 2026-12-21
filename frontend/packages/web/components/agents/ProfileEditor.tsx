@@ -65,7 +65,6 @@ export function ProfileEditor({
   kind,
   record,
   models,
-  connections,
   workers,
   save,
   onSaved,
@@ -76,7 +75,6 @@ export function ProfileEditor({
   kind: ProfileKind
   record?: ProfileRecord
   models: SuperagentModel[]
-  connections: Option[]
   workers: ProfileRecord[]
   onSaved?: (saved: ProfileRecord) => void
   done?: () => void
@@ -151,96 +149,70 @@ export function ProfileEditor({
         {t('description')}
         <Textarea name="description" maxLength={2000} defaultValue={draft?.description} />
       </label>
-      {kind === 'external' ? (
-        <label>
-          {t('connection')}
-          <select
-            className={selectClass}
-            name="connection"
-            required
-            defaultValue={draft?.connection_id ?? ''}
-          >
-            <option value="">{t('choose')}</option>
-            {connections.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </label>
-      ) : (
-        <>
+      <label>
+        {t('prompt')}
+        <Textarea name="prompt" required maxLength={64000} defaultValue={draft?.system_prompt} />
+      </label>
+      <label>
+        {t('model')}
+        <select
+          className={selectClass}
+          name="model"
+          onChange={(e) => setCurrent(e.target.value === '' ? -1 : Number(e.target.value))}
+          required
+          defaultValue={selected < 0 ? '' : selected}
+        >
+          <option value="">{t('choose')}</option>
+          {models.map((m, i) => (
+            <option key={i} value={i}>
+              {m.provider_name} · {m.display_name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {model && (
+        <div key={current} className="grid gap-3 sm:grid-cols-3">
+          {model.temperature_min != null && model.temperature_max != null && (
+            <label>
+              {t('temperature')}
+              <Input
+                type="number"
+                step="any"
+                min={model.temperature_min}
+                max={model.temperature_max}
+                name="temperature"
+                defaultValue={params?.temperature ?? ''}
+              />
+            </label>
+          )}
           <label>
-            {t('prompt')}
-            <Textarea
-              name="prompt"
-              required
-              maxLength={64000}
-              defaultValue={draft?.system_prompt}
+            {t('tokens')}
+            <Input
+              type="number"
+              min={1}
+              max={model.max_tokens}
+              name="tokens"
+              defaultValue={params?.max_tokens ?? ''}
             />
           </label>
-          <label>
-            {t('model')}
-            <select
-              className={selectClass}
-              name="model"
-              onChange={(e) => setCurrent(e.target.value === '' ? -1 : Number(e.target.value))}
-              required
-              defaultValue={selected < 0 ? '' : selected}
-            >
-              <option value="">{t('choose')}</option>
-              {models.map((m, i) => (
-                <option key={i} value={i}>
-                  {m.provider_name} · {m.display_name}
-                </option>
-              ))}
-            </select>
-          </label>
-          {model && (
-            <div key={current} className="grid gap-3 sm:grid-cols-3">
-              {model.temperature_min != null && model.temperature_max != null && (
-                <label>
-                  {t('temperature')}
-                  <Input
-                    type="number"
-                    step="any"
-                    min={model.temperature_min}
-                    max={model.temperature_max}
-                    name="temperature"
-                    defaultValue={params?.temperature ?? ''}
-                  />
-                </label>
-              )}
-              <label>
-                {t('tokens')}
-                <Input
-                  type="number"
-                  min={1}
-                  max={model.max_tokens}
-                  name="tokens"
-                  defaultValue={params?.max_tokens ?? ''}
-                />
-              </label>
-              {!!model.reasoning_modes.length && (
-                <label>
-                  {t('reasoning')}
-                  <select
-                    name="reasoning"
-                    className={selectClass}
-                    defaultValue={params?.reasoning_mode ?? ''}
-                  >
-                    <option value="">{t('choose')}</option>
-                    {model.reasoning_modes.map((m) => (
-                      <option key={m}>{m}</option>
-                    ))}
-                  </select>
-                </label>
-              )}
-            </div>
+          {!!model.reasoning_modes.length && (
+            <label>
+              {t('reasoning')}
+              <select
+                name="reasoning"
+                className={selectClass}
+                defaultValue={params?.reasoning_mode ?? ''}
+              >
+                <option value="">{t('choose')}</option>
+                {model.reasoning_modes.map((m) => (
+                  <option key={m}>{m}</option>
+                ))}
+              </select>
+            </label>
           )}
-          <ProfileResources root={root} id={id} draft={draft} />
-        </>
+        </div>
       )}
+      <ProfileResources root={root} id={id} draft={draft} />
       <AudienceFields policy={draft?.policy} />
     </>
   )
@@ -268,22 +240,19 @@ export function ProfileEditor({
           description: value('description'),
           policy: audience(form),
         }
-        if (kind === 'external') body.connection_id = value('connection')
-        else {
-          body.system_prompt = value('prompt')
-          body.model = selectDirectModel(model, {
-            temperature: value('temperature') ? Number(value('temperature')) : undefined,
-            max_tokens: value('tokens') ? Number(value('tokens')) : undefined,
-            reasoning_mode: (value('reasoning') ||
-              undefined) as GenerationParameters['reasoning_mode'],
-          })
-          body.mcp_tools = form.getAll('mcp').map((v) => JSON.parse(String(v)))
-          body.skill_version_ids = form.getAll('skills').map(String)
-          body.env_ids = form.getAll('env').map(String)
-          if (kind === 'supervisor') {
-            body.worker_ids = ids
-            body.dispatch_mode = value('dispatch') as ProfileDraft['dispatch_mode']
-          }
+        body.system_prompt = value('prompt')
+        body.model = selectDirectModel(model, {
+          temperature: value('temperature') ? Number(value('temperature')) : undefined,
+          max_tokens: value('tokens') ? Number(value('tokens')) : undefined,
+          reasoning_mode: (value('reasoning') ||
+            undefined) as GenerationParameters['reasoning_mode'],
+        })
+        body.mcp_tools = form.getAll('mcp').map((v) => JSON.parse(String(v)))
+        body.skill_version_ids = form.getAll('skills').map(String)
+        body.env_ids = form.getAll('env').map(String)
+        if (kind === 'supervisor') {
+          body.worker_ids = ids
+          body.dispatch_mode = value('dispatch') as ProfileDraft['dispatch_mode']
         }
 
         if (!auto) {
