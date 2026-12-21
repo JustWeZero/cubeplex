@@ -54,6 +54,28 @@ def workflow_constraints(fields: list[Any], mapping: dict[str, str]) -> dict[str
     return result
 
 
+def single_run(data: dict[str, Any]) -> dict[str, Any] | None:
+    protocol = data.get("protocol")
+    check = data.get("last_check") or {}
+    if not check.get("reachable") or check.get("error"):
+        return None
+    caps = check.get("capabilities", {})
+    if protocol == "workflow" and caps.get("mode") == "workflow":
+        fields = RoleRepository.workflow_inputs(data)["input_constraints"]
+        if len(fields) != len(caps.get("user_input_form", [])):
+            return None
+        return {"protocol": protocol, "fields": fields}
+    if protocol == "a2a" and caps.get("matching_interface") and caps.get("agent_card"):
+        modes = caps.get("a2a", {})
+        if "text/plain" in modes.get("inputs", []) and (
+            not modes.get("outputs") or "text/plain" in modes["outputs"]
+        ):
+            return {"protocol": protocol, "fields": {}}
+    if protocol == "hermes" and caps.get("run_submission") and caps.get("run_status"):
+        return {"protocol": protocol, "fields": {}}
+    return None
+
+
 class RoleRepository(ScopedRepository[AgentDefinition]):
     model = AgentDefinition
 

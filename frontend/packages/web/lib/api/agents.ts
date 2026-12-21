@@ -125,6 +125,7 @@ export interface ProfileDraft {
   policy: Audience
 }
 export interface ProfileRecord {
+  single_run_available?: boolean
   protocol?: ProfileDraft['protocol']
   endpoint?: string
   last_check?: SpecialistCheck | null

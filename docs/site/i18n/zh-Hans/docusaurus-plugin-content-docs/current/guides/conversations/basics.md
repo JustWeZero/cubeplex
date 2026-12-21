@@ -236,6 +236,8 @@ Worker 提问时，刷新后仍可看到问题表单。点击**提交**将答复
 
 使用工作空间 API 时，调用 `POST /conversations?direct_agent_id={agent_id}` 创建对话，再向 `POST /conversations/{id}/messages` 发送消息。对话的接收专员固定不变。
 
+在智能体中心选择**开始使用**，填写已发布的 Workflow 字段，或为 A2A、Hermes 输入文本任务，然后选择**运行一次**。A2A 需要通过文本接口验证，Hermes 需要通过提交和状态查询接口验证。如果验证失败或表单不受支持，请联系管理员重新检测并发布专员。可从历史记录查看结果。如需再次执行，请从智能体中心开始新的运行。
+
 在 `/api/v1/ws/{workspace_id}` 下调用 `POST /tasks/{parent_id}/external`，提交 `agent_id`、`client_message_id`、`content` 和可选的 `inputs`。调用目标由已发布的专员决定。在同一根任务下，专员和调用目标保持不变时，传入 `continue_task_id` 可续聊已成功的会话。Workflow 仅返回单次结果，不支持续聊。在对话中追问会复用已授权的实例。
 
 每次请求前均核对实时权限、目标、协议、身份和凭据修订。提交前目标变化会暂停任务，请在任务卡片核对变更或补充缺失字段。仅改名或修改无关成员无需确认。

@@ -25,7 +25,7 @@ from cubeplex.models.agent_role import (
     OrganizationAgentRevision,
 )
 from cubeplex.models.provider import Provider
-from cubeplex.repositories.agent_role import RoleRepository
+from cubeplex.repositories.agent_role import RoleRepository, single_run
 from cubeplex.repositories.credential import CredentialRepository
 from cubeplex.services.agent_adapters.checks import check_connection
 from cubeplex.services.agent_capabilities import pin_capabilities
@@ -364,9 +364,12 @@ class Profiles:
 
     @staticmethod
     def a2a_details(data: Data) -> Data:
+        details: Data = {}
+        if data.get("protocol") in ("workflow", "a2a", "hermes"):
+            details["single_run_available"] = single_run(data) is not None
         if data.get("protocol") == "a2a":
-            return {"a2a": data["last_check"]["capabilities"]["a2a"]}
-        return {}
+            details["a2a"] = data["last_check"]["capabilities"]["a2a"]
+        return details
 
     async def managed(self, row: Definition) -> Data:
         history = await self.history(row)

@@ -4,6 +4,7 @@ import type { ReactElement, ReactNode } from 'react'
 import { SWRConfig } from 'swr'
 import { NextIntlClientProvider } from 'next-intl'
 import { useWorkspaceStore } from '@cubeplex/core'
+import { SingleRun } from '@/components/agents/SingleRun'
 import { WorkspaceAgents } from '@/components/agents/AgentCenter'
 import en from '@/messages/en.json'
 import zh from '@/messages/zh.json'
@@ -668,38 +669,71 @@ it('refreshes published Agent inputs against the current draft without a manual 
   expect(screen.getByText(en.agentCenter.unsupportedInput)).toBeTruthy()
 })
 
-it('opens a member Chatflow without a supervisor in the selected workspace', async () => {
-  vi.stubGlobal('matchMedia', () => ({
-    matches: true,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-  }))
-  const create = vi.fn()
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-    if (url.endsWith('/external-workers'))
-      return Response.json([
-        {
-          id: 'ask',
-          kind: 'external',
-          name: 'Ask',
-          protocol: 'chatflow',
-          active_revision_id: 'r',
-          available: true,
-        },
-      ])
-    if (url.includes('/conversations')) {
-      create(url, init?.method)
-      return Response.json({ id: 'chat', direct_agent_id: 'ask', multi_agent: true })
-    }
-    if (url.endsWith('/admin/me')) return Response.json({ is_admin: false })
-    return Response.json([])
-  })
+it.each(['chatflow', 'workflow', 'hermes', 'a2a', 'agent'])(
+  'opens a member %s without a supervisor in the selected workspace',
+  async (protocol) => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    const create = vi.fn()
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/external-workers'))
+        return Response.json([
+          {
+            id: 'ask',
+            kind: 'external',
+            name: 'Ask',
+            protocol,
+            single_run_available: ['workflow', 'hermes', 'a2a'].includes(protocol),
+            active_revision_id: 'r',
+            available: true,
+          },
+        ])
+      if (url.includes('/conversations')) {
+        create(url, init?.method)
+        return Response.json({ id: 'chat', direct_agent_id: 'ask', multi_agent: true })
+      }
+      if (url.endsWith('/admin/me')) return Response.json({ is_admin: false })
+      return Response.json([])
+    })
+    render(
+      <NextIntlClientProvider locale="en" messages={en}>
+        <WorkspaceAgents wsId="b" id="ask" />
+      </NextIntlClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Start using' }))
+    await waitFor(() => expect(push).toHaveBeenCalledWith('/w/b/conversations/chat'))
+    expect(create).toHaveBeenCalledWith('/api/v1/ws/b/conversations?direct_agent_id=ask', 'POST')
+  },
+)
+
+it('submits typed workflow values once and retains them on failed admission', async () => {
+  const submit = vi.fn().mockRejectedValueOnce(new Error()).mockResolvedValue(undefined)
   render(
     <NextIntlClientProvider locale="en" messages={en}>
-      <WorkspaceAgents wsId="b" id="ask" />
+      <SingleRun
+        form={{
+          protocol: 'workflow',
+          fields: {
+            cost: { type: 'number', required: true },
+            paid: { type: 'boolean', required: true },
+          },
+        }}
+        hasTask={false}
+        submit={submit}
+      />
     </NextIntlClientProvider>,
   )
-  fireEvent.click(await screen.findByRole('button', { name: 'Start using' }))
-  await waitFor(() => expect(push).toHaveBeenCalledWith('/w/b/conversations/chat'))
-  expect(create).toHaveBeenCalledWith('/api/v1/ws/b/conversations?direct_agent_id=ask', 'POST')
+  const run = screen.getByRole('button', { name: 'Run once' })
+  fireEvent.click(run)
+  expect(submit).not.toHaveBeenCalled()
+  fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '0' } })
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'false' } })
+  fireEvent.click(run)
+  await screen.findByRole('alert')
+  fireEvent.click(run)
+  await waitFor(() => expect(screen.queryByRole('button')).toBeNull())
+  expect(submit).toHaveBeenLastCalledWith('Run once', { cost: 0, paid: false })
 })

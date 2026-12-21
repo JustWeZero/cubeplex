@@ -29,6 +29,7 @@ import { AppShell } from '@/components/layout/AppShell'
 import { MessageList } from '@/components/chat/MessageList'
 import { ConversationTaskProgress } from '@/components/chat/TaskProgressStrip'
 import { ArtifactGallery } from '@/components/chat/ArtifactGallery'
+import { SingleRun } from '@/components/agents/SingleRun'
 import { InputBar } from '@/components/layout/InputBar'
 import { ErrorState } from '@/components/shared/ErrorState'
 
@@ -289,17 +290,31 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
         )}
         <ConversationTaskProgress conversationId={conversationId} />
         <div className="py-3">
-          <InputBar
-            assistantLoading={!bound || (!ready && !error)}
-            key={JSON.stringify([conversationId, userId])}
-            assistant={assistant}
-            directAgentId={bound?.direct_agent_id}
-            agentForm={bound?.agent_form}
-            memberModel={bound?.member_model}
-            multiAgent={bound?.multi_agent ?? !!execution}
-            conversationId={conversationId}
-            modelSyncPending={modelSyncPending}
-          />
+          {bound?.single_run ? (
+            <SingleRun
+              key={conversationId}
+              form={bound.single_run}
+              hasTask={!!execution?.tasks?.length}
+              submit={(content, inputs) =>
+                useMessageStore.getState().send(client, conversationId, content, [], [], {
+                  multiAgent: true,
+                  inputs,
+                })
+              }
+            />
+          ) : (
+            <InputBar
+              assistantLoading={!bound || (!ready && !error)}
+              key={JSON.stringify([conversationId, userId])}
+              assistant={assistant}
+              directAgentId={bound?.direct_agent_id}
+              agentForm={bound?.agent_form}
+              memberModel={bound?.member_model}
+              multiAgent={bound?.multi_agent ?? !!execution}
+              conversationId={conversationId}
+              modelSyncPending={modelSyncPending}
+            />
+          )}
         </div>
       </div>
     </AppShell>

@@ -445,6 +445,7 @@ async def create_conversation(
         raise HTTPException(409, "Assistant requires multi-agent mode")
     direct_attributes: dict[str, Any] = {}
     if direct_agent_id is not None:
+        from cubeplex.repositories.agent_role import single_run
         from cubeplex.services.agent_adapters.registry import direct_revision
         from cubeplex.services.agent_profiles import Profiles
 
@@ -454,6 +455,9 @@ async def create_conversation(
         direct = await direct_revision(profiles.roles, direct_agent_id, ctx.user.id)
         if direct.snapshot["protocol"] == "agent":
             direct_attributes["agent_form"] = await profiles.direct_agent_form(direct)
+        elif form := single_run(direct.snapshot):
+            direct_attributes.update(single_run=form, single_revision=direct.id)
+            draft = True
         title = title or direct.snapshot["name"]
         multi_agent = True
     elif multi_agent:

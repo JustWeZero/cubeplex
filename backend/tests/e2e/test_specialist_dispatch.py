@@ -248,3 +248,90 @@ async def test_specialist_dispatch(
     assert (
         await member.post(messages, json={**body, "client_message_id": "revoked"})
     ).status_code == 404
+
+
+@pytest.mark.parametrize("protocol", ["workflow", "hermes", "a2a"])
+async def test_single_run(
+    four_layer_admin_and_member: Clients,
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+    protocol: str,
+) -> None:
+    from tests.e2e.external_fixtures import publish_specialist
+    from tests.unit.test_hermes import capabilities
+
+    (admin, ws, uid), (member, _, _) = four_layer_admin_and_member
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    endpoint = "https://10.2.3.5"
+    draft = {"name": "Run", "protocol": protocol, "endpoint": endpoint, "api_key": "first-key"}
+    workers = base + "/external-workers"
+    mapping = {"input_mapping": {"price": "amount"}} if protocol == "workflow" else {}
+    created = await admin.post(workers, json={**draft, **mapping})
+    assert created.is_success, created.text
+    agent = created.json()["id"]
+    await publish_specialist(admin, workers + "/" + agent)
+    url = base + "/conversations?direct_agent_id=" + agent
+    opened = await member.post(url)
+    assert opened.is_success, opened.text
+    chat = base + "/conversations/" + opened.json()["id"]
+    form = opened.json()["single_run"]
+    assert form["protocol"] == protocol
+    inputs = {"amount": 0} if protocol == "workflow" else {}
+    assert list(form["fields"]) == list(inputs)
+    body = {"content": "run", "client_message_id": "first", "inputs": inputs}
+    sent = await member.post(chat + "/messages", json=body)
+    assert sent.is_success, sent.text
+    with respx.mock as network:
+        if protocol == "workflow":
+            network.get(endpoint + "/info").respond(json={"mode": "workflow"})
+            fields = [{"number": {"variable": "price", "required": True}}]
+            network.get(endpoint + "/parameters").respond(json={"user_input_form": fields})
+            done = {
+                "event": "workflow_finished",
+                "data": {"status": "succeeded", "outputs": {"total": 0}},
+            }
+            post = network.post(endpoint + "/workflows/run").respond(
+                headers={"content-type": "text/event-stream"}, text=f"data: {json.dumps(done)}\n\n"
+            )
+        elif protocol == "a2a":
+            interface = {"url": endpoint, "protocolBinding": "HTTP+JSON", "protocolVersion": "1.0"}
+            network.get(endpoint + "/.well-known/agent-card.json").respond(
+                json={"supportedInterfaces": [interface], "defaultInputModes": ["text/plain"]}
+            )
+            task = {
+                "id": "job",
+                "contextId": "ctx",
+                "status": {"state": "TASK_STATE_COMPLETED"},
+                "artifacts": [{"artifactId": "result", "parts": [{"text": "ok"}]}],
+            }
+            post = network.post(endpoint + "/message:send").respond(json={"task": task})
+        else:
+            info = capabilities()
+            info["features"]["run_events_sse"] = False
+            network.get(endpoint + "/v1/capabilities").respond(json=info)
+            post = network.post(endpoint + "/v1/runs").respond(json={"run_id": "job"})
+            network.get(endpoint + "/v1/runs/job").mock(
+                side_effect=lambda request: httpx.Response(
+                    200,
+                    json={
+                        "run_id": "job",
+                        "status": "completed",
+                        "output": "ok",
+                        "session_id": json.loads(post.calls.last.request.content)["session_id"],
+                    },
+                )
+            )
+        await execute_step(await claim_external(session_factory, sent.json()))
+        assert post.call_count == 1
+        if protocol == "workflow":
+            assert json.loads(post.calls.last.request.content)["inputs"] == {"price": 0}
+    assert (await member.get(chat + "/bootstrap")).json()["tasks"][0]["result_ref"]
+    again = await member.post(chat + "/messages", json={**body, "client_message_id": "new"})
+    assert again.status_code == 409
+    async with session_factory.begin() as db:
+        policy = await db.scalar(select(AgentPolicy).where(AgentPolicy.agent_id == agent))
+        assert policy
+        policy.member_access = "selected"
+        policy.allowed_user_ids = [uid]
+    assert (await member.post(url)).status_code == 404
