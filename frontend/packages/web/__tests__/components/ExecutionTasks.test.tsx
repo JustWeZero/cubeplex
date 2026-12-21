@@ -339,6 +339,37 @@ it('keeps completed cards out of later pages until the original turn is loaded',
   expect(page.detached).toEqual([[current]])
 })
 
+it('collapses the tool timeline when the attempt ends and allows reopening it', () => {
+  const view = (status: 'running' | 'completed') => (
+    <NextIntlClientProvider locale="en" messages={en}>
+      <ExecutionCard
+        conversationId="direct"
+        tasks={[
+          {
+            ...task('tools'),
+            external: true,
+            status,
+            tool_calls: [
+              { position: 1, name: 'search', status: 'failed', reason: 'no_result' },
+              { position: 2, name: 'search', status: status === 'running' ? 'running' : 'unknown' },
+            ],
+          },
+        ]}
+        receipts={new Set()}
+        onDetails={vi.fn()}
+      />
+    </NextIntlClientProvider>
+  )
+  const card = render(view('running'))
+  const timeline = () => screen.getByText('Tool calls').closest('details')!
+  expect(timeline().open).toBe(true)
+  card.rerender(view('completed'))
+  expect(timeline().open).toBe(false)
+  fireEvent.click(screen.getByText('Tool calls'))
+  expect(timeline().open).toBe(true)
+  expect(timeline().textContent).toMatch(/search.*No result returned.*search.*Outcome unknown/)
+})
+
 it('keeps the live answer on the current external root until the committed result arrives', () => {
   const root = { ...task('calc'), external: true }
   const view = (status: 'running' | 'completed') => (

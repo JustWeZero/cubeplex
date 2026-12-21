@@ -17,6 +17,7 @@ from cubeplex.models import (
     ExecutionDispatch,
 )
 from cubeplex.models.agent_role import AgentDefinition
+from cubeplex.models.conversation_event import ConversationEvent
 from cubeplex.services.conversation_execution import ConversationExecutionService
 from cubeplex.services.orchestration import limits
 from cubeplex.streams.conversation_view import ConversationView, project_links
@@ -121,6 +122,30 @@ def pending_actions(
         item.update(business_status="reconciling", status="reconciling")
 
 
+async def add_tool_calls(
+    db: AsyncSession, conversation_id: str, items: list[dict[str, Any]]
+) -> None:
+    agents = {i["attempt_id"]: i for i in items if i["protocol"] == "agent"}
+    if not agents:
+        return
+    updates = await db.execute(
+        select(ConversationEvent.attempt_id, ConversationEvent.data)
+        .where(
+            ConversationEvent.conversation_id == conversation_id,
+            col(ConversationEvent.attempt_id).in_(list(agents)),
+            ConversationEvent.event_type == "tool_activity",
+        )
+        .order_by(col(ConversationEvent.durable_seq))
+    )
+    for attempt_id, update in updates:
+        item = agents[attempt_id]
+        calls = item.setdefault("tool_calls", [])
+        if item["status"] != "running" and update["status"] in {"started", "running"}:
+            update = {**update, "status": "unknown"}
+        index = update["position"] - 1
+        calls[index : index + 1] = [update]
+
+
 async def task_views(
     db: AsyncSession, attempts: Sequence[ExecutionAttempt]
 ) -> list[dict[str, Any]]:
@@ -144,6 +169,7 @@ async def task_views(
             if root not in budgets:
                 budgets[root] = await limits.remaining(db, attempt, now)
             item.update(limits.project(attempt, now, budgets[root]))
+    await add_tool_calls(db, attempts[0].conversation_id, items)
     await explain_queue(db, items)
     return items
 

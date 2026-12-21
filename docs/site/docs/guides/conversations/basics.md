@@ -297,6 +297,8 @@ While the Dify Agent replies, its task card shows the public answer as it arrive
 
 Choose **Stop generation** on the task card, even before the first reply. CubePlex stops publishing the reply and asks Dify to stop using the original task ID and user. If the ID has not arrived, the worker waits up to four seconds for it after noticing the stop. **Cancelled locally** does not confirm that tools stopped or that changes were undone. If Dify only acknowledges the request or the stream disconnects after submission, the remote outcome remains unknown. Check Dify’s run history and the affected system before sending again. CubePlex retries only when it can establish that the request was never sent.
 
+**Tool calls** opens while the Agent runs and collapses when it finishes. Reopen it in conversation history to review each call in order, including repeated uses of the same tool. If a call has no final status, it shows **Outcome unknown**. Failure summaries omit arguments, returned data and internal reasoning. Dify does not report a reliable duration for each call.
+
 In the workspace API, call `POST /conversations?direct_agent_id={agent_id}` and send messages to `POST /conversations/{id}/messages`. The conversation fixes the recipient.
 
 For a single run, choose **Start using** in Agent Center. Fill in the published Workflow fields or enter a text task for A2A or Hermes, then choose **Run once**. A2A requires a verified text interface and Hermes requires verified submission and status endpoints. If these checks fail or the form is unsupported, ask an administrator to check and publish the specialist again. Reopen the result in history. To run again, start a new run in Agent Center.
