@@ -439,6 +439,18 @@ function CatalogView(props: CatalogProps) {
             ))}
           {manage && row.draft && !native && (
             <>
+              {row.draft.protocol === 'agent' && (
+                <Button
+                  variant="outline"
+                  onClick={() =>
+                    void run(async () => {
+                      await profileRequest(path + '/check', 'POST', {}, row.draft_version)
+                    })
+                  }
+                >
+                  {t('refreshAgent')}
+                </Button>
+              )}
               <Link className="text-primary" href={base + '/' + row.id + '/edit'}>
                 {t('edit')}
               </Link>

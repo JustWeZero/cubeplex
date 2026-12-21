@@ -97,7 +97,7 @@ export function ConnectionEditor({
                 {
                   workflow: '/info · /parameters',
                   chatflow: '/info · /parameters',
-                  agent: '/info',
+                  agent: '/info · /parameters',
                   hermes: '/v1/capabilities',
                   a2a: '/.well-known/agent-card.json',
                 }[c.kind]}
