@@ -235,6 +235,7 @@ class TaskScope:
         if attempt.intent.get("autonomous"):
             now = datetime.now(UTC)
             item.update(limits.project(attempt, now, await limits.remaining(self.db, attempt, now)))
+        await add_tool_calls(self.db, task.conversation_id, [item])
         await explain_queue(self.db, [item])
         view = ConversationView(task.conversation_id, self.ctx)
         if attempt.awaiting_result:
