@@ -394,7 +394,8 @@ function CatalogView(props: CatalogProps) {
             kind === 'external' &&
             row.active_revision_id &&
             row.available &&
-            (row.protocol ?? row.draft?.protocol) === 'chatflow' && (
+            (row.single_run_available ||
+            ['chatflow', 'agent'].includes(row.protocol ?? row.draft?.protocol ?? '') ? (
               <Button
                 disabled={busy}
                 onClick={() =>
@@ -411,7 +412,9 @@ function CatalogView(props: CatalogProps) {
               >
                 {t('startUsing')}
               </Button>
-            )}
+            ) : (
+              <p className="text-muted-foreground">{t('runUnavailable')}</p>
+            ))}
           {row.draft?.protocol && <SpecialistStatus record={row} />}
           {kind === 'supervisor' &&
             (row.draft ? (

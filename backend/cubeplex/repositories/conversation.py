@@ -161,6 +161,7 @@ class ConversationRepository(ScopedRepository[Conversation]):
         multi_agent: bool = False,
         superagent_id: str | None = None,
         direct_agent_id: str | None = None,
+        attributes: dict[str, Any] | None = None,
         topic_id: str | None = None,
         commit: bool = True,
     ) -> Conversation:
@@ -189,7 +190,9 @@ class ConversationRepository(ScopedRepository[Conversation]):
             has_messages=not draft,
             multi_agent=multi_agent,
             superagent_id=superagent_id,
-            attributes={"direct_agent_id": direct_agent_id} if direct_agent_id else {},
+            attributes={**(attributes or {}), "direct_agent_id": direct_agent_id}
+            if direct_agent_id
+            else {},
             topic_id=topic_id,
         )
         if commit:

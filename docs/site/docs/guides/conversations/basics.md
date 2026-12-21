@@ -291,6 +291,8 @@ To chat without a SuperAgent, open an available published Chatflow in **Agent Ce
 
 In the workspace API, call `POST /conversations?direct_agent_id={agent_id}` and send messages to `POST /conversations/{id}/messages`. The conversation fixes the recipient.
 
+For a single run, choose **Start using** in Agent Center. Fill in the published Workflow fields or enter a text task for A2A or Hermes, then choose **Run once**. A2A requires a verified text interface and Hermes requires verified submission and status endpoints. If these checks fail or the form is unsupported, ask an administrator to check and publish the specialist again. Reopen the result in history. To run again, start a new run in Agent Center.
+
 Under `/api/v1/ws/{workspace_id}`, send `POST /tasks/{parent_id}/external` with `agent_id`, `client_message_id`, `content` and optional `inputs`. The published specialist determines the destination. Pass `continue_task_id` to resume a successful session under the same root with the same specialist and target. Workflow returns a single result and cannot resume a session. Following up in the conversation reuses the authorized instance.
 
 Before each request the worker checks current permissions, destination, protocol, identity and credential revision. A change before submission pauses the task. Review the changes or fill in missing fields in the task card. A rename or an unrelated membership edit needs no confirmation.

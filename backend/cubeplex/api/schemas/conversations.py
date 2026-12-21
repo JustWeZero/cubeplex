@@ -24,6 +24,7 @@ class ConversationOut(BaseModel):
     title: str
     superagent_id: str | None = None
     direct_agent_id: str | None = None
+    single_run: dict[str, Any] | None = None
     member_model: DirectModel | None = None
     multi_agent: bool
     topic_id: str | None

@@ -13,7 +13,7 @@ from sqlmodel import col
 from cubeplex.llm.snapshot import LLMSnapshot
 from cubeplex.models import AgentTask, Conversation, ExecutionAttempt, ExternalOperation
 from cubeplex.models.agent_role import AgentDefinition, AgentRevision
-from cubeplex.repositories.agent_role import RoleRepository
+from cubeplex.repositories.agent_role import RoleRepository, single_run
 from cubeplex.repositories.base import ScopedRepository
 from cubeplex.repositories.credential import CredentialRepository
 from cubeplex.services.orchestration.delegation import Delegate, handoff
@@ -186,7 +186,7 @@ async def direct_revision(roles: RoleRepository, target: str, actor: str) -> Age
     ):
         raise HTTPException(404)
     revision = await roles.revision(role.id, role.active_revision_id)
-    if not supports_direct_chat(revision):
+    if not supports_direct_chat(revision) and not single_run(revision.snapshot):
         raise HTTPException(409, "Direct chat is unavailable for this protocol")
     return revision
 
@@ -216,7 +216,13 @@ async def resolve_operation(
             or conversation.superagent_id
             or conversation.attributes.get("direct_agent_id") != target
             or conversation.creator_user_id != actor
-            or not supports_direct_chat(rev)
+            or not (
+                supports_direct_chat(rev)
+                or (
+                    conversation.attributes.get("single_revision") == rev.id
+                    and single_run(rev.snapshot)
+                )
+            )
         ):
             raise HTTPException(404)
         return await worker_binding(db, role, actor, rev)

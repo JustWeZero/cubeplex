@@ -1245,6 +1245,15 @@ class ConversationExecutionService:
                     self.session, backend, self.org_id, actor_user_id, self.workspace_id
                 )
                 direct = await direct_revision(profiles.roles, direct_agent_id, actor_user_id)
+                if form := conversation.attributes.get("single_run"):
+                    if conversation.attributes["single_revision"] != direct.id or form.get(
+                        "submitted"
+                    ):
+                        raise ExecutionConflictError("Start a new run from Agent Center")
+                    conversation.attributes = {
+                        **conversation.attributes,
+                        "single_run": {**form, "submitted": True},
+                    }
                 worker_revisions = {direct_agent_id: direct.id}
             elif not conversation.superagent_id:
                 raise LookupError("Conversation has no assistant")

@@ -6,6 +6,17 @@ export interface Conversation {
   multi_agent?: boolean
   superagent_id?: string | null
   direct_agent_id?: string | null
+  single_run?: {
+    protocol: 'workflow' | 'a2a' | 'hermes'
+    submitted?: boolean
+    fields: Record<string, {
+      type: 'string' | 'number' | 'boolean'
+      required: boolean
+      description?: string
+      max_length?: number
+      enum?: string[]
+    }>
+  } | null
   agent_form?: {
     name: string
     avatar: string
