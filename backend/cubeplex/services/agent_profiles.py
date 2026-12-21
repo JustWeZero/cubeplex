@@ -1,7 +1,9 @@
 """Shared authoring and live access checks for supervisors and registered workers."""
 
+from hmac import compare_digest
 from typing import Annotated, Any, Literal, Self
 
+from cryptography.fernet import InvalidToken
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,7 +22,9 @@ from cubeplex.models.agent_role import (
 )
 from cubeplex.models.provider import Provider
 from cubeplex.repositories.agent_role import RoleRepository
+from cubeplex.repositories.credential import CredentialRepository
 from cubeplex.repositories.external_connection import Connections
+from cubeplex.services.agent_adapters.checks import check_connection
 from cubeplex.services.agent_capabilities import pin_capabilities
 from cubeplex.services.agent_distribution import (
     Access,
@@ -187,6 +191,92 @@ class Profiles:
             kind="agent_adapter", name=f"{row.id}:{row.draft_version}", plaintext=token
         )
 
+    async def _access(self, row: Definition, key: str | None) -> tuple[str, int]:
+        owner = (row.source_agent_id if isinstance(row, AgentDefinition) else None) or row.id
+        cred = await CredentialRepository(self.db, org_id=self.org).get(key) if key else None
+        if not cred or cred.kind != "agent_adapter" or not cred.name.startswith(owner + ":"):
+            raise ValueError("Specialist credential unavailable")
+        vault = build_credential_service(
+            self.db, self.backend, org_id=self.org, actor_user_id=self.actor
+        )
+        try:
+            token = await vault.get_decrypted(
+                credential_id=cred.id, requesting_kind="agent_adapter"
+            )
+        except InvalidToken as exc:
+            raise ValueError("Specialist credential unavailable") from exc
+        return token, cred.value_revision
+
+    async def specialist_token(self, row: Definition, data: Data) -> str:
+        check = data.get("last_check") or {}
+        if not check.get("reachable") or check.get("error"):
+            raise ValueError("Verify the specialist before publishing")
+        token, version = await self._access(row, data.get("credential_id"))
+        if version != data.get("credential_revision") or version != check.get("value_revision"):
+            raise ValueError("Specialist credential changed")
+        return token
+
+    async def check_specialist(self, row: Definition, expected: str | None = None) -> Data:
+        self.check_version(row, expected)
+        draft = draft_of(row.draft)
+        if not isinstance(draft, Specialist) or (
+            isinstance(row, AgentDefinition) and row.source_agent_id
+        ):
+            raise HTTPException(404)
+        try:
+            token, version = await self._access(row, row.credential_id)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        revision, key = row.draft_version, row.id
+        settings = draft.settings()
+        await self.db.commit()
+        result = await check_connection(settings, token, revision, version)
+        current = await self.definition(key, ("external",))
+        self.check_version(current, str(revision))
+        current.draft = {**current.draft, "last_check": result}
+        current.draft_version += 1
+        return await self.save(current)
+
+    async def duplicate(self, row: Definition) -> bool:
+        if row.draft["protocol"] not in ("workflow", "agent", "chatflow"):
+            return False
+        rows: list[Definition]
+        if isinstance(row, AgentDefinition):
+            rows = list(
+                await self.db.scalars(
+                    select(AgentDefinition).where(
+                        AgentDefinition.org_id == self.org,
+                        AgentDefinition.workspace_id == self.ws,
+                        col(AgentDefinition.source_agent_id).is_(None),
+                        AgentDefinition.kind == "external",
+                        AgentDefinition.id != row.id,
+                    )
+                )
+            )
+        else:
+            rows = list(
+                await self.db.scalars(
+                    select(OrganizationAgent).where(
+                        OrganizationAgent.org_id == self.org,
+                        OrganizationAgent.kind == "external",
+                        OrganizationAgent.id != row.id,
+                    )
+                )
+            )
+        token, _ = await self._access(row, row.credential_id)
+        for peer in rows:
+            if peer.draft.get("protocol") not in ("workflow", "agent", "chatflow"):
+                continue
+            if peer.draft["endpoint"].rstrip("/") != row.draft["endpoint"].rstrip("/"):
+                continue
+            try:
+                other, _ = await self._access(peer, peer.credential_id)
+            except ValueError:
+                continue
+            if compare_digest(token, other):
+                return True
+        return False
+
     async def history(
         self, row: Definition
     ) -> list[AgentRevision] | list[OrganizationAgentRevision]:
@@ -201,6 +291,8 @@ class Profiles:
         )
 
     async def a2a_details(self, row: Definition, data: Data) -> Data:
+        if data.get("protocol") == "a2a":
+            return {"a2a": data["last_check"]["capabilities"]["a2a"]}
         if row.kind != "external" or not data.get("connection_id"):
             return {}
         ws = self.ws if isinstance(row, AgentDefinition) and not row.source_agent_id else None
@@ -244,6 +336,8 @@ class Profiles:
                 for r in history
             ],
         }
+        if "protocol" in draft:
+            info["last_check"] = draft.pop("last_check", None)
         if row.kind == "external" and row.active_revision_id:
             active = next((r for r in history if r.id == row.active_revision_id), None)
             if active:
@@ -278,16 +372,28 @@ class Profiles:
         row.draft_version += 1
         if isinstance(body, Specialist):
             await self.save_access(row, body)
-        row.draft = body.model_dump()
+        next_draft = body.model_dump()
+        if (
+            isinstance(body, Specialist)
+            and body.api_key is None
+            and all(
+                next_draft[k] == row.draft[k]
+                for k in ("endpoint", "ca_pem", "remote_profile", "timeout_seconds")
+            )
+        ):
+            next_draft["last_check"] = row.draft.get("last_check")
+        row.draft = next_draft
         return await self.save(row)
 
     async def save(self, row: Definition) -> Data:
         await self.db.flush()
         result = await self.managed(row)
+        if "protocol" in row.draft:
+            result["duplicate"] = await self.duplicate(row)
         await self.db.commit()
         return result
 
-    async def snapshot(self, row: Definition, draft: Draft) -> Data:
+    async def snapshot(self, row: Definition, draft: Draft, pinned: Data | None = None) -> Data:
         org_owned = isinstance(row, OrganizationAgent) or bool(row.source_agent_id)
         ws = None if org_owned else self.ws
         owner = (row.source_agent_id if isinstance(row, AgentDefinition) else None) or row.id
@@ -298,7 +404,17 @@ class Profiles:
             )
             return data
         if isinstance(draft, Specialist):
-            raise ValueError("Verify the specialist before publishing")
+            if pinned is None:
+                check = row.draft.get("last_check") or {}
+                data.update(
+                    last_check=check,
+                    credential_id=row.credential_id,
+                    credential_revision=check.get("value_revision"),
+                )
+            else:
+                data = pinned
+            await self.specialist_token(row, data)
+            return data
         if not draft.model:
             raise ValueError("Select a verified model")
         model = await resolve_direct_model(self.db, self.org, self.backend, draft.model)
@@ -331,7 +447,9 @@ class Profiles:
                 revision = await self.db.get(OrganizationAgentRevision, worker.active_revision_id)
                 if not revision or revision.agent_id != worker.id:
                     raise ValueError("Worker revision unavailable")
-                current = await self.snapshot(worker, draft_of(revision.snapshot))
+                current = await self.snapshot(
+                    worker, draft_of(revision.snapshot), revision.snapshot
+                )
                 if current.get("mcp_identities") != revision.snapshot.get("mcp_identities"):
                     raise ValueError("Worker MCP tools changed")
         if draft.tools:
@@ -442,7 +560,7 @@ class Profiles:
             raise ValueError("Worker outside the original task")
         revision = await self.roles.revision(role.id, revision_id)
         if "model" in revision.snapshot or role.kind == "external":
-            current = await self.snapshot(role, draft_of(revision.snapshot))
+            current = await self.snapshot(role, draft_of(revision.snapshot), revision.snapshot)
             if current.get("mcp_identities") != revision.snapshot.get("mcp_identities"):
                 raise ValueError("Worker MCP tools changed")
         else:
@@ -522,8 +640,16 @@ class Profiles:
         for rev in await self.history(row):
             if rev.id == revision_id:
                 draft = draft_of(rev.snapshot)
-                await self.checked(row, draft)
-                row.draft = draft.model_dump()
+                if isinstance(draft, Specialist):
+                    try:
+                        await self.specialist_token(row, rev.snapshot)
+                    except ValueError as exc:
+                        raise HTTPException(422, str(exc)) from exc
+                    row.credential_id = rev.snapshot["credential_id"]
+                    row.draft = {**draft.model_dump(), "last_check": rev.snapshot["last_check"]}
+                else:
+                    await self.checked(row, draft)
+                    row.draft = draft.model_dump()
                 row.draft_version += 1
                 return await self.save(row)
         raise HTTPException(404, "Revision unavailable")
@@ -561,7 +687,7 @@ class Profiles:
             if isinstance(draft, Profile) and data.get("legacy_worker_pool"):
                 # Historical workspaces offered different Workers to each member.
                 draft.worker_ids = [w.id for w in await self.authorized_workers(row, rev)]
-            checked = await self.snapshot(row, draft)
+            checked = await self.snapshot(row, draft, data)
             if checked.get("mcp_identities") != data.get("mcp_identities"):
                 raise ValueError("Review changed MCP tools")
         except (ValueError, HTTPException):
@@ -570,6 +696,8 @@ class Profiles:
             info.update(await self.a2a_details(row, data))
             info["is_default"] = (await self.workspace()).default_superagent_id == row.id
         if admin:
+            if "protocol" in data:
+                info.update(protocol=data["protocol"], endpoint=data["endpoint"])
             info["source_agent_id"] = row.source_agent_id
             info["policy"] = (await self.roles.local_policy(row.id)).model_dump(
                 include={"enabled", "allowed_user_ids", "member_access"}

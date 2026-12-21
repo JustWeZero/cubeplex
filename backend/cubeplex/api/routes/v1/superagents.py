@@ -255,6 +255,12 @@ def workspace_routes(path: str, kind: str) -> None:
     async def authoring(s: Local, row: Private) -> Data:
         return await s.managed(row)
 
+    if kind == "external":
+
+        @router.post(path + "/{agent_id}/check")
+        async def check(s: Local, row: Private, expected: Match = None) -> Data:
+            return await s.check_specialist(row, expected)
+
     @router.post(path + "/{agent_id}/copy")
     async def copy(ctx: Admin, s: Local, row: LocalRow, connection_id: str | None = None) -> Data:
         if not row.source_agent_id or not row.active_revision_id:
