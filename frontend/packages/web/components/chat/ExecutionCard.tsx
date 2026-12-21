@@ -87,7 +87,7 @@ export function executionHistory(
   return { messages, cards, detached, receipts, replayRoots }
 }
 
-export function ToolTimeline({ task }: { task: ExecutionTask }) {
+export function ToolTimeline({ task }: { task: Pick<ExecutionTask, 'status' | 'tool_calls'> }) {
   const t = useTranslations('executionTasks.toolTimeline')
   if (!task.tool_calls?.length) return null
   return (

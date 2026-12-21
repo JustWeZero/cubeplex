@@ -4,6 +4,7 @@ import type { ReactElement, ReactNode } from 'react'
 import { SWRConfig } from 'swr'
 import { NextIntlClientProvider } from 'next-intl'
 import { useWorkspaceStore } from '@cubeplex/core'
+import { AgentTrial } from '@/components/agents/AgentTrial'
 import { SingleRun } from '@/components/agents/SingleRun'
 import { WorkspaceAgents } from '@/components/agents/AgentCenter'
 import en from '@/messages/en.json'
@@ -736,4 +737,57 @@ it('submits typed workflow values once and retains them on failed admission', as
   fireEvent.click(run)
   await waitFor(() => expect(screen.queryByRole('button')).toBeNull())
   expect(submit).toHaveBeenLastCalledWith('Run once', { cost: 0, paid: false })
+})
+
+it('requires acknowledgement before sending draft inputs and reuses only the trial continuation', async () => {
+  const requests: FormData[] = []
+  vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+    requests.push(init.body as FormData)
+    return new Response('{"answer":"received","continuation":"session"}\n')
+  })
+  render(
+    <NextIntlClientProvider locale="en" messages={en}>
+      <AgentTrial
+        path="/api/v1/admin/agents/demo/agent-trial"
+        record={{
+          id: 'demo',
+          name: 'Demo',
+          kind: 'external',
+          active_revision_id: null,
+          draft_version: 3,
+          last_check: {
+            checked_at: '',
+            error: null,
+            capabilities: {
+              user_input_form: [
+                { 'text-input': { variable: 'region', required: true, default: 'EU' } },
+              ],
+            },
+          },
+        }}
+      />
+    </NextIntlClientProvider>,
+  )
+  const t = en.agentCenter
+  fireEvent.click(screen.getByText(t.trial, { selector: 'summary' }))
+  const input = screen.getByLabelText(t.trialMessage)
+  fireEvent.change(input, { target: { value: 'hello' } })
+  const send = screen.getByRole('button', { name: t.trial })
+  fireEvent.click(send)
+  expect(requests).toHaveLength(0)
+  fireEvent.click(screen.getByLabelText(t.agentTrialWarning))
+  fireEvent.click(send)
+  await screen.findByText('received')
+  expect(JSON.parse(String(requests[0].get('payload')))).toMatchObject({
+    version: 3,
+    inputs: { region: 'EU' },
+    confirmed: true,
+  })
+  fireEvent.change(input, { target: { value: 'more' } })
+  fireEvent.click(screen.getByRole('button', { name: t.continueTrial }))
+  await waitFor(() => expect(requests).toHaveLength(2))
+  expect(JSON.parse(String(requests[1].get('payload')))).toMatchObject({
+    continuation: 'session',
+    query: 'more',
+  })
 })

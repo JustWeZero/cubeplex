@@ -100,6 +100,11 @@ async def upload(client: httpx.AsyncClient, run: Run, row: Attachment) -> Data:
     data, mime = await store.download_file(row.object_key)
     if len(data) != row.size_bytes or mime != row.mime_type:
         raise ValueError
+    return await upload_content(client, run, row, data)
+
+
+async def upload_content(client: httpx.AsyncClient, run: Run, row: Attachment, data: bytes) -> Data:
+    mime = row.mime_type
     async with client.stream(
         "POST",
         "files/upload",
