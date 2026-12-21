@@ -133,6 +133,8 @@ async def test_agent_resume(
                 content="next",
                 inputs={"query": selection, "count": selection},
             )
+            async with session_factory.begin() as db:
+                assert await ExecutionAttemptRepository(db).finish(current, "completed")
             next_task = f"{base}/tasks/{follow['task_id']}"
             next_attempt = (await member.get(next_task)).json()["attempt_id"]
             await execute_step(await claim(session_factory, next_attempt))
@@ -143,6 +145,9 @@ async def test_agent_resume(
             assert evidence["input_sources"]["query"] == {"source": "result", **selection}
             assert evidence["input_sources"]["count"] == {"source": "input", "field": "count"}
 
+            root = (await member.get(f"{base}/tasks/{goal.json()['task_id']}")).json()
+            current = await claim(session_factory, root["attempt_id"])
+            tools = await tools_for(session_factory, member, current)
             async with session_factory.begin() as db:
                 prior = await db.get(AgentTask, task_id)
                 assert prior
