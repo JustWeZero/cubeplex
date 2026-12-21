@@ -357,7 +357,7 @@ class ConversationView:
             emitted = False
             for row in attempts:
                 offset = offsets.get(row.id, 0)
-                chunks = await worker_fragments.read(row.id, offset)
+                chunks = await worker_fragments.read_frames(row.id, offset)
                 for index, chunk in enumerate(chunks, offset + 1):
                     # A slow consumer may have paused across a policy change mid-batch.
                     async with db.async_session_maker() as session:
@@ -376,7 +376,11 @@ class ConversationView:
                         "run_id": row.run_id,
                         "attempt_id": row.id,
                         "type": "text_delta",
-                        "data": {"fragment_no": index, "text": chunk},
+                        "data": {
+                            "fragment_no": index,
+                            "text": chunk[1:],
+                            "replace": chunk.startswith("="),
+                        },
                     }
                     yield f"data: {json.dumps(fragment, ensure_ascii=False)}\n\n"
             if emitted and event is not None:

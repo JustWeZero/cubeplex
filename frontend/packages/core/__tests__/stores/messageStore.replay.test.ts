@@ -59,13 +59,13 @@ it('replaces expired snapshots and drops cached messages and approvals on revoca
 
 it('isolates fragments by attempt, ignores duplicates and replaces partial text on completion', async () => {
   const abort = controller()
-  function delta(fragment_no: number, text: string, attempt_id = '2') {
+  function delta(fragment_no: number, text: string, attempt_id = '2', replace = false) {
     const event = {
       ...run,
       attempt_id,
       type: 'text_delta',
       conversation_id: 'c',
-      data: { fragment_no, text },
+      data: { fragment_no, text, replace },
     }
     return `data: ${JSON.stringify(event)}\n\n`
   }
@@ -98,6 +98,10 @@ it('isolates fragments by attempt, ignores duplicates and replaces partial text 
     expect(useMessageStore.getState().executions.c?.active_runs[0].text).toBe('hi!'),
   )
   expect(useMessageStore.getState().executions.c?.cursor).toBe('100')
+  sink.enqueue(encode(delta(3, 'corrected', '2', true) + delta(4, '!')))
+  await vi.waitFor(() =>
+    expect(useMessageStore.getState().executions.c?.active_runs[0].text).toBe('corrected!'),
+  )
   const end = {
     conversation_id: 'c',
     type: 'task.completed',

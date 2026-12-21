@@ -307,6 +307,7 @@ export function MessageList({
         conversationId={conversationId}
         workspaceId={workspaceId}
         tasks={tasks}
+        activeRuns={execution?.active_runs}
         receipts={receipts}
         onDetails={onDetails}
       >

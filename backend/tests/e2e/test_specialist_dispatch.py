@@ -13,6 +13,7 @@ from cubeplex.credentials.dependencies import build_credential_service
 from cubeplex.credentials.exceptions import CredentialInUseError
 from cubeplex.models import ExternalOperation
 from cubeplex.models.agent_role import AgentDefinition, AgentPolicy
+from cubeplex.streams import worker_fragments
 from cubeplex.workers.step import execute_step
 from tests.e2e.conftest import create_worker_conversation
 from tests.e2e.external_fixtures import Clients, claim_external
@@ -85,7 +86,9 @@ async def test_direct_agent_form(
         route = network.post(endpoint + "/chat-messages").respond(
             headers={"content-type": "text/event-stream"},
             text=(
-                'data: {"event":"agent_message","task_id":"first","answer":"sent"}\n\n'
+                'data: {"event":"agent_message","task_id":"first","answer":"draft<thi"}\n\n'
+                'data: {"event":"agent_message","answer":"nk>private</think>!"}\n\n'
+                'data: {"event":"message","answer":"sent"}\n\n'
                 'data: {"event":"message_end","conversation_id":"remote"}\n\n'
             ),
         )
@@ -93,7 +96,12 @@ async def test_direct_agent_form(
         payload = json.loads(route.calls.last.request.content)
         assert payload["inputs"] == {**values, "count": 0}
         assert payload["query"] == "hello" and payload["response_mode"] == "streaming"
-        assert (await member.get(chat + "/bootstrap")).json()["tasks"][0]["result_ref"]
+        assert await worker_fragments.read(sent.json()["attempt_id"], 0) == ["sent"]
+        history = (await member.get(chat + "/bootstrap")).json()
+        assert history["tasks"][0]["result"] == "sent"
+        assert "draft" not in json.dumps(history) and "private" not in json.dumps(history)
+        assert history["tasks"][0]["result_ref"]
+
         latest = [{"number": {"variable": "new", "required": True}}]
         params.respond(json={"user_input_form": latest})
         assert (await admin.post(path + "/check")).is_success

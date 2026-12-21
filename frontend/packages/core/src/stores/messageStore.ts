@@ -2717,7 +2717,7 @@ export const useMessageStore = create<MessageStore>((set, get) => ({
             if (!run || fragment.fragment_no !== (run.fragment_no ?? 0) + 1) return
             const updated = {
               ...run,
-              text: (run.text ?? '') + fragment.text,
+              text: fragment.replace ? fragment.text : (run.text ?? '') + fragment.text,
               fragment_no: fragment.fragment_no,
             }
             const active_runs = snapshot.active_runs.map((item) => (item === run ? updated : item))

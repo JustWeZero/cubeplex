@@ -33,6 +33,7 @@ export interface TextFragment {
   run_id: string
   attempt_id: string
   text: string
+  replace?: boolean
   fragment_no: number
 }
 
@@ -124,7 +125,14 @@ export class ConversationReplay {
             typeof fragment_no === 'number' &&
             Number.isSafeInteger(fragment_no)
           ) {
-            onFragment?.({ session_id, run_id, attempt_id, text, fragment_no })
+            onFragment?.({
+              session_id,
+              run_id,
+              attempt_id,
+              text,
+              fragment_no,
+              replace: data.replace === true,
+            })
           }
           continue
         }

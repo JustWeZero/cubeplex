@@ -157,23 +157,47 @@ def accepts_input(parameters: dict[str, Any], kind: str, run: Run) -> bool:
     return True
 
 
-def _visible_answer(text: str) -> str:
-    # Tags can span SSE frames. Only inspect the assembled answer after any replacements.
-    visible: list[str] = []
-    start = depth = 0
-    for tag in re.finditer(r"</?think>", text, re.IGNORECASE):
-        if depth == 0:
-            visible.append(text[start : tag.start()])
-        depth += -1 if tag[0].startswith("</") else 1
-        if depth < 0:
-            raise ValueError("Unexpected closing think tag")
-        start = tag.end()
-    if depth:
-        raise ValueError("Incomplete thinking block")
-    if not start:
-        return text
-    visible.append(text[start:])
-    return "".join(visible).strip()
+class _Answer:
+    def __init__(self) -> None:
+        self.parts: list[str] = []
+        self.pending = ""
+        self.depth = 0
+        self.filtered = False
+
+    def append(self, fragment: str) -> str:
+        text = self.pending + fragment
+        self.pending = ""
+        visible: list[str] = []
+        start = 0
+        for tag in re.finditer(r"</?think>", text, re.IGNORECASE):
+            self.filtered = True
+            if not self.depth:
+                visible.append(text[start : tag.start()])
+            self.depth += -1 if tag[0].startswith("</") else 1
+            if self.depth < 0:
+                raise ValueError("Unexpected closing think tag")
+            start = tag.end()
+
+        # A tag may span any number of frames. Keep only its possible prefix.
+        tail = text.rfind("<", start)
+        if tail >= 0 and len(text) - tail < len("</think>"):
+            suffix = text[tail:].lower()
+            if "<think>".startswith(suffix) or "</think>".startswith(suffix):
+                self.pending = text[tail:]
+                text = text[:tail]
+        if not self.depth:
+            visible.append(text[start:])
+        delta = "".join(visible)
+        self.parts.append(delta)
+        return delta
+
+    def finish(self) -> str:
+        if self.depth:
+            raise ValueError("Incomplete thinking block")
+        text = "".join(self.parts) + self.pending
+        if not text.strip():
+            raise ValueError("Empty response")
+        return text.strip() if self.filtered else text
 
 
 def public_event(event: str, data: Any) -> dict[str, Any]:
@@ -204,7 +228,7 @@ async def execute(client: httpx.AsyncClient, kind: str, run: Run) -> str:
         body.update(inputs=run.validated or {}, query=run.text)
         if run.session:
             body["conversation_id"] = run.session
-    answer: list[str] = []
+    answer = _Answer()
     session = run.session
     answering = False
     workflow_id = None
@@ -263,18 +287,18 @@ async def execute(client: httpx.AsyncClient, kind: str, run: Run) -> str:
                 waiting_for_workflow = False
             elif kind == "workflow":
                 continue
-            elif event == "message_replace" or (event == "message" and kind == "agent"):
-                # Agent apps repeat the complete answer after the agent_message fragments.
-                answer = [item["answer"]]
-            elif event in ("message", "agent_message"):
-                answer.append(item["answer"])
+            elif event in ("message", "agent_message", "message_replace"):
+                replace = event == "message_replace" or (event == "message" and kind == "agent")
+                if replace:
+                    answer = _Answer()
+                delta = answer.append(item["answer"])
+                if kind == "agent" and run.on_answer and (delta or replace):
+                    await run.on_answer(delta, replace)
             elif event == "message_end":
                 message_ended = True
             # Chatflow may answer directly without starting a workflow.
             if message_ended and not waiting_for_workflow:
-                result = _visible_answer("".join(answer))
-                if not result.strip():
-                    raise ValueError("Empty response")
+                result = answer.finish()
                 run.session = session
                 return result
     raise ValueError("Incomplete stream")

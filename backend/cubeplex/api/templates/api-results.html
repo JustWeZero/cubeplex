@@ -176,9 +176,9 @@ data: {{ frame | tojson }}
     <li>{{ t("按 event_id 去重。顺序应用更新，成功后把视图和游标一起保存。解析或更新失败时停止推进，从上个成功位置重新连接。",
             "Deduplicate by event_id. Apply updates in order, then save state and cursor together. "
             "If parsing or applying fails, reconnect from the last successful position.") }}</li>
-    <li>{{ t("心跳和 text_delta 不推进游标。文本片段按 run_id、attempt_id 和 data.fragment_no 合并，缺失片段由保存的消息校正。",
+    <li>{{ t("心跳和 text_delta 不推进游标。文本片段按 run_id、attempt_id 和 data.fragment_no 合并。data.replace 为 true 时覆盖该次尝试的文本。缺失片段由保存的消息校正。",
             "Heartbeats and text_delta never advance the cursor. Merge by run_id, attempt_id "
-            "and data.fragment_no. Repair missing fragments from saved messages.") }}</li>
+            "and data.fragment_no. When data.replace is true, replace this attempt’s text. Repair missing fragments from saved messages.") }}</li>
   </ol>
   <h2>{{ t("撤权与授权错误", "Revocation and access errors") }}</h2>
   <p>{{ t("HTTP 409 或 snapshot_required 要求重取快照。收到 access_revoked、401、403 或权限变化时，"

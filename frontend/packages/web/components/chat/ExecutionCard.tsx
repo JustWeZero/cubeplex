@@ -1,9 +1,10 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { toast } from 'sonner'
 import { createApiClient, submitTaskAction, useMessageStore } from '@cubeplex/core'
 import type { ExecutionTask, ExecutionSnapshot, Message } from '@cubeplex/core'
+import { TaskResult } from './ExecutionResults'
 import { Button } from '@/components/ui/button'
 
 // A summary can arrive after the user has already started another goal.
@@ -85,10 +86,20 @@ export function executionHistory(
   return { messages, cards, detached, receipts, replayRoots }
 }
 
+function FullAnswer({ workspaceId, task }: { workspaceId: string; task: ExecutionTask }) {
+  const client = useMemo(() => {
+    const api = createApiClient('')
+    api.setWorkspaceId(workspaceId)
+    return api
+  }, [workspaceId])
+  return <TaskResult client={client} task={task} answerOnly />
+}
+
 interface Props {
   workspaceId?: string | null
   conversationId: string
   tasks: ExecutionTask[]
+  activeRuns?: ExecutionSnapshot['active_runs']
   receipts: Set<string>
   onDetails: (root: string) => void
   children?: ReactNode
@@ -98,12 +109,21 @@ export function ExecutionCard({
   workspaceId,
   conversationId,
   tasks,
+  activeRuns,
   receipts,
   onDetails,
   children,
 }: Props) {
   const t = useTranslations('executionTasks')
   const root = tasks.find((task) => task.task_id === task.root_task_id) ?? tasks[0]
+  const answer =
+    root.status === 'completed'
+      ? root.result
+      : root.status === 'running'
+        ? activeRuns?.find(
+            (run) => run.task_id === root.task_id && run.attempt_id === root.attempt_id,
+          )?.text
+        : null
   const storageKey = JSON.stringify(['execution', conversationId, root.task_id])
   const [manual, setManual] = useState<boolean | null>(() => {
     try {
@@ -147,9 +167,15 @@ export function ExecutionCard({
           {t('expand')}
         </Button>
       </div>
-      {root.external && !root.parent_task_id && root.status === 'completed' && root.result && (
-        <p className="mt-2 break-words whitespace-pre-wrap">{root.result}</p>
+      {root.external && !root.parent_task_id && answer && (
+        <p className="mt-2 break-words whitespace-pre-wrap">{answer}</p>
       )}
+      {root.external &&
+        !root.parent_task_id &&
+        root.status === 'completed' &&
+        !answer &&
+        root.result_ref &&
+        workspaceId && <FullAnswer key={root.result_ref} workspaceId={workspaceId} task={root} />}
       {expanded &&
         tasks
           .filter((task) => task !== root || tasks.length > 1)
