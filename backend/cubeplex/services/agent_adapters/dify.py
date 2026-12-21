@@ -241,6 +241,10 @@ async def execute(client: httpx.AsyncClient, kind: str, run: Run) -> str:
                 error = await read_object(response)
             except (ValueError, httpx.HTTPError):
                 error = {}
+            if response.status_code in (401, 403):
+                raise Refusal("unauthorized")
+            if response.status_code == 422:
+                raise Refusal("invalid_param")
             raise Refusal(error.get("code"), error.get("message"))
         async for item in event_documents(response):
             if item.get("task_id") is not None:

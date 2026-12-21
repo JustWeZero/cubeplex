@@ -603,3 +603,40 @@ it('resumes only the waiting specialist with typed answers and a multiline query
     ]),
   )
 })
+
+it('stops the active external attempt and distinguishes local cancellation from outcome', async () => {
+  const writes: unknown[] = []
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (init.method === 'POST') writes.push([url, JSON.parse(String(init.body))])
+    if (url.endsWith('/external')) return Response.json({ state: 'unknown' })
+    return Response.json({
+      messages: [],
+      roots: [],
+      active_runs: [],
+      pending_approvals: [],
+      cursor: '2',
+    })
+  })
+  const view = (status: ExecutionTask['status']) => (
+    <NextIntlClientProvider locale="en" messages={en}>
+      <ExecutionCard
+        workspaceId="ws"
+        conversationId="conv"
+        tasks={[{ ...task('job'), external: true, protocol: 'agent', status }]}
+        receipts={new Set()}
+        onDetails={vi.fn()}
+      />
+    </NextIntlClientProvider>
+  )
+  const { rerender } = render(view('running'))
+  fireEvent.click(screen.getByRole('button', { name: 'Stop generation' }))
+  await waitFor(() =>
+    expect(writes).toEqual([
+      ['/api/v1/ws/ws/tasks/job/cancel', { attempt_id: 'attempt-job', goal_revision: 2 }],
+    ]),
+  )
+  rerender(view('cancelled'))
+  expect(await screen.findByText(en.executionTasks.delivery.unknown)).toBeTruthy()
+  expect(screen.queryByText(en.executionTasks.delivery.cancelled)).toBeNull()
+  expect(writes).toHaveLength(1)
+})

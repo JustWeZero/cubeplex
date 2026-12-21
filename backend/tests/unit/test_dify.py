@@ -380,3 +380,21 @@ def test_agent_form_keeps_query_separate_and_preserves_falsy_values() -> None:
     assert run.validated["flag"] is False
     run.inputs["query"] = {"result_ref": "forged", "path": "/value"}
     assert not dify.accepts_input(form, "agent", run)
+
+
+@pytest.mark.parametrize(
+    ("status", "reason"), [(401, "dify_access"), (422, "dify_input"), (400, "rejected")]
+)
+async def test_agent_http_refusal_hides_unrecognized_provider_details(
+    status: int, reason: str
+) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json={"code": "private-code", "message": "private-error"})
+
+    async with httpx.AsyncClient(
+        base_url="https://service/v1", transport=httpx.MockTransport(respond)
+    ) as client:
+        with pytest.raises(dify.Refusal) as caught:
+            await dify.execute(client, "agent", Run("hello", "operation"))
+        assert caught.value.reason == reason
+        assert "private" not in str(caught.value)

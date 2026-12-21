@@ -9,6 +9,7 @@ import pytest
 import respx
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from cubeplex.config import config
 from cubeplex.workers.step import execute_step
 from tests.e2e.external_fixtures import Clients, claim_external, connected_worker
 
@@ -296,3 +297,74 @@ async def test_workflow_maps_inputs_and_returns_one_result(
     assert result["data"] == {"total": 0}
     follow = {**body, "client_message_id": "two", "continue_task_id": child["task_id"]}
     assert (await member.post(path, json=follow)).status_code == 409
+
+
+@pytest.mark.parametrize("outcome", ["stop", "disconnect"])
+async def test_agent_execution_before_first_answer(
+    four_layer_admin_and_member: Clients,
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+    outcome: str,
+) -> None:
+    (admin, ws, _), (member, _, _) = four_layer_admin_and_member
+    monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
+    base = f"/api/v1/ws/{ws}"
+    draft = {"name": "Ask", "protocol": "agent", "endpoint": ENDPOINT, "api_key": "test-key"}
+    path = base + "/external-workers"
+    agent = (await admin.post(path, json=draft)).json()["id"]
+    path += "/" + agent
+    with respx.mock as network:
+        network.route(url__startswith="http://test/").pass_through()
+        network.get(ENDPOINT + "/info").respond(json={"mode": "agent"})
+        network.get(ENDPOINT + "/parameters").respond(json={"user_input_form": []})
+        assert (await admin.post(path + "/check")).is_success
+        assert (await admin.post(path + "/publish")).is_success
+        created = await member.post(f"{base}/conversations?direct_agent_id={agent}")
+        cid = created.json()["id"]
+        sent = await member.post(
+            f"{base}/conversations/{cid}/messages",
+            json={"content": "hello", "client_message_id": "first"},
+        )
+        root = sent.json()
+    task = f"{base}/tasks/{root['task_id']}"
+    submitted = asyncio.Event()
+    release = asyncio.Event()
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            submitted.set()
+            await release.wait()
+            yield b'data: {"event":"agent_thought","task_id":"job"}\n\n'
+            if outcome == "disconnect":
+                raise httpx.ReadError("private")
+            yield b'data: {"event":"agent_message","answer":"late"}\n\n'
+            yield b'data: {"event":"message_end","conversation_id":"remote"}\n\n'
+
+    with respx.mock as network:
+        network.get(ENDPOINT + "/info").respond(json={"mode": "agent"})
+        network.get(ENDPOINT + "/parameters").respond(json={"user_input_form": []})
+        submit = network.post(ENDPOINT + "/chat-messages").respond(
+            headers={"content-type": "text/event-stream"}, stream=Stream()
+        )
+        if outcome == "stop":
+            network.post(url__startswith="http://test/").pass_through()
+            stop = network.post(ENDPOINT + "/chat-messages/job/stop").respond(
+                json={"result": "success"}
+            )
+        async with asyncio.timeout(60), asyncio.TaskGroup() as tasks:
+            tasks.create_task(execute_step(await claim_external(session_factory, root)))
+            await submitted.wait()
+            if outcome == "stop":
+                response = await member.post(
+                    f"{base}/conversations/{cid}/cancel", json={"run_id": root["run_id"]}
+                )
+                assert response.is_success
+            release.set()
+        assert submit.call_count == 1
+        if outcome == "stop":
+            user = json.loads(submit.calls.last.request.content)["user"]
+            assert stop.call_count == 1
+            assert json.loads(stop.calls.last.request.content) == {"user": user}
+    assert (await member.get(task + "/external")).json()["state"] == "unknown"
+    status = (await member.get(task)).json()
+    assert status["result_ref"] is None and status["protocol"] == "agent"

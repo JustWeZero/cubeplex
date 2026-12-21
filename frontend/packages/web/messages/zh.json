@@ -2290,6 +2290,18 @@
     "summary": "汇总",
     "received": "已收到成果",
     "delivery": {
+      "fileInput": "请检查允许的文件类型和大小限制。",
+      "stop": "停止生成",
+      "requested": "已请求停止",
+      "localCancelled": "本地已取消",
+      "finished": "远端已完成请求。",
+      "notSent": "请求尚未发出。",
+      "invalidInputs": "请检查表单字段和必填值。",
+      "authentication": "请联系管理员检查应用密钥和访问权限。",
+      "capacity": "远端服务已达到额度或并发限制。",
+      "model": "请联系管理员检查应用的模型配置。",
+      "session": "远端服务找不到此会话。",
+      "rejected": "远端服务拒绝了请求，请查看运行记录。",
       "events": {
         "workflow_started": "工作流开始",
         "workflow_finished": "工作流结束",

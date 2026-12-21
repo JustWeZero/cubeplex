@@ -1,10 +1,11 @@
+import { ExternalOutcome, type Outcome } from './ExternalOutcome'
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { toast } from 'sonner'
 import { createApiClient, submitTaskAction, useMessageStore } from '@cubeplex/core'
 import type { ExecutionTask, ExecutionSnapshot, Message } from '@cubeplex/core'
-import { TaskResult } from './ExecutionResults'
+import { TaskResult, useRead } from './ExecutionResults'
 import { Button } from '@/components/ui/button'
 
 // A summary can arrive after the user has already started another goal.
@@ -86,13 +87,61 @@ export function executionHistory(
   return { messages, cards, detached, receipts, replayRoots }
 }
 
-function FullAnswer({ workspaceId, task }: { workspaceId: string; task: ExecutionTask }) {
-  const client = useMemo(() => {
+function useWorkspaceClient(workspaceId: string) {
+  return useMemo(() => {
     const api = createApiClient('')
     api.setWorkspaceId(workspaceId)
     return api
   }, [workspaceId])
+}
+
+function FullAnswer({ workspaceId, task }: { workspaceId: string; task: ExecutionTask }) {
+  const client = useWorkspaceClient(workspaceId)
   return <TaskResult client={client} task={task} answerOnly />
+}
+
+function AgentOutcome({ workspaceId, task }: { workspaceId: string; task: ExecutionTask }) {
+  const t = useTranslations('executionTasks.delivery')
+  const client = useWorkspaceClient(workspaceId)
+  const data = useRead<Outcome>(
+    client,
+    '/api/v1/tasks/' + encodeURIComponent(task.task_id) + '/external',
+  )
+  if (data === undefined) return null
+  return data ? <ExternalOutcome data={data} /> : <p role="status">{t('unknown')}</p>
+}
+
+function StopAgent({
+  workspaceId,
+  conversationId,
+  task,
+}: {
+  workspaceId: string
+  conversationId: string
+  task: ExecutionTask
+}) {
+  const t = useTranslations('executionTasks')
+  const client = useWorkspaceClient(workspaceId)
+  const [busy, setBusy] = useState(false)
+  async function stop() {
+    setBusy(true)
+    try {
+      await submitTaskAction(client, conversationId, task, { kind: 'cancel' })
+    } catch {
+      setBusy(false)
+      toast.error(t('failedAction'))
+    } finally {
+      await useMessageStore.getState().loadMessages(client, conversationId, {
+        force: true,
+        preserveOtherConversationStream: true,
+      })
+    }
+  }
+  return (
+    <Button size="xs" variant="outline" disabled={busy} onClick={() => void stop()}>
+      {t(busy ? 'delivery.requested' : 'delivery.stop')}
+    </Button>
+  )
 }
 
 interface Props {
@@ -116,6 +165,7 @@ export function ExecutionCard({
 }: Props) {
   const t = useTranslations('executionTasks')
   const root = tasks.find((task) => task.task_id === task.root_task_id) ?? tasks[0]
+  const agent = root.external && !root.parent_task_id && root.protocol === 'agent'
   const answer =
     root.status === 'completed'
       ? root.result
@@ -160,13 +210,26 @@ export function ExecutionCard({
           <span className="truncate font-medium">{root.goal || t('summary')}</span>
           <span className="shrink-0 text-xs text-muted-foreground" role="status">
             {active?.inbox_summary && t('summary') + ' · '}
-            {t((active ?? issue ?? root).status)}
+            {agent && !active && root.status === 'cancelled'
+              ? t('delivery.localCancelled')
+              : t((active ?? issue ?? root).status)}
           </span>
         </button>
+        {agent && workspaceId && ['queued', 'running'].includes(root.status) && (
+          <StopAgent
+            key={root.attempt_id}
+            workspaceId={workspaceId}
+            conversationId={conversationId}
+            task={root}
+          />
+        )}
         <Button size="xs" variant="outline" onClick={() => onDetails(root.root_task_id ?? '')}>
           {t('expand')}
         </Button>
       </div>
+      {agent && workspaceId && ['failed', 'cancelled'].includes(root.status) && (
+        <AgentOutcome key={root.attempt_id} workspaceId={workspaceId} task={root} />
+      )}
       {root.external && !root.parent_task_id && answer && (
         <p className="mt-2 break-words whitespace-pre-wrap">{answer}</p>
       )}
