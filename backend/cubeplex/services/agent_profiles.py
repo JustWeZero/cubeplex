@@ -15,7 +15,7 @@ from cubeplex.credentials.dependencies import build_credential_service
 from cubeplex.credentials.encryption import EncryptionBackend
 from cubeplex.credentials.exceptions import CredentialInUseError
 from cubeplex.llm.direct import DirectModel, resolve_direct_model
-from cubeplex.models import Credential, ExecutionAttempt, ExternalOperation, Membership, Workspace
+from cubeplex.models import ExecutionAttempt, ExternalOperation, Membership, Workspace
 from cubeplex.models.agent_role import (
     AgentDefinition,
     AgentInstance,
@@ -201,16 +201,8 @@ class Profiles:
         vault = build_credential_service(
             self.db, self.backend, org_id=self.org, actor_user_id=self.actor
         )
-        keys = await self.db.scalars(
-            select(Credential.id).where(
-                Credential.org_id == self.org,
-                Credential.kind == "agent_adapter",
-                col(Credential.name).startswith(row.id + ":", autoescape=True),
-            )
-        )
         try:
-            for key in keys:
-                await vault.stage_delete(credential_id=key)
+            await vault.stage_delete_specialist_keys(row.id)
         except CredentialInUseError:
             raise HTTPException(409, "Specialist credentials are in use") from None
         await self.db.commit()

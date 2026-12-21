@@ -84,6 +84,19 @@ class CredentialService:
         await self._repo.session.delete(cred)
         await self._repo.session.flush()
 
+    async def stage_delete_specialist_keys(self, agent_id: str) -> None:
+        from sqlmodel import col, select
+
+        keys = await self._repo.session.scalars(
+            select(Credential.id).where(
+                Credential.org_id == self._org_id,
+                Credential.kind == "agent_adapter",
+                col(Credential.name).startswith(agent_id + ":", autoescape=True),
+            )
+        )
+        for key in keys:
+            await self.stage_delete(credential_id=key)
+
     async def get_decrypted_system(self, *, credential_id: str, requesting_kind: str) -> str:
         """Decrypt a SYSTEM (org_id NULL) credential regardless of caller org scope.
 

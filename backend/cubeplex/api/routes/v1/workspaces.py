@@ -551,7 +551,9 @@ async def delete_workspace(
         )
         await session.flush()
 
-    await purge_workspace_execution_state(session, workspace_id=workspace_id)
+    await purge_workspace_execution_state(
+        session, workspace_id=workspace_id, backend=request.app.state.encryption_backend
+    )
 
     # Break bidirectional FK between user_sandboxes and user_sandbox_sync_events
     # before deleting UserSandbox rows.

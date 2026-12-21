@@ -12,11 +12,13 @@ from cubeplex.models import (
     BackgroundTaskEvent,
     Conversation,
     ConversationExecutionAdmission,
+    Credential,
     SandboxCommand,
     SteeringMessage,
     UserSandbox,
     Workspace,
 )
+from cubeplex.models.agent_role import AgentDefinition
 from cubeplex.services.background_tasks import (
     BackgroundTaskService,
     CommandExecutionDetails,
@@ -39,6 +41,29 @@ async def test_workspace_delete_retains_cleanup_proof_until_retry(
     )
     assert created.status_code == 201, created.text
     workspace_id = created.json()["id"]
+    worker = await client.post(
+        f"/api/v1/ws/{workspace_id}/external-workers",
+        json={
+            "name": "Temp",
+            "protocol": "workflow",
+            "endpoint": "https://10.0.0.7/v1",
+            "api_key": "key",
+        },
+    )
+    assert worker.is_success, worker.text
+    async with session_factory() as session:
+        owner = await session.get(AgentDefinition, worker.json()["id"])
+        assert owner and owner.credential_id
+        secret_id = owner.credential_id
+    draft = {**owner.draft, "api_key": "rotated"}
+    updated = await client.put(
+        f"/api/v1/ws/{workspace_id}/external-workers/{owner.id}/draft", json=draft
+    )
+    assert updated.is_success, updated.text
+    async with session_factory() as session:
+        current = await session.get(AgentDefinition, owner.id)
+        assert current and current.credential_id and current.credential_id != secret_id
+        current_id = current.credential_id
     me = await client.get("/api/v1/auth/me")
     user_id = me.json()["id"]
 
@@ -156,6 +181,8 @@ async def test_workspace_delete_retains_cleanup_proof_until_retry(
     assert retry.status_code == 200, retry.text
     assert retry.json() == {"deleted": True, "cleanup_pending": False}
     async with session_factory() as session:
+        assert await session.get(Credential, secret_id) is None
+        assert await session.get(Credential, current_id) is None
         assert await session.get(Workspace, workspace_id) is None
         assert await session.get(ConversationExecutionAdmission, admission_id) is None
         assert await session.get(BackgroundTask, task_id) is None
