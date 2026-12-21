@@ -65,6 +65,33 @@ async def resolve_fields(
     return values, deliveries
 
 
+async def step_inputs(
+    scope: TaskScope,
+    parent: AgentTask,
+    source: ExecutionAttempt,
+    agent_id: str,
+    fields: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, str], set[str]]:
+    from cubeplex.services.agent_adapters.dify import absent
+
+    values, deliveries = await resolve_fields(scope, parent, fields)
+    inherited: set[str] = set()
+    inputs = source.intent.get("route", {}).get("inputs")
+    revision_id = source.intent.get("worker_revisions", {}).get(agent_id)
+    if inputs and revision_id:
+        roles = RoleRepository(scope.db, org_id=parent.org_id, workspace_id=parent.workspace_id)
+        worker = await roles.revision(agent_id, revision_id)
+        if worker.snapshot.get("protocol") == "agent":
+            # Only the pinned specialist's declared fields may leave the parent task.
+            form = worker.snapshot["last_check"]["capabilities"]["user_input_form"]
+            for field in form:
+                name = next(iter(field.values()))["variable"]
+                if not absent(inputs.get(name)):
+                    values[name] = inputs[name]
+                    inherited.add(name)
+    return values, deliveries, inherited
+
+
 async def dispatch_step(
     scope: TaskScope,
     parent: AgentTask,
@@ -99,7 +126,10 @@ async def dispatch_step(
         if any(rules.get(action) != "read" for action in actions):
             raise PermissionError("Only read-only lookups may be replaced")
     fields = proposal.inputs or {}
-    values, deliveries = await resolve_fields(scope, parent, fields)
+    source = await scope.db.get(ExecutionAttempt, parent.attempt_id)
+    if not source:
+        raise PermissionError
+    values, deliveries, _ = await step_inputs(scope, parent, source, proposal.agent_id, fields)
     # Keep wording and model-selected step names out of the business identity.
     # A fresh source permits recalculation but cannot repeat the same remote write.
     identity: list[Any] = [proposal.agent_id, values]
@@ -127,10 +157,6 @@ async def dispatch_step(
             raise PermissionError("Only read and draft steps can continue a conversation")
         await authorized_result(scope, prior.result_ref, parent)
         identity.append(continue_task_id)
-    source = await scope.db.get(ExecutionAttempt, parent.attempt_id)
-    if not source:
-        raise PermissionError
-
     roles = RoleRepository(scope.db, org_id=parent.org_id, workspace_id=parent.workspace_id)
     profile = await roles.revision(
         source.intent["superagent_id"], source.intent["profile_revision_id"]

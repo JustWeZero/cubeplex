@@ -503,3 +503,61 @@ it('retries a completed task and translates recovered workflow evidence', async 
   await screen.findByText(/Node finished · Succeeded/)
   expect(calls).toBe(2)
 })
+
+it('resumes only the waiting specialist with typed answers and a multiline query field', async () => {
+  const client = createApiClient('')
+  client.setWorkspaceId('ws')
+  const writes: unknown[] = []
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (init.method === 'POST') writes.push([url, JSON.parse(String(init.body))])
+    return Response.json({
+      state: 'needs_input',
+      target_revision: 'revision',
+      missing: {
+        query: { type: 'paragraph' },
+        count: { type: 'number' },
+        include: { type: 'checkbox' },
+      },
+      messages: [],
+      roots: [],
+      active_runs: [],
+      pending_approvals: [],
+      cursor: '2',
+    })
+  })
+  render(
+    <NextIntlClientProvider locale="en" messages={en}>
+      <ExecutionTasks
+        client={client}
+        workspaceId="ws"
+        conversationId="conv"
+        execution={{
+          tasks: [task('A'), { ...task('B'), external: true }],
+          roots: [],
+          active_runs: [],
+          pending_approvals: [],
+          cursor: '1',
+        }}
+        renderApproval={() => null}
+      />
+    </NextIntlClientProvider>,
+  )
+  const row = within(screen.getByRole('article', { name: 'B' }))
+  const query = 'first\nsecond'
+  fireEvent.change(await row.findByLabelText('query'), { target: { value: query } })
+  fireEvent.change(row.getByLabelText('count'), { target: { value: '0' } })
+  fireEvent.change(row.getByRole('combobox'), { target: { value: 'false' } })
+  fireEvent.click(row.getByText(en.executionTasks.delivery.confirm))
+  await waitFor(() =>
+    expect(writes).toEqual([
+      [
+        '/api/v1/ws/ws/tasks/B/confirm-target',
+        {
+          target_revision: 'revision',
+          client_message_id: 'revision',
+          inputs: { query, count: 0, include: false },
+        },
+      ],
+    ]),
+  )
+})
