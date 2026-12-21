@@ -1,15 +1,23 @@
 import type { Artifact, ArtifactVersion, Conversation } from '../types'
 import { toApiError, type ApiClient } from './client'
 
+export interface CreateConversationOptions {
+  draft?: boolean
+  multiAgent?: boolean
+  superagentId?: string
+  directAgentId?: string
+}
+
 export async function createConversation(
   client: ApiClient,
   title?: string,
-  opts: { draft?: boolean; multiAgent?: boolean; superagentId?: string } = {},
+  opts: CreateConversationOptions = {},
 ): Promise<Conversation> {
   const params = new URLSearchParams()
   if (title) params.set('title', title)
   if (opts.multiAgent) params.set('multi_agent', 'true')
   if (opts.superagentId) params.set('superagent_id', opts.superagentId)
+  if (opts.directAgentId) params.set('direct_agent_id', opts.directAgentId)
   if (opts.draft) params.set('draft', 'true')
   const qs = params.toString()
   const url = qs ? `/api/v1/conversations?${qs}` : '/api/v1/conversations'

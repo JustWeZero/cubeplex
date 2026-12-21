@@ -58,7 +58,7 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
   const [selectedRoot, setSelectedRoot] = useState('')
   const [metadata, setMetadata] = useState<Conversation>()
   const bound = metadata?.id === conversationId ? metadata : undefined
-  const { assistants, ready, error } = useSuperagents(bound?.multi_agent ? wsId : undefined)
+  const { assistants, ready, error } = useSuperagents(bound?.superagent_id ? wsId : undefined)
   const assistant = assistants.find((a) => a.id === bound?.superagent_id)
   const modelSyncPending = syncedConvId !== conversationId
 
@@ -293,6 +293,7 @@ export default function ChatPage({ params }: { params: Promise<{ wsId: string; i
             assistantLoading={!bound || (!ready && !error)}
             key={JSON.stringify([conversationId, userId])}
             assistant={assistant}
+            directAgentId={bound?.direct_agent_id}
             memberModel={bound?.member_model}
             multiAgent={bound?.multi_agent ?? !!execution}
             conversationId={conversationId}

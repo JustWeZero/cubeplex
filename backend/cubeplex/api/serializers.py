@@ -25,6 +25,7 @@ def serialize_conversation(c: Conversation) -> dict[str, Any]:
         "title": c.title,
         "multi_agent": c.multi_agent,
         "superagent_id": c.superagent_id,
+        "direct_agent_id": c.attributes.get("direct_agent_id"),
         "topic_id": c.topic_id,
         "is_pinned": c.is_pinned,
         "is_group_chat": c.is_group_chat,

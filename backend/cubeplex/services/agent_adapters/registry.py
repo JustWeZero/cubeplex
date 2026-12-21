@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
 from cubeplex.llm.snapshot import LLMSnapshot
-from cubeplex.models import AgentTask, ExecutionAttempt, ExternalOperation
+from cubeplex.models import AgentTask, Conversation, ExecutionAttempt, ExternalOperation
 from cubeplex.models.agent_role import AgentDefinition, AgentRevision
 from cubeplex.repositories.agent_role import RoleRepository
 from cubeplex.repositories.base import ScopedRepository
@@ -172,28 +172,55 @@ async def admit(
     return result
 
 
+def supports_direct_chat(revision: AgentRevision) -> bool:
+    return revision.snapshot.get("protocol") == "chatflow"
+
+
+async def direct_revision(roles: RoleRepository, target: str, actor: str) -> AgentRevision:
+    role = await roles.for_use(target, actor)
+    if (
+        not role
+        or role.kind != "external"
+        or not role.active_revision_id
+        or not (await roles.policy(role.id)).permits(actor)
+    ):
+        raise HTTPException(404)
+    revision = await roles.revision(role.id, role.active_revision_id)
+    if not supports_direct_chat(revision):
+        raise HTTPException(409, "Direct chat is unavailable for this protocol")
+    return revision
+
+
 async def resolve_operation(
     db: AsyncSession, attempt: ExecutionAttempt, actor: str, target: str
 ) -> Binding:
     ws, org = attempt.workspace_id, attempt.org_id
-    if (
-        attempt.intent.get("role_kind") != "external"
-        or not attempt.intent.get("superagent_id")
-        or attempt.intent.get("worker_revisions", {}).get(attempt.agent_id)
-        != attempt.intent.get("revision_id")
-    ):
+    if attempt.intent.get("role_kind") != "external" or attempt.intent.get(
+        "worker_revisions", {}
+    ).get(attempt.agent_id) != attempt.intent.get("revision_id"):
         raise HTTPException(404)
     roles = RoleRepository(db, org_id=org, workspace_id=ws)
     role = await roles.for_use(attempt.agent_id, actor, attempt.conversation_id)
-    if (
-        not role
-        or role.kind != "external"
-        or not (await roles.policy(role.id)).permits(actor)
-        or not (await roles.policy(attempt.intent["superagent_id"])).permits(actor)
-    ):
+    if not role or role.kind != "external" or not (await roles.policy(role.id)).permits(actor):
         raise HTTPException(404)
     rev = await roles.revision(role.id, attempt.intent["revision_id"])
     if attempt.agent_id != target:
+        raise HTTPException(404)
+    if not attempt.intent.get("superagent_id"):
+        # A missing supervisor alone never grants permission to dispatch.
+        conversation = await db.get(Conversation, attempt.conversation_id)
+        if (
+            not conversation
+            or conversation.workspace_id != ws
+            or conversation.org_id != org
+            or conversation.superagent_id
+            or conversation.attributes.get("direct_agent_id") != target
+            or conversation.creator_user_id != actor
+            or not supports_direct_chat(rev)
+        ):
+            raise HTTPException(404)
+        return await worker_binding(db, role, actor, rev)
+    if not (await roles.policy(attempt.intent["superagent_id"])).permits(actor):
         raise HTTPException(404)
     supervisor = await roles.for_use(
         attempt.intent["superagent_id"], actor, attempt.conversation_id

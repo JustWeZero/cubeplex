@@ -1,5 +1,7 @@
 """A supervisor and a directly addressed assignment must call the same published worker."""
 
+import json
+
 import httpx
 import pytest
 import respx
@@ -17,31 +19,104 @@ from tests.e2e.external_fixtures import Clients, claim_external
 from tests.e2e.test_supervisor_delivery import call, claim, tools_for
 
 
-async def test_specialist_dispatch(
+async def published_chatflow(
     four_layer_admin_and_member: Clients,
     monkeypatch: pytest.MonkeyPatch,
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    (admin, ws, uid), (member, _, _) = four_layer_admin_and_member
+) -> str:
+    (admin, ws, _), _ = four_layer_admin_and_member
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     base = f"/api/v1/ws/{ws}"
-    conversations = base + "/conversations"
     endpoint = "https://10.2.3.5/v1"
     draft = {"name": "Ask", "protocol": "chatflow", "endpoint": endpoint, "api_key": "first-key"}
     path = base + "/external-workers"
     agent = (await admin.post(path, json=draft)).json()["id"]
     path += "/" + agent
 
-    async def publish(url: str) -> None:
-        with respx.mock as network:
-            network.route(url__startswith="http://test/").pass_through()
-            network.get(url + "/info").respond(json={"mode": "advanced-chat"})
-            network.get(url + "/parameters").respond(json={"user_input_form": []})
-            assert (await admin.post(path + "/check")).is_success
-            published = await admin.post(path + "/publish")
-            assert published.is_success, published.text
+    await publish(admin, path, endpoint)
+    return agent
 
-    await publish(endpoint)
+
+async def publish(admin: httpx.AsyncClient, path: str, url: str) -> None:
+    with respx.mock as network:
+        network.route(url__startswith="http://test/").pass_through()
+        network.get(url + "/info").respond(json={"mode": "advanced-chat"})
+        network.get(url + "/parameters").respond(json={"user_input_form": []})
+        assert (await admin.post(path + "/check")).is_success
+        published = await admin.post(path + "/publish")
+        assert published.is_success, published.text
+
+
+async def test_direct_chatflow(
+    four_layer_admin_and_member: Clients,
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    (admin, ws, uid), (member, _, _) = four_layer_admin_and_member
+    agent = await published_chatflow(four_layer_admin_and_member, monkeypatch)
+    base = f"/api/v1/ws/{ws}/conversations"
+    url = f"{base}?direct_agent_id={agent}"
+    catalog = (await member.get(f"/api/v1/ws/{ws}/external-workers")).json()
+    assert any(row["id"] == agent and row["protocol"] == "chatflow" for row in catalog)
+    assert (await member.post(url + "&multi_agent=true&superagent_id=other")).status_code == 409
+    created = await member.post(url)
+    assert created.is_success, created.text
+    chat = base + "/" + created.json()["id"]
+    assert created.json()["direct_agent_id"] == agent and not created.json()["superagent_id"]
+    first = {"content": "hello", "client_message_id": "first"}
+    forged = await member.post(chat + "/messages", json={**first, "agent_id": "other"})
+    assert forged.status_code == 409
+
+    async def send(path: str, key: str, *, other: bool = False) -> dict[str, str]:
+        client = admin if other else member
+        sent = await client.post(path + "/messages", json={**first, "client_message_id": key})
+        assert sent.is_success, sent.text
+        with respx.mock as network:
+            endpoint = "https://10.2.3.5/v1"
+            network.get(endpoint + "/info").respond(json={"mode": "advanced-chat"})
+            network.get(endpoint + "/parameters").respond(json={"user_input_form": []})
+            route = network.post(endpoint + "/chat-messages").respond(
+                headers={"content-type": "text/event-stream"},
+                text=(
+                    'data: {"event":"workflow_started","task_id":"first"}\n\n'
+                    'data: {"event":"message","answer":"sent"}\n\n'
+                    'data: {"event":"message_end","conversation_id":"remote"}\n\n'
+                    'data: {"event":"workflow_finished","data":{"status":"succeeded"}}\n\n'
+                ),
+            )
+            await execute_step(await claim_external(session_factory, sent.json()))
+            payload: dict[str, str] = json.loads(route.calls.last.request.content)
+            return payload
+
+    original = await send(chat, "first")
+    assert (await member.get(chat)).json()["direct_agent_id"] == agent
+    assert (await member.get(chat + "/bootstrap")).json()["tasks"][0]["result_ref"]
+    following = await send(chat, "second")
+    assert following["conversation_id"] == "remote" and original["user"] == following["user"]
+    separate = await send(base + "/" + (await admin.post(url)).json()["id"], "first", other=True)
+    assert not separate.get("conversation_id") and separate["user"] != original["user"]
+    async with session_factory.begin() as db:
+        policy = await db.scalar(select(AgentPolicy).where(AgentPolicy.agent_id == agent))
+        assert policy
+        policy.member_access = "selected"
+        policy.allowed_user_ids = [uid]
+    assert (await member.post(url)).status_code == 404
+    for key in ("first", "new"):
+        denied = await member.post(chat + "/messages", json={**first, "client_message_id": key})
+        assert denied.status_code == 404
+
+
+async def test_specialist_dispatch(
+    four_layer_admin_and_member: Clients,
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    (admin, ws, uid), (member, _, _) = four_layer_admin_and_member
+    base = f"/api/v1/ws/{ws}"
+    conversations = base + "/conversations"
+    endpoint = "https://10.2.3.5/v1"
+    draft = {"name": "Ask", "protocol": "chatflow", "endpoint": endpoint, "api_key": "first-key"}
+    agent = await published_chatflow(four_layer_admin_and_member, monkeypatch)
+    path = base + "/external-workers/" + agent
     body = {"content": "question", "client_message_id": "direct", "agent_id": agent}
     outside = await create_worker_conversation(member, conversations)
     rejected = await member.post(
@@ -71,7 +146,7 @@ async def test_specialist_dispatch(
     new_url = "https://10.2.3.6/v1"
     changed = {**draft, "api_key": "second-key", "endpoint": new_url}
     assert (await admin.put(path + "/draft", json=changed)).is_success
-    await publish(new_url)
+    await publish(admin, path, new_url)
     child = await call(tools["delegate_task"], agent_id=agent, content="ask", wake_on_result=True)
     child = (await member.get(base + "/tasks/" + child["task_id"])).json()
     transport = admin._transport

@@ -426,6 +426,7 @@ async def create_conversation(
     draft: bool = False,
     multi_agent: bool = False,
     superagent_id: str | None = None,
+    direct_agent_id: str | None = None,
 ) -> dict[str, object]:
     """Create a new conversation.
 
@@ -442,7 +443,17 @@ async def create_conversation(
     )
     if not multi_agent and superagent_id is not None:
         raise HTTPException(409, "Assistant requires multi-agent mode")
-    if multi_agent:
+    if direct_agent_id is not None:
+        from cubeplex.services.agent_adapters.registry import direct_revision
+        from cubeplex.services.agent_profiles import Profiles
+
+        if superagent_id is not None:
+            raise HTTPException(409, "Choose one conversation target")
+        profiles = Profiles(session, backend, ctx.org_id, ctx.user.id, ctx.workspace_id)
+        direct = await direct_revision(profiles.roles, direct_agent_id, ctx.user.id)
+        title = title or direct.snapshot["name"]
+        multi_agent = True
+    elif multi_agent:
         from cubeplex.models import Workspace
         from cubeplex.services.agent_profiles import Profiles
 
@@ -459,7 +470,11 @@ async def create_conversation(
         except ValueError as exc:
             raise HTTPException(409, "Choose an available published assistant") from exc
     conversation = await repo.create(
-        title=title, draft=draft, multi_agent=multi_agent, superagent_id=superagent_id
+        title=title,
+        draft=draft,
+        multi_agent=multi_agent,
+        superagent_id=superagent_id,
+        direct_agent_id=direct_agent_id,
     )
     return _serialize_conversation(conversation)
 
@@ -1991,7 +2006,11 @@ async def get_admitted_run(
     _, admission = await ConversationExecutionAdmissionRepository(
         session, org_id=ctx.org_id, workspace_id=ctx.workspace_id
     ).message_source(
-        "web", client_message_id, conversation_id, ctx.user.id, bool(conversation.superagent_id)
+        "web",
+        client_message_id,
+        conversation_id,
+        ctx.user.id,
+        bool(conversation.superagent_id or conversation.attributes.get("direct_agent_id")),
     )
     if (
         admission is None

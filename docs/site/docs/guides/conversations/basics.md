@@ -287,6 +287,10 @@ Use `GET /managed-files/{file_id}/versions/{version}` to download an authorized 
 
 In Agent Center, create an external Worker, choose its protocol and enter the endpoint, API key and audience. Prefer HTTPS on a private network. A private CA applies only to this Worker. **Save and test** reads capabilities without starting a task. Publish the Worker and add it to one or more assistants. Publish it disabled to block new requests.
 
+To chat without a SuperAgent, open an available published Chatflow in **Agent Center** and choose **Start using**. Reopen the conversation from history to continue. Starting another conversation creates a separate remote session. Access is checked on each turn. Using the same specialist through a SuperAgent still requires that assistant’s permission and worker selection.
+
+In the workspace API, call `POST /conversations?direct_agent_id={agent_id}` and send messages to `POST /conversations/{id}/messages`. The conversation fixes the recipient.
+
 Under `/api/v1/ws/{workspace_id}`, send `POST /tasks/{parent_id}/external` with `agent_id`, `client_message_id`, `content` and optional `inputs`. The published specialist determines the destination. Pass `continue_task_id` to resume a successful session under the same root with the same specialist and target. Workflow returns a single result and cannot resume a session. Following up in the conversation reuses the authorized instance.
 
 Before each request the worker checks current permissions, destination, protocol, identity and credential revision. A change before submission pauses the task. Review the changes or fill in missing fields in the task card. A rename or an unrelated membership edit needs no confirmation.

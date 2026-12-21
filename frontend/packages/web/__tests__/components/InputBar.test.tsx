@@ -483,6 +483,15 @@ describe('InputBar', () => {
     expect(storeMocks.send).not.toHaveBeenCalled()
   })
 
+  it('sends a direct conversation turn without a supervisor or a selected model', async () => {
+    storeMocks.send.mockResolvedValue(undefined)
+    renderWithIntl(<InputBar conversationId="conv-1" multiAgent directAgentId="ask" />)
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'hello' } })
+    fireEvent.click(screen.getByTestId('send-button'))
+    await waitFor(() => expect(storeMocks.send).toHaveBeenCalled())
+    expect(storeMocks.send.mock.calls[0][5]).toEqual({ multiAgent: true })
+  })
+
   it('sends model_key: null when the user has not picked a model', async () => {
     storeMocks.send.mockResolvedValue(undefined)
     renderWithIntl(<InputBar conversationId="conv-1" />)

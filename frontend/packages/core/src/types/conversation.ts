@@ -5,6 +5,7 @@ export interface Conversation {
   title: string
   multi_agent?: boolean
   superagent_id?: string | null
+  direct_agent_id?: string | null
   member_model?: import('../api/superagentModels').DirectModel | null
   is_pinned: boolean
   topic_id?: string | null

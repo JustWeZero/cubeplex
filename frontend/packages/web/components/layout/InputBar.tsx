@@ -66,6 +66,7 @@ type ComposerPanel = 'slash' | 'plus' | 'skills' | 'mcp' | null
 
 interface InputBarProps {
   conversationId?: string
+  directAgentId?: string | null
   multiAgent?: boolean
   assistantLoading?: boolean
   assistant?: Assistant
@@ -92,6 +93,7 @@ function isInteractiveTarget(target: EventTarget): boolean {
 
 export function InputBar({
   conversationId,
+  directAgentId,
   multiAgent = false,
   assistantLoading = false,
   assistant,
@@ -134,7 +136,7 @@ export function InputBar({
     return execution.roots.findLast((run) => run.task_id && roots.has(run.task_id))
   })
   const picker = useAgentTarget(
-    multiAgent ? workspaceId : null,
+    multiAgent && !directAgentId ? workspaceId : null,
     onSubmit ? undefined : conversationId,
     last,
     assistant,
@@ -165,7 +167,7 @@ export function InputBar({
   const presetFetchStatus = presetStore((s) => s.presetFetchStatus)
   const presets = presetStore((s) => s.presets)
   const selectionBlocked = multiAgent
-    ? !assistant || (!target && !validModel)
+    ? !directAgentId && (!assistant || (!target && !validModel))
     : Boolean(workspaceId) && presetFetchStatus === 'ready' && presets.length === 0
   const requestOpenShare = useComposerChromeStore((s) => s.requestOpenShare)
   const requestRename = useComposerChromeStore((s) => s.requestRename)
@@ -702,7 +704,7 @@ export function InputBar({
 
   return (
     <div className={cn(CHAT_COLUMN_CLASS, 'pb-[env(safe-area-inset-bottom)]')}>
-      {multiAgent && (
+      {multiAgent && !directAgentId && (
         <div className="flex flex-wrap items-center gap-2 pb-2 text-sm">
           {!onSubmit && (
             <>

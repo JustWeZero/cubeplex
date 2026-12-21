@@ -6,7 +6,13 @@ import { useTranslations } from 'next-intl'
 import { useState } from 'react'
 import useSWR from 'swr'
 import { toast } from 'sonner'
-import { useAuthStore, useWorkspaceStore, type SuperagentModel } from '@cubeplex/core'
+import {
+  createApiClient,
+  useConversationStore,
+  useAuthStore,
+  useWorkspaceStore,
+  type SuperagentModel,
+} from '@cubeplex/core'
 import {
   DraftConflict,
   profileRequest,
@@ -41,6 +47,7 @@ type CatalogProps = Selection & {
   manage: boolean
   root: string
   base: string
+  wsId?: string
   settings?: string
   endpoint: (kind?: ProfileKind) => string
   catalog: import('swr').SWRResponse<CatalogData>
@@ -87,6 +94,7 @@ export function WorkspaceAgents({ wsId, ...selection }: Selection & { wsId: stri
       manage={admin}
       base={'/w/' + wsId + '/agents'}
       root={root}
+      wsId={wsId}
       settings={settings}
       catalog={catalog}
       endpoint={(kind) =>
@@ -382,6 +390,28 @@ function CatalogView(props: CatalogProps) {
           <h2 className="text-lg font-semibold">{row.name}</h2>
           <p className="text-muted-foreground">{status(row)}</p>
           <p>{row.draft?.description ?? row.description}</p>
+          {props.wsId &&
+            kind === 'external' &&
+            row.active_revision_id &&
+            row.available &&
+            (row.protocol ?? row.draft?.protocol) === 'chatflow' && (
+              <Button
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    const client = createApiClient('')
+                    const wsId = props.wsId!
+                    client.setWorkspaceId(wsId)
+                    const chat = await useConversationStore.getState().create(client, undefined, {
+                      directAgentId: row.id,
+                    })
+                    router.push('/w/' + wsId + '/conversations/' + chat.id)
+                  }, false)
+                }
+              >
+                {t('startUsing')}
+              </Button>
+            )}
           {row.draft?.protocol && <SpecialistStatus record={row} />}
           {kind === 'supervisor' &&
             (row.draft ? (

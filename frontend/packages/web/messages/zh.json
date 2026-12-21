@@ -195,6 +195,7 @@
     "unchecked": "尚未检查",
     "checked": "检查通过",
     "disabled": "已停用",
+    "startUsing": "开始使用",
     "removeSpecialist": "删除专员",
     "confirmDelete": "删除专员及其凭据",
     "specialistInUse": "此专员有任务记录或仍在使用中。停用专员可阻止新请求。",

@@ -372,7 +372,8 @@ class ConversationExecutionService:
                     ("running", "queued", "waiting", "blocked", "preparing", "reconciling")
                 ),
                 col(ExecutionAttempt.intent)["read_messages"].is_not(None)
-                | col(ExecutionAttempt.intent)["superagent_id"].as_string().is_not(None),
+                | col(ExecutionAttempt.intent)["superagent_id"].as_string().is_not(None)
+                | (col(ExecutionAttempt.intent)["role_kind"].as_string() == "external"),
                 col(ConversationExecutionAdmission.run_stop_requested_at).is_(None),
             )
             .with_for_update()
@@ -1145,10 +1146,19 @@ class ConversationExecutionService:
         conversation = await self.lock_authorized_conversation(conversation_id, actor_user_id)
         if trial_id != conversation.attributes.get("trial_id"):
             raise LookupError("Conversation not found")
+        direct_agent_id = conversation.attributes.get("direct_agent_id")
         if conversation.multi_agent:
             if namespace != "web":
                 raise ExecutionConflictError("worker admission disabled")
             route = route or MessageRoute()
+            if direct_agent_id:
+                if conversation.superagent_id or actor_user_id != conversation.creator_user_id:
+                    raise LookupError("Unknown direct conversation")
+                if route.agent_id not in (None, direct_agent_id) or route.model_dump(
+                    exclude_none=True, exclude={"agent_id", "inputs"}
+                ):
+                    raise ExecutionConflictError("Direct conversation target is fixed")
+                route = MessageRoute(agent_id=direct_agent_id, inputs=route.inputs)
         elif route is not None:
             raise ExecutionConflictError("routing requires a multi-agent conversation")
         fingerprint = self._fingerprint(intent, route)
@@ -1160,7 +1170,7 @@ class ConversationExecutionService:
             source_id,
             conversation_id,
             actor_user_id,
-            bool(route and conversation.superagent_id),
+            bool(route and (conversation.superagent_id or direct_agent_id)),
         )
         if previous is not None:
             if (
@@ -1228,7 +1238,15 @@ class ConversationExecutionService:
             from cubeplex.services.agent_profiles import Profiles
 
             backend = backend or FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
-            if not conversation.superagent_id:
+            if direct_agent_id:
+                from cubeplex.services.agent_adapters.registry import direct_revision
+
+                profiles = Profiles(
+                    self.session, backend, self.org_id, actor_user_id, self.workspace_id
+                )
+                direct = await direct_revision(profiles.roles, direct_agent_id, actor_user_id)
+                worker_revisions = {direct_agent_id: direct.id}
+            elif not conversation.superagent_id:
                 raise LookupError("Conversation has no assistant")
             if not in_flight:
                 await self.check_worker_capacity()

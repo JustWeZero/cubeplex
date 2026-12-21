@@ -735,9 +735,11 @@ class Profiles:
         if info["available"]:
             info.update(self.a2a_details(data))
             info["is_default"] = (await self.workspace()).default_superagent_id == row.id
+        if "protocol" in data:
+            info["protocol"] = data["protocol"]
         if admin:
             if "protocol" in data:
-                info.update(protocol=data["protocol"], endpoint=data["endpoint"])
+                info["endpoint"] = data["endpoint"]
             info["source_agent_id"] = row.source_agent_id
             info["policy"] = (await self.roles.local_policy(row.id)).model_dump(
                 include={"enabled", "allowed_user_ids", "member_access"}

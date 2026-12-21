@@ -667,3 +667,39 @@ it('refreshes published Agent inputs against the current draft without a manual 
   expect(screen.getByText('query · Field added')).toBeTruthy()
   expect(screen.getByText(en.agentCenter.unsupportedInput)).toBeTruthy()
 })
+
+it('opens a member Chatflow without a supervisor in the selected workspace', async () => {
+  vi.stubGlobal('matchMedia', () => ({
+    matches: true,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }))
+  const create = vi.fn()
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/external-workers'))
+      return Response.json([
+        {
+          id: 'ask',
+          kind: 'external',
+          name: 'Ask',
+          protocol: 'chatflow',
+          active_revision_id: 'r',
+          available: true,
+        },
+      ])
+    if (url.includes('/conversations')) {
+      create(url, init?.method)
+      return Response.json({ id: 'chat', direct_agent_id: 'ask', multi_agent: true })
+    }
+    if (url.endsWith('/admin/me')) return Response.json({ is_admin: false })
+    return Response.json([])
+  })
+  render(
+    <NextIntlClientProvider locale="en" messages={en}>
+      <WorkspaceAgents wsId="b" id="ask" />
+    </NextIntlClientProvider>,
+  )
+  fireEvent.click(await screen.findByRole('button', { name: 'Start using' }))
+  await waitFor(() => expect(push).toHaveBeenCalledWith('/w/b/conversations/chat'))
+  expect(create).toHaveBeenCalledWith('/api/v1/ws/b/conversations?direct_agent_id=ask', 'POST')
+})

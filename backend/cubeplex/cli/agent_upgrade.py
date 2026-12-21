@@ -77,7 +77,7 @@ async def inventory(db: AsyncSession, org: str) -> dict[str, Any]:
         queries["remaining"] = (
             "SELECT workspace_id,count(*) FROM conversations WHERE "
             "org_id=:org AND multi_agent AND superagent_id IS NULL "
-            "GROUP BY workspace_id"
+            "AND attributes->>'direct_agent_id' IS NULL GROUP BY workspace_id"
         )
         queries["public"] = "SELECT public_workspace_id FROM organizations WHERE id=:org"
     for key, sql in queries.items():
@@ -147,6 +147,7 @@ async def migrate_space(
                 Conversation.workspace_id == ws,
                 col(Conversation.multi_agent).is_(True),
                 col(Conversation.superagent_id).is_(None),
+                col(Conversation.attributes)["direct_agent_id"].as_string().is_(None),
             )
             .order_by(Conversation.id)
             .limit(batch)

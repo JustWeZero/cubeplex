@@ -47,7 +47,7 @@ export interface ConversationStore {
   create(
     client: ApiClient,
     title?: string,
-    opts?: { draft?: boolean; multiAgent?: boolean; superagentId?: string },
+    opts?: import('../api/conversations').CreateConversationOptions,
   ): Promise<Conversation>
   fork(client: ApiClient, sourceId: string, afterRunId: string): Promise<Conversation>
   remove(client: ApiClient, id: string): Promise<DeleteConversationResult>
@@ -88,7 +88,7 @@ export const useConversationStore = create<ConversationStore>((set, get) => ({
   async create(
     client: ApiClient,
     title?: string,
-    opts?: { draft?: boolean; multiAgent?: boolean; superagentId?: string },
+    opts?: import('../api/conversations').CreateConversationOptions,
   ) {
     set({ isLoading: true, error: null })
     try {

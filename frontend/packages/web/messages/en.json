@@ -195,6 +195,7 @@
     "unchecked": "Not checked",
     "checked": "Check passed",
     "disabled": "Disabled",
+    "startUsing": "Start using",
     "removeSpecialist": "Delete specialist",
     "confirmDelete": "Delete specialist and its credentials",
     "specialistInUse": "This specialist has task history or is still in use. Disable it to block new requests.",
