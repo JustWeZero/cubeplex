@@ -94,6 +94,51 @@ async def test_direct_agent_form(
         assert payload["inputs"] == {**values, "count": 0}
         assert payload["query"] == "hello" and payload["response_mode"] == "streaming"
         assert (await member.get(chat + "/bootstrap")).json()["tasks"][0]["result_ref"]
+        latest = [{"number": {"variable": "new", "required": True}}]
+        params.respond(json={"user_input_form": latest})
+        assert (await admin.post(path + "/check")).is_success
+        assert (await admin.post(path + "/publish")).is_success
+        follow = {"content": "continue", "client_message_id": "next"}
+        sent = await member.post(chat + "/messages", json=follow)
+        assert sent.is_success, sent.text
+        await execute_step(await claim_external(session_factory, sent.json()))
+        assert route.call_count == 2
+        assert json.loads(route.calls.last.request.content) == {
+            **payload,
+            "conversation_id": "remote",
+            "query": "continue",
+        }
+        changed = {**follow, "client_message_id": "edit", "inputs": {**values, "query": "other"}}
+        assert (await member.post(chat + "/messages", json=changed)).status_code == 409
+        fresh = await member.post(f"{base}/conversations?direct_agent_id={agent}")
+        assert fresh.json()["agent_form"]["user_input_form"] == latest
+        assert (await member.get(chat)).json()["agent_form"]["user_input_form"] == fields
+        new_chat = base + "/conversations/" + fresh.json()["id"]
+        start = {**body, "inputs": {"new": 23}}
+        sent = await member.post(new_chat + "/messages", json=start)
+        assert sent.is_success, sent.text
+        await execute_step(await claim_external(session_factory, sent.json()))
+        assert route.call_count == 3
+        request = json.loads(route.calls.last.request.content)
+        assert "conversation_id" not in request and request["user"] != payload["user"]
+        assert request["inputs"] == {"new": 23}
+
+        # A publication between opening the form and submitting it invalidates the draft.
+        stale = await member.post(f"{base}/conversations?direct_agent_id={agent}")
+        stale_chat = base + "/conversations/" + stale.json()["id"]
+        sent = await member.post(stale_chat + "/messages", json=start)
+        assert sent.is_success, sent.text
+        params.respond(json={"user_input_form": fields})
+        await execute_step(await claim_external(session_factory, sent.json()))
+        assert route.call_count == 3
+
+        updated = {**draft, "api_key": "second-key"}
+        assert (await admin.put(path + "/draft", json=updated)).is_success
+        assert (await admin.post(path + "/check")).is_success
+        assert (await admin.post(path + "/publish")).is_success
+        follow["client_message_id"] = "rotated"
+        assert (await member.post(chat + "/messages", json=follow)).status_code == 409
+        assert route.call_count == 3
 
 
 async def test_direct_chatflow(

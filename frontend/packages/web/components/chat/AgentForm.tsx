@@ -1,18 +1,56 @@
-import type { Conversation } from '@cubeplex/core'
+import { type Conversation, createApiClient, useConversationStore } from '@cubeplex/core'
+import { useRouter } from 'next/navigation'
+import { toast } from 'sonner'
+import { useWorkspaceContext } from '@/hooks/useWorkspaceContext'
 import { useTranslations } from 'next-intl'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 
 export type AgentForm = NonNullable<Conversation['agent_form']>
 
+function NewAgentChat({ agentId }: { agentId: string }) {
+  const { workspaceId } = useWorkspaceContext()
+  const router = useRouter()
+  const t = useTranslations('specialists')
+  const [busy, setBusy] = useState(false)
+
+  async function restart() {
+    if (!workspaceId || busy) return
+    setBusy(true)
+    try {
+      const client = createApiClient('')
+      client.setWorkspaceId(workspaceId)
+      const chat = await useConversationStore.getState().create(client, undefined, {
+        directAgentId: agentId,
+      })
+      router.push('/w/' + workspaceId + '/conversations/' + chat.id)
+    } catch {
+      toast.error(t('failed'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 pb-2 text-sm text-muted-foreground">
+      <span>{t('savedInputs')}</span>
+      <Button type="button" size="sm" variant="outline" disabled={busy} onClick={restart}>
+        {t('restartChat')}
+      </Button>
+    </div>
+  )
+}
+
 export function useAgentForm(
+  agentId: string | null | undefined,
   form: AgentForm | null | undefined,
   first: boolean,
   suggest: (message: string) => void,
 ) {
   const t = useTranslations('specialists')
   const [values, setValues] = useState<Record<string, string>>({})
-  if (!form) return { blocked: false }
+  if (!form || !agentId) return { blocked: false }
+  if (!first) return { blocked: false, panel: <NewAgentChat agentId={agentId} /> }
   const inputs: Record<string, string | number | boolean> = Object.create(null)
   let blocked = false
   const controls = []
@@ -83,36 +121,34 @@ export function useAgentForm(
   }
   const panel = (
     <section className="max-h-[35dvh] space-y-2 overflow-y-auto pb-2 text-sm wrap-anywhere">
-      {first && (
-        <>
-          <strong>
-            {form.avatar} {form.name}
-          </strong>
-          {form.description && <p className="text-muted-foreground">{form.description}</p>}
-          {typeof form.opening_statement === 'string' && <p>{form.opening_statement}</p>}
-          {Array.isArray(form.suggested_questions) && (
-            <div className="flex flex-wrap gap-2">
-              {form.suggested_questions.map(
-                (q, index) =>
-                  typeof q === 'string' && (
-                    <Button
-                      key={index}
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="h-auto whitespace-normal"
-                      onClick={() => suggest(q)}
-                    >
-                      {q}
-                    </Button>
-                  ),
-              )}
-            </div>
-          )}
-        </>
-      )}
+      <>
+        <strong>
+          {form.avatar} {form.name}
+        </strong>
+        {form.description && <p className="text-muted-foreground">{form.description}</p>}
+        {typeof form.opening_statement === 'string' && <p>{form.opening_statement}</p>}
+        {Array.isArray(form.suggested_questions) && (
+          <div className="flex flex-wrap gap-2">
+            {form.suggested_questions.map(
+              (q, index) =>
+                typeof q === 'string' && (
+                  <Button
+                    key={index}
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-auto whitespace-normal"
+                    onClick={() => suggest(q)}
+                  >
+                    {q}
+                  </Button>
+                ),
+            )}
+          </div>
+        )}
+      </>
       {controls.length > 0 && (
-        <details open={first}>
+        <details open>
           <summary className="cursor-pointer">{t('agentInputs')}</summary>
           <div className="grid gap-2 py-2 sm:grid-cols-2">{controls}</div>
         </details>

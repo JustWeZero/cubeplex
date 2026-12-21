@@ -1,5 +1,7 @@
 {
   "specialists": {
+    "savedInputs": "This chat reuses its original inputs. To change them or if the app no longer accepts them, start a new conversation.",
+    "restartChat": "Start a new conversation",
     "agentInputs": "Agent inputs",
     "unsupportedField": "Unsupported field: {name} ({type})",
     "yesValue": "Yes",

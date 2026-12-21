@@ -225,6 +225,23 @@ async def resolve_operation(
             )
         ):
             raise HTTPException(404)
+        if rev.snapshot["protocol"] == "agent":
+            if (
+                not role.active_revision_id
+                or conversation.attributes.get("agent_revision") != rev.id
+            ):
+                raise HTTPException(409, "Start a new Agent conversation")
+            if role.active_revision_id != rev.id:
+                active = await roles.revision(role.id, role.active_revision_id)
+                identity = (
+                    "endpoint",
+                    "protocol",
+                    "ca_pem",
+                    "credential_id",
+                    "credential_revision",
+                )
+                if any(active.snapshot.get(k) != rev.snapshot.get(k) for k in identity):
+                    raise HTTPException(409, "Agent destination changed. Start a new conversation")
         return await worker_binding(db, role, actor, rev)
     if not (await roles.policy(attempt.intent["superagent_id"])).permits(actor):
         raise HTTPException(404)

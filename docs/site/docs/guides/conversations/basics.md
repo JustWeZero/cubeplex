@@ -291,6 +291,8 @@ To chat without a SuperAgent, open an available published Chatflow in **Agent Ce
 
 For a published Dify Agent, choose **Start using** to load its current form. A suggested question fills the message box so you can edit it before sending. If there are no inputs, send your message directly. Otherwise expand **Agent inputs**, check the defaults and complete the required fields. Zero and **No** are valid values. A field called `query` is separate from your message. Unsupported fields block sending and are identified in the form.
 
+The first message saves the form values, including defaults. CubePlex resends them on each turn, even after a new release. Choose **Start a new conversation** to change the values. This loads the latest form and keeps the original chat in history. Start a new conversation if the form changed before your first message, the app rejects the old session, or the destination or credential changed. CubePlex does not move your conversation to another app automatically.
+
 In the workspace API, call `POST /conversations?direct_agent_id={agent_id}` and send messages to `POST /conversations/{id}/messages`. The conversation fixes the recipient.
 
 For a single run, choose **Start using** in Agent Center. Fill in the published Workflow fields or enter a text task for A2A or Hermes, then choose **Run once**. A2A requires a verified text interface and Hermes requires verified submission and status endpoints. If these checks fail or the form is unsupported, ask an administrator to check and publish the specialist again. Reopen the result in history. To run again, start a new run in Agent Center.
