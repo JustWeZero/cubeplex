@@ -1,8 +1,10 @@
 """Job lookup is always scoped to a workspace and its original run."""
 
+from datetime import datetime
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from cubeplex.models import ExecutionAttempt, ToolJob
+from cubeplex.models import ExecutionAttempt, ToolJob, ToolJobEvent
 from cubeplex.repositories.base import ScopedRepository
 
 
@@ -29,3 +31,24 @@ class ToolJobRepository(ScopedRepository[ToolJob]):
 
     async def owned(self, job_id: str) -> ToolJob | None:
         return (await self.session.execute(self.owner.filter_by(id=job_id))).scalar_one_or_none()
+
+
+def settle_job(
+    db: AsyncSession, row: ToolJob, state: str, now: datetime, *, suppressed: bool = False
+) -> None:
+    """The caller holds the attempt and job locks. Invalidate in-flight observations."""
+    row.state = state
+    row.revision += 1
+    row.next_check_at = row.lease_until = None
+    row.updated_at = now
+    db.add(
+        ToolJobEvent(
+            org_id=row.org_id,
+            workspace_id=row.workspace_id,
+            attempt_id=row.attempt_id,
+            job_id=row.id,
+            revision=row.revision,
+            state=state,
+            delivery_state="suppressed" if suppressed else "pending",
+        )
+    )
