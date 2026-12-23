@@ -36,6 +36,7 @@ def describe(task: AgentTask, attempt: ExecutionAttempt) -> dict[str, Any]:
         "unmet_requirements": delivery.get("unmet_requirements", []),
         "final_result_ref": task.result_ref if delivery else None,
         "reason": step.get("reason"),
+        "pause_reason": attempt.intent.get("pause_reason"),
         "required": step.get("required"),
         "step_id": step.get("step_id"),
         "task_id": task.id,

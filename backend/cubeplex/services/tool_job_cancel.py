@@ -9,9 +9,9 @@ from redis.asyncio import Redis
 
 from cubeplex.credentials.encryption import EncryptionBackend
 from cubeplex.db.engine import async_session_maker
-from cubeplex.models import ExecutionAttempt, ToolJobEvent
+from cubeplex.models import ExecutionAttempt
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
-from cubeplex.repositories.tool_job import ToolJobRepository
+from cubeplex.repositories.tool_job import ToolJobRepository, settle_job
 from cubeplex.services.conversation_execution import ConversationExecutionService
 from cubeplex.services.tool_job_access import bound_catalog, call_once
 from cubeplex.services.tool_job_protocol import Data, mcp_data, resolve_args, validate_data
@@ -100,20 +100,7 @@ async def cancel_job(
         row.remote_cancel = (
             "unconfirmed" if op else "not_requested" if local_only else "unsupported"
         )
-        row.state = "cancelled"
-        row.revision += 1
-        row.next_check_at = row.lease_until = None
-        row.updated_at = datetime.now(UTC)
-        db.add(
-            ToolJobEvent(
-                org_id=row.org_id,
-                workspace_id=row.workspace_id,
-                attempt_id=row.attempt_id,
-                job_id=row.id,
-                revision=row.revision,
-                state=row.state,
-            )
-        )
+        settle_job(db, row, "cancelled", datetime.now(UTC))
         await repo.wake_jobs(current, admission)
         result.update(state=row.state, remote_cancel=row.remote_cancel)
     if op:

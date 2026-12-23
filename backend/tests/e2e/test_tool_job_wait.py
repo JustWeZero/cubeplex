@@ -4,7 +4,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -21,15 +21,19 @@ from cubeplex.credentials.encryption import FernetBackend
 from cubeplex.credentials.keys import parse_vault_keys
 from cubeplex.models import AgentTask, ExecutionAttempt, ToolJob, ToolJobEvent
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
+from cubeplex.services import tool_job_monitor
 from cubeplex.services.tool_job_monitor import observe_one
 from cubeplex.workers import step
+from cubeplex.workers.job_inputs import notification
 from tests.e2e.test_superagents import chat_endpoint as chat_endpoint
 from tests.e2e.test_superagents import model as model
 from tests.e2e.test_supervisor_delivery import Clients, Sessions, claim
 from tests.e2e.test_tool_jobs import setup_worker
 
 
-@pytest.mark.parametrize("timing", ["after", "between", "delegated"])
+@pytest.mark.parametrize(
+    "timing", ["after", "between", "delegated", "orphan", "autonomous", "committed", "budget"]
+)
 async def test_worker_wait(
     four_layer_admin_and_member: Clients,
     session_factory: Sessions,
@@ -51,6 +55,8 @@ async def test_worker_wait(
     turn = 0
 
     async def remote(name: str, args: dict[str, Any]) -> Any:
+        if name == "progress":
+            assert args == {"key": "original"}
         calls.append(name)
         data = {"ticket": "original"} if name == "begin" else {"phase": "done", "data": nonce}
         return SimpleNamespace(structured_content=data, content=[])
@@ -85,6 +91,15 @@ async def test_worker_wait(
 
     monkeypatch.setattr("cubeplex.mcp.client.open_mcp_http_client", connect)
     monkeypatch.setattr("cubeplex.llm.builder.build_provider", provider)
+    if timing == "autonomous":
+        async with session_factory.begin() as db:
+            worker = await db.get(ExecutionAttempt, attempt)
+            assert worker
+            worker.intent = {
+                **worker.intent,
+                "autonomous": True,
+                "intervals": [["running", 0, 120]],
+            }
     lease = await claim(session_factory, attempt)
     async with session_factory() as db:
         original = await db.get(ExecutionAttempt, attempt)
@@ -102,7 +117,8 @@ async def test_worker_wait(
         async with httpx.AsyncClient() as http, Redis.from_url(config.redis.url) as redis:
             assert await observe_one(backend, http, redis, job_id=job_id)
 
-    if timing == "between":
+    orphan = timing in {"orphan", "autonomous"}
+    if timing == "between" or orphan:
         # Hold the real Worker after CubeLoop commits, before the waiting transaction.
         prompt = step._prompt
         checkpoint = asyncio.Event()
@@ -117,11 +133,14 @@ async def test_worker_wait(
         with monkeypatch.context() as patch:
             patch.setattr(step, "_prompt", barrier)
             async with asyncio.TaskGroup() as group:
-                group.create_task(step.execute_step(lease))
+                owner = group.create_task(step.execute_step(lease))
                 await asyncio.wait_for(checkpoint.wait(), timeout=20)
                 async with shared_checkpointer() as cp:
                     assert await cp.load_host_wait(original.session_id, original.run_id)
-                await complete()
+                if timing != "orphan":
+                    await complete()
+                if orphan:
+                    owner.cancel()
                 release.set()
     else:
         await step.execute_step(lease)
@@ -154,24 +173,82 @@ async def test_worker_wait(
                 free = await capacity.reserve(original.queue)
                 assert free and free.attempt_id == other.id
                 assert await capacity.claim(free)
+        if timing == "budget":
+            async with session_factory.begin() as db:
+                spent = await db.get(ExecutionAttempt, attempt)
+                assert spent
+                spent.remaining_active_ms = 0
         await complete()
 
+    now = datetime.now(UTC) + (timedelta(days=2) if orphan else timedelta())
+    if orphan or timing == "budget":
+        async with session_factory.begin() as db:
+            repo = ExecutionAttemptRepository(db, clock=lambda: now)
+            await repo._recover(original.queue, now)
+            recovered = await db.get(ExecutionAttempt, attempt)
+            assert recovered
+            if timing == "budget":
+                assert recovered.status == "failed"
+                assert recovered.intent["pause_reason"] == "execution_timeout"
+                assert not await repo.reserve(original.queue)
+                member, ws, _ = four_layer_admin_and_member[1]
+                result = await member.get(f"/api/v1/ws/{ws}/tasks/{original.task_id}")
+                assert result.json()["pause_reason"] == "execution_timeout"
+                return
+            assert recovered.status == ("waiting" if timing == "orphan" else "queued")
+            assert recovered.remaining_active_ms and recovered.remaining_active_ms > 0
+    if timing == "orphan":
+        # Neither the old Worker nor the old poller is around to receive a Redis hint.
+        backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
+        async with httpx.AsyncClient() as http, Redis.from_url(config.redis.url) as redis:
+            assert await observe_one(backend, http, redis, job_id=job_id, clock=lambda: now)
     assert turn == 2
     async with session_factory.begin() as db:
         queued = await db.get(ExecutionAttempt, attempt)
         assert queued and queued.status == "queued"
-        repo = ExecutionAttemptRepository(db)
+        repo = ExecutionAttemptRepository(db, clock=lambda: now)
         assert not await repo.renew(lease)
         command = await repo.reserve(original.queue)
         assert command and command.attempt_id == attempt
 
     async def compete() -> ExecutionLease | None:
         async with session_factory.begin() as db:
-            return await ExecutionAttemptRepository(db).claim(command)
+            return await ExecutionAttemptRepository(db, clock=lambda: now).claim(command)
 
     winners = [winner for winner in await asyncio.gather(compete(), compete()) if winner]
     assert len(winners) == 1 and winners[0].epoch == lease.epoch + 1
-    await step.execute_step(winners[0])
+    winner = winners[0]
+    async with session_factory() as db:
+        running = await db.get(ExecutionAttempt, attempt)
+        assert running and running.remaining_active_ms
+        restored = (running.deadline - now).total_seconds()
+        assert abs(restored - running.remaining_active_ms / 1000) < 0.01
+        if timing == "autonomous":
+            assert 750 < restored <= 780
+        if timing == "committed":
+            event = (await db.execute(select(ToolJobEvent).filter_by(job_id=job_id))).scalar_one()
+            assert running.wait_version and running.checkpoint_token
+            # Lose the process after the real resume transaction, before InputCommitted.
+            async with shared_checkpointer() as cp:
+                await cp.resume_host_wait(
+                    running.session_id,
+                    running.run_id,
+                    running.wait_version,
+                    running.checkpoint_token,
+                    [notification(event).to_message(running.run_id)],
+                )
+    if timing == "committed":
+        now += timedelta(seconds=61)
+        async with session_factory.begin() as db:
+            repo = ExecutionAttemptRepository(db, clock=lambda: now)
+            redelivery = await repo.reserve(original.queue)
+            assert redelivery
+            replacement = await repo.claim(redelivery)
+            assert replacement and not await repo.renew(winner)
+            acknowledged = await db.get(ToolJobEvent, event.id)
+            assert acknowledged and acknowledged.delivery_state == "delivered"
+            winner = replacement
+    await step.execute_step(winner)
     assert calls == ["begin", "progress"] and turn == 4
     async with session_factory() as db:
         done = await db.get(ExecutionAttempt, attempt)
@@ -180,3 +257,70 @@ async def test_worker_wait(
         assert {t.id for t in await db.scalars(tasks)} == ids
         event = (await db.execute(select(ToolJobEvent).filter_by(job_id=job_id))).scalar_one()
         assert event.delivery_state == "delivered"
+        async with shared_checkpointer() as cp:
+            data = await cp.load(done.session_id)
+            assert data and sum(m.metadata.get("input_id") == event.id for m in data.messages) == 1
+
+
+async def test_only_due_job_expires(
+    four_layer_admin_and_member: Clients,
+    session_factory: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+    model: dict[str, str],
+) -> None:
+    attempt, _, _, descriptor, _ = await setup_worker(
+        four_layer_admin_and_member, session_factory, monkeypatch, model, False
+    )
+    calls: list[str] = []
+
+    async def remote(name: str, args: dict[str, Any]) -> Any:
+        calls.append(name)
+        return SimpleNamespace(structured_content={"ticket": args["source"]}, content=[])
+
+    @asynccontextmanager
+    async def connect(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        yield SimpleNamespace(call_tool=remote)
+
+    def provider(*args: Any, **kwargs: Any) -> FauxProvider:
+        faux = FauxProvider(provider_id="worker")
+        other = {**descriptor, "submit": {**descriptor["submit"], "args": {"source": "B"}}}
+        faux.set_responses(
+            [
+                faux_assistant_message(
+                    [
+                        faux_tool_call("start_tool_job", descriptor),
+                        faux_tool_call("start_tool_job", other),
+                    ],
+                    stop_reason="tool_use",
+                ),
+                faux_assistant_message("Waiting for results"),
+            ]
+        )
+        return faux
+
+    monkeypatch.setattr("cubeplex.mcp.client.open_mcp_http_client", connect)
+    monkeypatch.setattr("cubeplex.llm.builder.build_provider", provider)
+    await step.execute_step(await claim(session_factory, attempt))
+    assert calls == ["begin", "begin"]
+    async with session_factory.begin() as db:
+        waiting = await db.get(ExecutionAttempt, attempt)
+        assert waiting and waiting.status == "waiting"
+        jobs = select(ToolJob).filter_by(attempt_id=attempt)
+        first, second = (await db.scalars(jobs)).all()
+        now = datetime.now(UTC)
+        first.next_check_at = now
+        first.deadline_at = waiting.deadline = now + timedelta(seconds=10)
+    late = await tool_job_monitor.claim(now, job_id=first.id)
+    assert late
+    now += timedelta(seconds=11)
+    async with session_factory.begin() as db:
+        repo = ExecutionAttemptRepository(db, clock=lambda: now)
+        command = await repo.reserve(waiting.queue)
+        assert command and command.attempt_id == attempt
+        assert not await repo.reserve(waiting.queue)
+    assert not await tool_job_monitor.record(late, "ready", None, now)
+    async with session_factory() as db:
+        states = {row.id: row.state for row in await db.scalars(jobs)}
+        assert states == {first.id: "expired", second.id: "tracking"}
+        event = (await db.execute(select(ToolJobEvent).filter_by(attempt_id=attempt))).scalar_one()
+        assert event.job_id == first.id and event.state == "expired"

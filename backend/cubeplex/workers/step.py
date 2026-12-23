@@ -93,6 +93,45 @@ class LeasedCheckpointer:
         saved = [replay_message(message) for message in messages]
         await self.guarded(self.cp.append, thread_id, saved)
 
+    async def resume_host_wait(
+        self,
+        thread_id: str,
+        run_id: str,
+        wait_version: int,
+        checkpoint_token: str,
+        messages: list[Message],
+    ) -> CheckpointData:
+        async with async_session_maker.begin() as db:
+            current = await ExecutionAttemptRepository(db).lock_owned(self.lease)
+            if not current:
+                raise RuntimeError("Lost execution lease before resume")
+            ids = current.intent.get("resumed_inputs")
+            if not ids:
+                return await self.cp.resume_host_wait(
+                    thread_id, run_id, wait_version, checkpoint_token, messages
+                )
+            # Recovery already proved this exact resume committed. Return the
+            # same durable batch to CubeLoop without consuming a second wait.
+            data = await self.cp.load(thread_id)
+            if (
+                not data
+                or not current.resume_pending
+                or current.session_id != thread_id
+                or current.run_id != run_id
+                or current.wait_version != wait_version
+                or current.checkpoint_token != checkpoint_token
+                or [m.metadata.get("input_id") for m in messages] != ids
+                or [
+                    m.metadata.get("input_id")
+                    for m in data.messages[-len(ids) :]
+                    if m.run_id == run_id and isinstance(m, UserMessage)
+                ]
+                != ids
+                or await self.cp.load_host_wait(thread_id, run_id)
+            ):
+                raise PermissionError("Recovery checkpoint changed")
+            return data
+
     def __getattr__(self, name: str) -> Any:
         operation = getattr(self.cp, name)
         return wraps(operation)(partial(self.guarded, operation))
@@ -291,6 +330,9 @@ async def _prompt(
                     current.resume_pending = False
                     current.wait_kind = None
                     current.checkpoint_token = None
+                    current.intent = {
+                        k: v for k, v in current.intent.items() if k != "resumed_inputs"
+                    }
                 if decision and "submission_repair" in current.intent:
                     current.intent = {
                         k: v for k, v in current.intent.items() if k != "submission_repair"
@@ -342,7 +384,12 @@ async def _prompt(
                 owner = await ExecutionAttemptRepository(db).lock_owned(lease)
                 if not owner:
                     raise PermissionError("Worker lease lost")
-                events = await pending_inputs(db, owner, actor, backend)
+                if owner.intent.get("resumed_inputs"):
+                    from cubeplex.workers.job_inputs import recovered_inputs
+
+                    events = await recovered_inputs(db, owner, actor, backend)
+                else:
+                    events = await pending_inputs(db, owner, actor, backend)
             if not events:
                 raise PermissionError("No authorized job events")
             request = ResumeExecutionRequest(

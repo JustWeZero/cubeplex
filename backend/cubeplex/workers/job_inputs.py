@@ -4,7 +4,7 @@ import json
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from cubeloop.providers.base import synthetic_user_message
+from cubeloop.providers.base import TextContent, UserMessage, synthetic_user_message
 from cubeloop.session.input import InputEnvelope
 from cubeloop.session.types import ExecutionBoundary
 from sqlalchemy import select
@@ -14,6 +14,7 @@ from sqlmodel import col
 from cubeplex.credentials.encryption import EncryptionBackend
 from cubeplex.db.engine import async_session_maker
 from cubeplex.models import ExecutionAttempt, ToolJobEvent
+from cubeplex.models.steering_message import SteeringMessage, SteeringMessageState
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
 from cubeplex.repositories.tool_job import ToolJobRepository
 from cubeplex.services.tool_job_access import bound_catalog
@@ -129,3 +130,42 @@ async def boundary(
             if any(job.state == "tracking" for job in jobs):
                 return "tool_jobs"
     return None
+
+
+async def recovered_inputs(
+    db: AsyncSession, attempt: ExecutionAttempt, actor: str, backend: EncryptionBackend
+) -> tuple[InputEnvelope, ...]:
+    repo = ToolJobRepository(db, attempt, actor)
+    inputs = []
+    for key in attempt.intent["resumed_inputs"]:
+        if key.startswith("tjev-"):
+            event = await db.scalar(
+                select(ToolJobEvent).filter_by(
+                    id=key,
+                    org_id=attempt.org_id,
+                    workspace_id=attempt.workspace_id,
+                    attempt_id=attempt.id,
+                    delivery_state="delivered",
+                )
+            )
+            row = await repo.owned(event.job_id) if event else None
+            if not event or not row or row.revision != event.revision or row.state != event.state:
+                raise PermissionError("Recovered event changed")
+            await bound_catalog(db, attempt, row, backend)
+            inputs.append(notification(event))
+        else:
+            steer = await db.scalar(
+                select(SteeringMessage).filter_by(
+                    id=key,
+                    org_id=attempt.org_id,
+                    workspace_id=attempt.workspace_id,
+                    run_id=attempt.run_id,
+                    conversation_id=attempt.conversation_id,
+                    state=SteeringMessageState.injected,
+                )
+            )
+            if not steer:
+                raise PermissionError("Recovered steering message changed")
+            message = UserMessage(content=[TextContent(text=steer.content)])
+            inputs.append(InputEnvelope(key, message, mode="steer"))
+    return tuple(inputs)

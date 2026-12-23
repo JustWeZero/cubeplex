@@ -4,6 +4,7 @@ import asyncio
 import json
 import math
 import random
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 
@@ -18,9 +19,9 @@ from cubeplex.config import config
 from cubeplex.credentials.encryption import EncryptionBackend, FernetBackend
 from cubeplex.credentials.keys import parse_vault_keys
 from cubeplex.db.engine import async_session_maker
-from cubeplex.models import ExecutionAttempt, ToolJob, ToolJobEvent
+from cubeplex.models import ExecutionAttempt, ToolJob
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
-from cubeplex.repositories.tool_job import ToolJobRepository
+from cubeplex.repositories.tool_job import ToolJobRepository, settle_job
 from cubeplex.services.conversation_execution import (
     ConversationExecutionService,
     ExecutionRevokedError,
@@ -57,7 +58,7 @@ async def claim(now: datetime, *, job_id: str | None = None) -> ToolJob | None:
         row = await db.scalar(
             due.where(
                 col(ToolJob.state) == "tracking",
-                col(ToolJob.next_check_at) <= now,
+                or_(col(ToolJob.next_check_at) <= now, col(ToolJob.deadline_at) <= now),
                 or_(col(ToolJob.lease_until).is_(None), col(ToolJob.lease_until) <= now),
             )
             .order_by(col(ToolJob.next_check_at), col(ToolJob.id))
@@ -136,6 +137,9 @@ async def record(
                 return False
         if suppressed:
             state, observed, downloaded = "needs_review", None, False
+
+        if row.state == "tracking" and row.deadline_at <= now and not suppressed:
+            state, observed, downloaded = "expired", None, False
         row.updated_at = now
         row.lease_until = None
         row.failure_count = row.failure_count + 1 if failed else 0
@@ -151,34 +155,30 @@ async def record(
             seconds = delay(row.monitor_epoch, row.failure_count, minimum)
             row.next_check_at = min(row.deadline_at, now + timedelta(seconds=seconds))
             return False
-        row.state = state
+        settle_job(db, row, state, now, suppressed=suppressed)
         if state == "cancelled":
             row.remote_cancel = "confirmed"
-        row.revision += 1
-        row.next_check_at = None
         row.observation_ciphertext = observed
         if downloaded:
             row.result_ref = f"download:{row.revision}"
-        db.add(
-            ToolJobEvent(
-                org_id=row.org_id,
-                workspace_id=row.workspace_id,
-                attempt_id=row.attempt_id,
-                job_id=row.id,
-                revision=row.revision,
-                state=state,
-                delivery_state="suppressed" if suppressed else "pending",
-            )
-        )
         if admission:
-            await ExecutionAttemptRepository(db).wake_jobs(attempt, admission)
+            await ExecutionAttemptRepository(db, clock=lambda: now).wake_jobs(attempt, admission)
         return not suppressed
 
 
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
 async def observe_one(
-    backend: EncryptionBackend, http: httpx.AsyncClient, redis: Redis, *, job_id: str | None = None
+    backend: EncryptionBackend,
+    http: httpx.AsyncClient,
+    redis: Redis,
+    *,
+    job_id: str | None = None,
+    clock: Callable[[], datetime] = _utcnow,
 ) -> bool:
-    row = await claim(datetime.now(UTC), job_id=job_id)
+    row = await claim(clock(), job_id=job_id)
     if not row:
         return False
     key = None
@@ -199,7 +199,7 @@ async def observe_one(
         name = job.observe.tool
         connector = catalog.tools[name]["connector_id"]
         key = f"{config.redis.key_prefix}:tool-job:limit:{connector}"
-        if row.deadline_at <= datetime.now(UTC):
+        if row.deadline_at <= clock():
             state = "expired"
         elif row.observation_ciphertext and isinstance(job.result, Operation):
             data = json.loads(await backend.decrypt(row.observation_ciphertext))
@@ -239,7 +239,7 @@ async def observe_one(
         while isinstance(exc, ExceptionGroup):
             exc = exc.exceptions[0]
         if isinstance(exc, httpx.HTTPStatusError):
-            minimum = retry_after(exc.response.headers.get("Retry-After"), datetime.now(UTC))
+            minimum = retry_after(exc.response.headers.get("Retry-After"), clock())
             if minimum and key:
                 await redis.set(key, row.id, ex=math.ceil(minimum))
             if 400 <= exc.response.status_code < 500 and exc.response.status_code not in (408, 429):
@@ -248,7 +248,7 @@ async def observe_one(
         row,
         state,
         observed,
-        datetime.now(UTC),
+        clock(),
         minimum=minimum,
         failed=failed,
         suppressed=suppressed,

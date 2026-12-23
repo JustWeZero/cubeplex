@@ -13,13 +13,16 @@ from cubeloop.providers.base import (
     synthetic_user_message,
 )
 from cubeloop.session.input import InputEnvelope
-from cubeloop.session.types import ResumeExecutionRequest
-from sqlalchemy import select
+from cubeloop.session.types import HostWait, ResumeExecutionRequest
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import col
 
 from cubeplex.agents.checkpointer import shared_checkpointer
 from cubeplex.credentials.encryption import EncryptionBackend
-from cubeplex.models import ExecutionAttempt, ToolJob
+from cubeplex.models import ExecutionAttempt, ToolJob, ToolJobEvent
+from cubeplex.models.steering_message import SteeringMessage, SteeringMessageState
+from cubeplex.repositories.steering_message import SteeringMessageRepository
 from cubeplex.repositories.tool_job import ToolJobRepository
 from cubeplex.services.agent_adapters.registry import fingerprint
 from cubeplex.services.tool_job_protocol import StartToolJob
@@ -179,3 +182,124 @@ async def repair_receipts(
         wait.checkpoint_token,
         (event,),
     )
+
+
+async def recover_boundary(
+    db: AsyncSession, attempt: ExecutionAttempt, actor: str
+) -> tuple[HostWait, datetime] | None:
+    """The attempt lock fences all checkpoint writes until recovery commits."""
+    jobs = ToolJobRepository(db, attempt, actor).owner
+    if not attempt.lease_until or not await db.scalar(jobs.limit(1)):
+        return None
+    thread, run = attempt.session_id, attempt.run_id
+    async with shared_checkpointer() as cp:
+        wait = await cp.load_host_wait(thread, run)
+    # A wait is written with updated_at in the same transaction. Stop charging
+    # there, even if the dispatcher was offline until after the old deadline.
+    head = (
+        await db.execute(
+            text("""
+        SELECT t.updated_at, m.seq, m.run_id
+        FROM cubepi_threads t JOIN cubepi_runs r USING (thread_id)
+        JOIN cubepi_messages m USING (thread_id)
+        WHERE thread_id=:thread AND r.run_id=:run AND r.completed_at IS NULL
+          AND t.pending_request IS NULL
+        ORDER BY m.seq DESC LIMIT 1
+    """),
+            {"thread": thread, "run": run},
+        )
+    ).first()
+    if not head or head.run_id != run:
+        return None
+    if wait and (wait.kind != "tool_jobs" or wait.boundary_seq != head.seq):
+        return None
+    if not attempt.resume_pending:
+        if (
+            not wait
+            or wait.wait_version <= (attempt.wait_version or 0)
+            or wait.boundary_seq <= (attempt.boundary_seq or 0)
+        ):
+            return None
+        return wait, head.updated_at
+    if (
+        attempt.wait_kind != "tool_jobs"
+        or not attempt.wait_version
+        or not attempt.checkpoint_token
+        or not attempt.boundary_seq
+    ):
+        return None
+    expected = HostWait(
+        "tool_jobs", attempt.wait_version, attempt.checkpoint_token, attempt.boundary_seq
+    )
+    if wait and wait != expected:
+        return None
+
+    # Before the first new decision, only the atomic resume batch may
+    # follow the saved boundary. Anything else needs manual reconciliation.
+    ids: list[str] = []
+    if not wait:
+        tail = await db.execute(
+            text("""
+            SELECT seq, role, run_id, metadata->>'input_id' AS input_id
+            FROM cubepi_messages WHERE thread_id=:thread AND seq >= :seq ORDER BY seq
+        """),
+            {"thread": thread, "seq": attempt.boundary_seq},
+        )
+        for index, row in enumerate(tail):
+            if row.run_id != run or row.seq != attempt.boundary_seq + index:
+                return None
+            if index:
+                if row.role != "user" or not row.input_id:
+                    return None
+                ids.append(row.input_id)
+        if not ids or len(set(ids)) != len(ids):
+            return None
+        events = (
+            await db.scalars(
+                select(ToolJobEvent)
+                .filter_by(
+                    org_id=attempt.org_id, workspace_id=attempt.workspace_id, attempt_id=attempt.id
+                )
+                .where(col(ToolJobEvent.id).in_(ids))
+                .with_for_update()
+            )
+        ).all()
+        steering = (
+            await db.scalars(
+                select(SteeringMessage)
+                .filter_by(
+                    org_id=attempt.org_id,
+                    workspace_id=attempt.workspace_id,
+                    run_id=run,
+                    conversation_id=attempt.conversation_id,
+                )
+                .where(col(SteeringMessage.id).in_(ids))
+                .with_for_update()
+            )
+        ).all()
+        if len(events) + len(steering) != len(ids):
+            return None
+        if any(e.delivery_state not in {"pending", "delivered"} for e in events):
+            return None
+        if any(
+            m.state != SteeringMessageState.injected
+            and m.delivery_owner != f"{attempt.id}:{attempt.lease_epoch}"
+            for m in steering
+        ):
+            return None
+        for event in events:
+            event.delivery_state = "delivered"
+            event.checkpoint_message_id = event.id
+            event.updated_at = datetime.now(UTC)
+        attempt.intent = {**attempt.intent, "resumed_inputs": ids}
+
+    repo = SteeringMessageRepository(db, org_id=attempt.org_id, workspace_id=attempt.workspace_id)
+    owner = f"{attempt.id}:{attempt.lease_epoch}"
+    for claim in await repo.list_owned_claims(run_id=run, owner=owner):
+        if claim.id in ids:
+            await repo.mark_owned_injected(row_id=claim.id, owner=owner)
+        elif claim.state == SteeringMessageState.cancel_requested:
+            await repo.mark_owned_cancelled(row_id=claim.id, owner=owner)
+        else:
+            await repo.return_claim_to_queue(row_id=claim.id, owner=owner)
+    return expected, attempt.lease_until
