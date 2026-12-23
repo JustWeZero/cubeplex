@@ -3,6 +3,7 @@
 import asyncio
 import json
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -12,20 +13,24 @@ from cubeloop.hitl import CheckpointedChannel
 from cubeloop.providers.base import TextContent
 from pydantic import BaseModel, Field, RootModel
 from redis.asyncio import Redis
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cubeplex.config import config
 from cubeplex.credentials.encryption import EncryptionBackend
 from cubeplex.db.engine import async_session_maker
-from cubeplex.models import ExecutionAttempt, ToolJob
+from cubeplex.models import ExecutionAttempt, ToolJob, ToolReceipt
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
 from cubeplex.repositories.tool_job import ToolJobRepository, job_changed
 from cubeplex.services.agent_adapters.registry import fingerprint
 from cubeplex.services.tool_job_access import Catalog, authorize, call_once, callback_connector
+from cubeplex.services.tool_job_monitor import observe_one
 from cubeplex.services.tool_job_monitor import record as record_observation
 from cubeplex.services.tool_job_protocol import (
     Data,
     InlineResult,
+    JobRequest,
+    Receipt,
     StartToolJob,
     Strict,
     mcp_data,
@@ -93,6 +98,56 @@ def record(row: ToolJob, receipt: bytes | None, state: str, callback: str | None
         row.next_check_at = row.updated_at + timedelta(seconds=300 if callback else 2)
 
 
+def capture_receipt(
+    tool: AgentTool[Any],
+    identity: Data,
+    lease: ExecutionLease,
+    actor: str,
+    goal_revision: int | None,
+    backend: EncryptionBackend,
+    child_id: str | None,
+) -> AgentTool[Any]:
+    """Preserve the provider response, never reconstruct it from model-visible text."""
+
+    async def execute(tool_call_id: str, args: BaseModel, **kwargs: Any) -> AgentToolResult:
+        result = await tool.execute(tool_call_id, args, **kwargs)
+        if result.is_error or not isinstance(result.details, dict):
+            return result
+        raw = result.details.get("raw_mcp_response")
+        if not isinstance(raw, dict) or not tool_call_id or len(tool_call_id) > 256:
+            return result
+        try:
+            data = mcp_data(raw)
+        except ValueError:
+            return result
+        payload = {
+            "tool": tool.name,
+            "args": args.model_dump(mode="json", exclude_none=True),
+            "identity": identity,
+            "data": data,
+        }
+        async with async_session_maker.begin() as db:
+            current = await ExecutionAttemptRepository(db).lock_owned(lease)
+            if not current:
+                raise PermissionError("Worker lease lost")
+            receipt = ToolReceipt(
+                org_id=current.org_id,
+                workspace_id=current.workspace_id,
+                actor_user_id=actor,
+                attempt_id=current.id,
+                session_id=child_id or current.session_id,
+                run_id=child_id or current.run_id,
+                goal_revision=goal_revision,
+                tool_call_id=tool_call_id,
+                payload_ciphertext=await backend.encrypt(json.dumps(payload).encode()),
+            )
+            db.add(receipt)
+        result.content.append(TextContent(text=json.dumps({"receipt_id": receipt.id})))
+        return result
+
+    return replace(tool, execute=execute)
+
+
 def job_tools(
     lease: ExecutionLease,
     attempt: ExecutionAttempt,
@@ -153,21 +208,65 @@ def job_tools(
                 await job_changed(db, row, attempt)
             return snapshot(row)
 
-    async def start(tool_call_id: str, args: StartToolJob, **kwargs: Any) -> AgentToolResult:
+    async def start(tool_call_id: str, args: JobRequest, **kwargs: Any) -> AgentToolResult:
         if config.get("tool_jobs.enabled") is not True:
             return response({"error": "submissions_disabled"})
         if not tool_call_id or len(tool_call_id) > 256:
             return response({"error": "invalid_call_id"})
-        descriptor = args.model_dump(mode="json", by_alias=True)
-        digest = fingerprint(descriptor)
-        submit = args.submit
+        request = args.model_dump(mode="json", by_alias=True)
+        digest = fingerprint(request)
         repair = kwargs.get("repair") is True
         try:
             async with async_session_maker.begin() as db:
-                catalog = await access(db, args)
                 repo = ToolJobRepository(db, attempt, actor, child_id)
+                source = None
+                descriptor = request
+                if isinstance(args.submit, Receipt):
+                    source = await db.scalar(
+                        select(ToolReceipt).filter_by(
+                            id=args.submit.receipt_id,
+                            org_id=attempt.org_id,
+                            workspace_id=attempt.workspace_id,
+                            actor_user_id=actor,
+                            attempt_id=attempt.id,
+                            session_id=child_id or attempt.session_id,
+                            run_id=child_id or attempt.run_id,
+                        )
+                    )
+                    if not source:
+                        raise PermissionError("Receipt unavailable")
+                    payload = json.loads(await backend.decrypt(source.payload_ciphertext))
+                    descriptor = {
+                        **request,
+                        "submit": {
+                            "tool": payload["tool"],
+                            "args": payload["args"],
+                            "remote_id": args.submit.remote_id,
+                        },
+                    }
+                job = StartToolJob.model_validate(descriptor)
+                submit = job.submit
+                catalog = await access(db, job)
                 row = await repo.by_call(tool_call_id)
                 binding = {"descriptor": descriptor, "tools": catalog.tools}
+                if source:
+                    if (
+                        source.goal_revision != catalog.goal_revision
+                        or payload["identity"] != catalog.tools[submit.tool]
+                    ):
+                        raise PermissionError("Original binding changed")
+                    binding["request"] = request
+                    validate_receipt(job, catalog, payload["data"])
+                    # access holds the attempt lock through registration.
+                    existing = await db.scalar(repo.owner.filter_by(receipt_id=source.id))
+                    if existing and not row:
+                        if (
+                            json.loads(await backend.decrypt(existing.binding_ciphertext))
+                            != binding
+                        ):
+                            return response({"error": "receipt_conflict"})
+                        return snapshot(existing)
+
                 if row:
                     if row.descriptor_hash != digest:
                         return response({"error": "call_conflict"})
@@ -196,17 +295,36 @@ def job_tools(
                         goal_revision=catalog.goal_revision,
                         tool_call_id=tool_call_id,
                         descriptor_hash=digest,
+                        receipt_id=source.id if source else None,
                         binding_ciphertext=await backend.encrypt(json.dumps(binding).encode()),
                         deadline_at=datetime.now(UTC) + timedelta(days=7),
                     )
                     db.add(row)
-                values = catalog.submit_args(args, row.id)
+                if source:
+                    encrypted = await backend.encrypt(json.dumps(payload["data"]).encode())
+                    record(row, encrypted, "tracking", callback=None)
+                    row.accepted_at = source.created_at
+                    row.next_check_at = row.updated_at
+                    await job_changed(db, row, attempt)
+                values = catalog.submit_args(job, row.id)
                 validate_data(values, catalog.schemas[submit.tool].get("input_schema"))
+            if source:
+                await observe_one(backend, http, redis, job_id=row.id)
+                async with async_session_maker.begin() as db:
+                    latest = await access(db, job)
+                    attached = await ToolJobRepository(db, attempt, actor, child_id).owned(row.id)
+                    if (
+                        not attached
+                        or attached.goal_revision != latest.goal_revision
+                        or latest.tools != catalog.tools
+                    ):
+                        raise PermissionError("Binding changed")
+                    return snapshot(attached)
             if row.state == "needs_review":
-                return await reconcile(row, args, catalog)
+                return await reconcile(row, job, catalog)
             await approve(submit.tool, RootModel[Data](values), tool_call_id)
             async with async_session_maker.begin() as db:
-                latest = await access(db, args)
+                latest = await access(db, job)
                 row = await ToolJobRepository(db, attempt, actor, child_id).by_call(tool_call_id)
                 if (
                     not row
@@ -225,7 +343,7 @@ def job_tools(
         except ValueError as exc:
             return response({"error": "contract_incomplete", "reason": str(exc)})
 
-        callback = callback_connector(args, latest)
+        callback = callback_connector(job, latest)
         receipt = None
         try:
             raw = await call_once(
@@ -240,13 +358,13 @@ def job_tools(
             )
             data = mcp_data(raw)
             receipt = await backend.encrypt(json.dumps(data).encode())
-            validate_receipt(args, latest, data)
+            validate_receipt(job, latest, data)
             state = "tracking"
         except Exception:
             # Once dispatch starts a lost reply can never authorize a second write.
             state = "needs_review"
         async with async_session_maker.begin() as db:
-            current = await access(db, args)
+            current = await access(db, job)
             row = await ToolJobRepository(db, attempt, actor, child_id).by_call(tool_call_id)
             if (
                 not row
@@ -258,7 +376,7 @@ def job_tools(
                 record(row, receipt, state, callback)
                 await job_changed(db, row, attempt)
         if row.state == "needs_review":
-            return await reconcile(row, args, current)
+            return await reconcile(row, job, current)
         return snapshot(row)
 
     async def read(tool_call_id: str, args: ReadToolJob, **kwargs: Any) -> AgentToolResult:
@@ -373,12 +491,14 @@ def job_tools(
             name="start_tool_job",
             description=(
                 "Submit once when an MCP tool returns a job ticket. Use published tool names. "
+                "For a prior ordinary MCP call in this run, use mode=attach and submit with "
+                "only the host receipt_id and remote_id pointer. Never resubmit that call. "
                 "remote_id and state are JSON Pointers. Bind the read-only observe tool's "
                 'ticket argument as {"from":"submit","pointer":"/path/to/id"}. '
                 "Declare disjoint status groups and an inline observe result or result tool. "
                 "An accepted job is pending. Continue independent work and do not poll."
             ),
-            parameters=StartToolJob,
+            parameters=JobRequest,
             execute=start,
             execution_mode="sequential",
         ),

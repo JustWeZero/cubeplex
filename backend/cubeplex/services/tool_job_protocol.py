@@ -112,9 +112,14 @@ def resolve_args(args: Data, submit: Data, observe: Data | None = None) -> Data:
     return resolved
 
 
-class StartToolJob(Strict):
+class Receipt(Strict):
+    receipt_id: str = Field(min_length=1, max_length=20)
+    remote_id: Pointer
+
+
+class JobFields(Strict):
     version: Literal[1]
-    submit: Submit
+    mode: Literal["submit", "attach"] = "submit"
     observe: Observe
     result: InlineResult | Operation
     cancel: Operation | None = None
@@ -126,6 +131,22 @@ class StartToolJob(Strict):
         if type(value) is not int:
             raise ValueError("Expected version 1")
         return value
+
+
+class JobRequest(JobFields):
+    submit: Submit | Receipt
+
+    @model_validator(mode="after")
+    def exclusive(self) -> Self:
+        if (self.mode == "attach") != isinstance(self.submit, Receipt):
+            raise ValueError("Attach requires only receipt_id and remote_id in submit")
+        return self
+
+
+class StartToolJob(JobFields):
+    """Resolved descriptor. Attached submit fields only come from the original call."""
+
+    submit: Submit
 
     def classify(self, data: Data) -> str:
         op = self.observe

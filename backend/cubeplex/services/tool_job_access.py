@@ -53,6 +53,31 @@ class Catalog:
         return {**job.submit.args, self.recovery.argument: key}
 
 
+async def operation_identity(
+    db: AsyncSession,
+    spec: MCPRuntimeConnectorSpec,
+    item: Data,
+    identity: str,
+    grant: tuple[str | None, ...],
+) -> Data:
+    revisions = []
+    for credential_id in grant[2:4]:
+        if credential_id:
+            credential = await CredentialRepository(db, org_id=spec.org_id).get(credential_id)
+            if not credential:
+                raise PermissionError("Missing credential")
+            revisions.append(credential.value_revision)
+    return {
+        "credential_revisions": revisions,
+        "headers_digest": fingerprint(spec.headers),
+        "connector_id": spec.connector_id,
+        "name": item["name"],
+        "identity": identity,
+        "grant": list(grant),
+        "transport": spec.transport,
+    }
+
+
 async def authorize(
     db: AsyncSession, attempt: ExecutionAttempt, actor: str, job: StartToolJob
 ) -> Catalog:
@@ -85,7 +110,7 @@ async def authorize(
     for spec in specs:
         cached = [item for item in spec.tools_cache if item.get("name")]
         by_name = dict(zip(_compute_namespaced_tool_names(spec, specs), cached, strict=True))
-        if job.submit.tool in by_name:
+        if job.mode == "submit" and job.submit.tool in by_name:
             schema = by_name[job.submit.tool].get("input_schema") or {}
             if "x-cubeplex-idempotency" in schema:
                 contract = Idempotency.model_validate(schema["x-cubeplex-idempotency"])
@@ -106,22 +131,9 @@ async def authorize(
                 continue
             if current[name] != published[name]:
                 raise PermissionError("Connector or tool changed")
-            revisions = []
-            for credential_id in grants[name][2:4]:
-                if credential_id:
-                    credential = await CredentialRepository(db, org_id=org).get(credential_id)
-                    if not credential:
-                        raise PermissionError("Missing credential")
-                    revisions.append(credential.value_revision)
-            catalog.tools[name] = {
-                "credential_revisions": revisions,
-                "headers_digest": fingerprint(spec.headers),
-                "connector_id": spec.connector_id,
-                "name": item["name"],
-                "identity": current[name],
-                "grant": list(grants[name]),
-                "transport": spec.transport,
-            }
+            catalog.tools[name] = await operation_identity(
+                db, spec, item, current[name], grants[name]
+            )
             catalog.schemas[name] = item
             catalog.connectors[name] = spec
     if names != catalog.tools.keys():
@@ -166,6 +178,7 @@ async def bound_catalog(
     # A single decision may depend on many jobs using the same published operations.
     # Share the live grant lookup only within that decision, never across transactions.
     key = (
+        job.mode,
         job.submit.tool,
         job.observe.tool,
         job.result.tool if isinstance(job.result, Operation) else "",
@@ -193,6 +206,8 @@ def callback_policy(connector: str) -> Data | None:
 
 
 def callback_connector(job: StartToolJob, catalog: Catalog) -> str | None:
+    if job.mode == "attach":
+        return None
     connector = catalog.connectors[job.submit.tool].connector_id
     if connector == catalog.connectors[job.observe.tool].connector_id and callback_policy(
         connector
