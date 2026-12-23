@@ -31,7 +31,7 @@ from cubeplex.mcp.disclosure import (
 )
 from cubeplex.mcp.effective import MCPRuntimeConnectorSpec
 from cubeplex.mcp.oauth.metadata import OAuthMetadataDiscovery
-from cubeplex.models import ConversationExecutionAdmission
+from cubeplex.models import AgentTask, ConversationExecutionAdmission
 from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.repositories.agent_role import RoleRepository
 from cubeplex.repositories.credential import CredentialRepository
@@ -102,6 +102,7 @@ def restrict_group(
     allowed: set[str],
     check: Callable[[str], Awaitable[None]],
     consent: Consent | None = None,
+    capture: Callable[[AgentTool[Any]], AgentTool[Any]] | None = None,
 ) -> DeferredToolGroup:
     names = sorted(n for n in group.tool_names if n in allowed)
 
@@ -109,7 +110,9 @@ def restrict_group(
         for name in names:
             await check(name)
         loaded = sorted(await group.loader(), key=lambda t: t.name)
-        return [guarded(t, check, consent) for t in loaded if t.name in names]
+        return [
+            guarded(capture(t) if capture else t, check, consent) for t in loaded if t.name in names
+        ]
 
     return replace(group, tool_names=names, loader=load)
 
@@ -122,6 +125,9 @@ async def role_inputs(
     ask: AgentTool[Any],
     context_window: int,
     channel: CheckpointedChannel | None = None,
+    *,
+    subagent: AgentTool[Any] | None = None,
+    child_id: str | None = None,
 ) -> tuple[str, list[AgentTool[Any]], list[DeferredToolGroup]]:
     org, ws = attempt.org_id, attempt.workspace_id
     async with async_session_maker() as db:
@@ -154,7 +160,7 @@ async def role_inputs(
         if name not in allowed:
             raise PermissionError("Unpublished tool")
         async with async_session_maker() as session:
-            if not await ExecutionAttemptRepository(session).lock_owned(lease):
+            if not await ExecutionAttemptRepository(session).lock_owned(lease, check_jobs=True):
                 raise PermissionError("Worker lease lost")
             await authorized_instance(session, attempt, user_id)
             live = await live_tools(session, attempt, user_id)
@@ -169,7 +175,8 @@ async def role_inputs(
                 ).get(name) != bindings.get(name):
                     raise PermissionError("Connector or tool changed")
 
-    async def approve(name: str, params: BaseModel) -> None:
+    async def approve(name: str, params: BaseModel, call_id: str | None = None) -> None:
+        from cubeplex.services.agent_adapters.registry import fingerprint
         from cubeplex.services.write_approval import consent_policy, question
 
         action = f"{attempt.agent_id}/{name}"
@@ -185,7 +192,10 @@ async def role_inputs(
                         if not credential:
                             raise PermissionError("Missing credential")
                         revisions.append(credential.value_revision)
-            return [identities.get(name), grant, revisions, values]
+            binding = [identities.get(name), grant, revisions, values]
+            if call_id:
+                binding.append([child_id, call_id] if child_id else call_id)
+            return binding
 
         async with async_session_maker.begin() as db:
             current = await ExecutionAttemptRepository(db).lock_owned(lease)
@@ -195,6 +205,13 @@ async def role_inputs(
             key, writes = await consent_policy(db, current, user_id, action, binding)
             if not writes:
                 return
+            token = fingerprint([action, binding, key] if call_id else [action, binding])
+            if call_id and call_id in current.intent.get("submission_repair", ()):
+                if token in current.intent.get("consumed_actions", ()):
+                    # This exact, approved call never advanced beyond prepared.
+                    return
+                if key:
+                    raise PermissionError("Cannot repair an unapproved write")
         if key:
             if not channel:
                 raise PermissionError
@@ -209,9 +226,6 @@ async def role_inputs(
                 or (key, writes) != await consent_policy(db, current, user_id, action, binding)
             ):
                 raise PermissionError("Action changed")
-            from cubeplex.services.agent_adapters.registry import fingerprint
-
-            token = fingerprint([action, binding])
             consumed = current.intent.get("consumed_actions", [])
             if token in consumed:
                 raise PermissionError("Action already attempted")
@@ -299,6 +313,49 @@ async def role_inputs(
         return prompt, tools, []
     http = await stack.enter_async_context(httpx.AsyncClient(timeout=30))
     redis = await stack.enter_async_context(Redis.from_url(config.redis.url, decode_responses=True))
+    capture = None
+    if not attempt.is_supervisor and (
+        config.get("tool_jobs.enabled") is True or attempt.intent.get("has_tool_jobs")
+    ):
+        from cubeplex.mcp.disclosure import _compute_namespaced_tool_names
+        from cubeplex.services.tool_job_access import operation_identity
+        from cubeplex.workers.tool_jobs import capture_receipt, job_tools
+
+        pinned = {}
+        async with async_session_maker() as db:
+            task = await db.get(AgentTask, attempt.task_id) if attempt.task_id else None
+            for spec in specs:
+                cached = [item for item in spec.tools_cache if item.get("name")]
+                names = _compute_namespaced_tool_names(spec, specs)
+                for name, item in zip(names, cached, strict=True):
+                    if name in permitted:
+                        pinned[name] = await operation_identity(
+                            db, spec, item, current[name], bindings[name]
+                        )
+
+        def capture(tool: AgentTool[Any]) -> AgentTool[Any]:
+            return capture_receipt(
+                tool,
+                pinned[tool.name],
+                lease,
+                user_id,
+                task.goal_revision if task else None,
+                backend,
+                child_id,
+            )
+
+        if child_id and "subagent" not in allowed:
+            raise PermissionError("Subagent unavailable")
+        jobs = job_tools(
+            lease, attempt, user_id, backend, http, redis, approve, bindings, channel, child_id
+        )
+        if child_id:
+            # No inherited parent HITL binding or unguarded recursive delegation.
+            tools = [t for t in jobs if t.name != "cancel_tool_job"]
+        else:
+            tools.extend(jobs)
+        if subagent and "subagent" in allowed:
+            tools.append(guarded(subagent, check))
     groups, _ = build_deferred_groups(
         specs=specs,
         all_specs=specs,
@@ -314,7 +371,7 @@ async def role_inputs(
         },
     )
     restricted = [
-        restrict_group(g, permitted, check, consent)
+        restrict_group(g, permitted, check, consent, capture)
         for g in groups
         if permitted.intersection(g.tool_names)
     ]

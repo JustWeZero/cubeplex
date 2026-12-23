@@ -3,7 +3,7 @@
 {{- $config := dig "configOverrides" "multi_agent" "attempt_timeout_seconds" 900 $backend }}
 {{- $attempt := dig "env" "CUBEPLEX_MULTI_AGENT__ATTEMPT_TIMEOUT_SECONDS" $config $backend }}
 {{- $grace := max 960 (int .Values.workers.terminationGracePeriodSeconds) (add $attempt 120) }}
-{{- $queues := dict "interactive" "interactive,flow.interactive" "worker" "agent,external,background,maintenance,flow.agent,flow.external" }}
+{{- $queues := dict "interactive" "interactive,flow.interactive,host.interactive" "worker" "agent,external,background,maintenance,flow.agent,flow.external,host.agent" }}
 {{- range $role := list "dispatcher" "interactive" "worker" }}
 ---
 apiVersion: apps/v1

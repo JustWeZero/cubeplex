@@ -41,9 +41,19 @@ class ExecutionAttempt(CubeplexBase, OrgScopedMixin, table=True):
     status: str = Field(default="queued", max_length=32)
     deadline: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
     lease_epoch: int = 0
+    wait_kind: str | None = Field(default=None, max_length=32)
+    wait_version: int | None = None
+    checkpoint_token: str | None = Field(default=None, max_length=128, repr=False)
+    boundary_seq: int | None = None
+    resume_pending: bool = Field(default=False, sa_column_kwargs={"server_default": text("false")})
+    remaining_active_ms: int | None = None
     lease_until: datetime | None = Field(
         default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
     )
+
+    def require_host_wait(self) -> None:
+        # Persist before submission so recovery of a crashed Worker is isolated too.
+        self.queue = "host." + self.queue.removeprefix("flow.").removeprefix("host.")
 
     def dispatch_queue(self, name: str) -> str:
         # Older dispatchers reserve by exact queue name and cannot interpret these intents.

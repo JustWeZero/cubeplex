@@ -129,6 +129,14 @@ class ToolActivityOut(BaseModel):
     reason: Literal["failed", "no_result"] | None = None
 
 
+class ToolJobOut(BaseModel):
+    job_id: str
+    revision: int
+    state: str
+    accepted_at: str | None
+    remote_cancel: str | None
+
+
 class TaskOut(BaseModel):
     """Current authorized attempt. Links to tasks outside the projection can be null."""
 
@@ -136,6 +144,10 @@ class TaskOut(BaseModel):
     elapsed_ms: int | None = None
     usage: dict[str, Any] | None = None
     external: bool = False
+    wait_kind: str | None = None
+    active_job_count: int = 0
+    ready_job_count: int = 0
+    jobs: list[ToolJobOut] = Field(default_factory=list)
     tool_calls: list[ToolActivityOut] = Field(default_factory=list)
     protocol: str | None = None
     inbox_summary: bool = False

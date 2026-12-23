@@ -196,3 +196,33 @@ it('routes a follow-up to the chosen specialist without overriding its model', a
     recipient_instance_id: 'i2',
   })
 })
+
+it('keeps a ready job after a delayed wait event without another bootstrap', async () => {
+  const abort = controller()
+  const frame = (sequence: string) => {
+    const data = {
+      ...run,
+      sequence,
+      type: 'task_updated',
+      event_id: sequence,
+      conversation_id: 'c',
+    }
+    return `id: ${sequence}\ndata: ${JSON.stringify(data)}\n\n`
+  }
+  fetch
+    .mockResolvedValueOnce(snapshot('100'))
+    .mockResolvedValueOnce(new Response(frame('102') + frame('101')))
+    .mockResolvedValueOnce(
+      Response.json({
+        ...(await snapshot('102').json()),
+        tasks: [{ ...run, ready_job_count: 1, active_job_count: 0, wait_kind: null }],
+      }),
+    )
+  const watching = useMessageStore.getState().watchConversation(client, 'c', abort.signal)
+  await vi.waitFor(() =>
+    expect(useMessageStore.getState().executions.c?.tasks?.[0].ready_job_count).toBe(1),
+  )
+  abort.abort()
+  await watching
+  expect(fetch).toHaveBeenCalledTimes(3)
+})

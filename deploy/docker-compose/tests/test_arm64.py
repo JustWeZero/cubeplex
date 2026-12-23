@@ -75,8 +75,12 @@ def test_default_compose_builds_branch_and_gates_workers_on_storage() -> None:
         assert service["platform"] == "linux/arm64"
         assert all(volume["type"] == "bind" for volume in service.get("volumes", []))
     for role, expected in (
-        ("interactive", {"interactive", "flow.interactive"}),
-        ("worker", {"agent", "external", "background", "maintenance", "flow.agent", "flow.external"}),
+        ("interactive", {"interactive", "flow.interactive", "host.interactive"}),
+        (
+            "worker",
+            {"agent", "external", "background", "maintenance", "flow.agent",
+             "flow.external", "host.agent"},
+        ),
     ):
         command = services[role]["command"]
         assert set(command[command.index("-Q") + 1].split(",")) == expected

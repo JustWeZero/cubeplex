@@ -1,6 +1,7 @@
 """One supervised CubeLoop session per durable delivery."""
 
 import asyncio
+import json
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
@@ -8,6 +9,7 @@ from functools import partial, wraps
 from typing import Any, Literal
 
 from cubeloop.agent.types import AgentEvent, HitlRequestEvent, MessageEndEvent, MessageUpdateEvent
+from cubeloop.checkpointer.base import CheckpointData
 from cubeloop.checkpointer.postgres import PostgresCheckpointer
 from cubeloop.hitl import CheckpointedChannel, ask_user_tool
 from cubeloop.hitl.types import HitlRequest
@@ -15,12 +17,21 @@ from cubeloop.providers.base import (
     AssistantMessage,
     Message,
     TextContent,
+    ToolCall,
     UserMessage,
 )
 from cubeloop.session.input import InputEnvelope
 from cubeloop.session.session import ExecutionSession
-from cubeloop.session.types import ExecutionRequest, PromptExecutionRequest, RespondExecutionRequest
+from cubeloop.session.types import (
+    ExecutionBoundary,
+    ExecutionRequest,
+    HostWait,
+    PromptExecutionRequest,
+    RespondExecutionRequest,
+    ResumeExecutionRequest,
+)
 from loguru import logger
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from cubeplex.agents.checkpointer import shared_checkpointer
 from cubeplex.agents.graph import create_cubeplex_agent
@@ -31,19 +42,20 @@ from cubeplex.db.engine import async_session_maker
 from cubeplex.llm.cache_markers import CubeplexCacheMarkerPolicy
 from cubeplex.llm.resolver import resolve_task_preset
 from cubeplex.middleware.execution_authority import ExecutionAuthorityMiddleware
-from cubeplex.models import ConversationExecutionAdmission
+from cubeplex.models import ConversationExecutionAdmission, SteeringMessage
 from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.prompts.system import BASE_SYSTEM_PROMPT
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
 from cubeplex.repositories.steering_message import SteeringMessageRepository
 from cubeplex.services.conversation_execution import ResolvedExecution
 from cubeplex.services.worker_approval import resume_answer
-from cubeplex.services.worker_control import listen
+from cubeplex.services.worker_control import DISPATCH_WAKE, listen, notify_worker
 from cubeplex.streams import worker_fragments
 from cubeplex.streams.conversation_events import append_event
 from cubeplex.streams.execution_adapter import execute_session, require_host_success
 from cubeplex.workers.context import (
     InstanceCompaction,
+    JobHistory,
     enqueue_summary,
     prepare_context,
     replay_message,
@@ -55,7 +67,16 @@ from cubeplex.workers.role_tools import live_tools, role_inputs
 class LeasedCheckpointer:
     """Hold the attempt row across each checkpoint operation, never across model calls."""
 
-    def __init__(self, cp: PostgresCheckpointer, lease: ExecutionLease):
+    def __init__(
+        self,
+        cp: PostgresCheckpointer,
+        lease: ExecutionLease,
+        backend: FernetBackend,
+        *,
+        restore: bool,
+    ):
+        self.backend = backend
+        self.restore = restore
         self.cp = cp
         self.lease = lease
 
@@ -67,13 +88,99 @@ class LeasedCheckpointer:
                 raise RuntimeError("Lost execution lease before checkpoint")
             return await operation(*args, **kwargs)
 
+    async def load(self, thread_id: str) -> CheckpointData | None:
+        from cubeplex.services.tool_job_recovery import restore_pending_bindings
+
+        async with async_session_maker.begin() as db:
+            current = await ExecutionAttemptRepository(db).lock_owned(self.lease)
+            if not current or (
+                current.session_id != thread_id
+                and thread_id not in current.intent.get("child_calls", {})
+            ):
+                raise RuntimeError("Lost execution lease before checkpoint")
+            data = await self.cp.load(thread_id)
+            if data and self.restore and current.session_id == thread_id:
+                await restore_pending_bindings(db, current, data.messages, self.backend)
+            return data
+
     async def append(self, thread_id: str, messages: list[Message]) -> None:
         saved = [replay_message(message) for message in messages]
-        await self.guarded(self.cp.append, thread_id, saved)
+        async with async_session_maker.begin() as db:
+            current = await ExecutionAttemptRepository(db).lock_owned(self.lease)
+            if not current:
+                raise RuntimeError("Lost execution lease before checkpoint")
+            for message in messages:
+                if thread_id != current.session_id or not isinstance(message, AssistantMessage):
+                    continue
+                intent = dict(current.intent)
+                intent.pop("pending_job_batch", None)
+                calls = [c for c in message.content if isinstance(c, ToolCall)]
+                if any(c.name == "start_tool_job" for c in calls):
+                    # Approval can interrupt the batch before sibling jobs even exist.
+                    batch = [current.run_id, message.id, [c.model_dump() for c in calls]]
+                    cipher = await self.backend.encrypt(json.dumps(batch).encode())
+                    intent["pending_job_batch"] = cipher.decode("ascii")
+                current.intent = intent
+            await self.cp.append(thread_id, saved)
+
+    async def resume_host_wait(
+        self,
+        thread_id: str,
+        run_id: str,
+        wait_version: int,
+        checkpoint_token: str,
+        messages: list[Message],
+    ) -> CheckpointData:
+        async with async_session_maker.begin() as db:
+            current = await ExecutionAttemptRepository(db).lock_owned(self.lease)
+            if not current:
+                raise RuntimeError("Lost execution lease before resume")
+            child = current.intent.get("child_calls", {}).get(thread_id, {}).get("resume")
+            ids = current.intent.get("resumed_inputs") if thread_id == current.session_id else None
+            if child and not await self.cp.load_host_wait(thread_id, run_id):
+                if not current.intent.get("resume_children") or thread_id != run_id:
+                    raise PermissionError("Invalid child resume")
+                ids = child["ids"]
+            if not ids:
+                return await self.cp.resume_host_wait(
+                    thread_id, run_id, wait_version, checkpoint_token, messages
+                )
+            # Recovery already proved this exact resume committed. Return the
+            # same durable batch to CubeLoop without consuming a second wait.
+            data = await self.cp.load(thread_id)
+            if (
+                not data
+                or not current.resume_pending
+                or (child and len(data.messages) != child["boundary"] + len(ids))
+                or (not child and (current.session_id != thread_id or current.run_id != run_id))
+                or (child["version"] if child else current.wait_version) != wait_version
+                or (child["token"] if child else current.checkpoint_token) != checkpoint_token
+                or [m.metadata.get("input_id") for m in messages] != ids
+                or [
+                    m.metadata.get("input_id")
+                    for m in data.messages[-len(ids) :]
+                    if m.run_id == run_id and isinstance(m, UserMessage)
+                ]
+                != ids
+                or await self.cp.load_host_wait(thread_id, run_id)
+            ):
+                raise PermissionError("Recovery checkpoint changed")
+            return data
 
     def __getattr__(self, name: str) -> Any:
         operation = getattr(self.cp, name)
         return wraps(operation)(partial(self.guarded, operation))
+
+
+def steering_input(row: SteeringMessage) -> InputEnvelope:
+    return InputEnvelope(
+        input_id=row.id,
+        mode="steer",
+        message=UserMessage(
+            content=[TextContent(text=row.content)],
+            metadata={"steer_id": row.client_steer_id},
+        ),
+    )
 
 
 class WorkerInputs:
@@ -83,16 +190,47 @@ class WorkerInputs:
         self.owner = f"{attempt.id}:{lease.epoch}"
         self.run_id = attempt.run_id
         self.external_wait = False
+        self.host_wait: HostWait | None = None
         self.session: ExecutionSession | None = None
 
     async def committed(self, input_id: str) -> None:
         async with async_session_maker.begin() as db:
-            if not await ExecutionAttemptRepository(db).lock_owned(self.lease):
+            owner = await ExecutionAttemptRepository(db).lock_owned(self.lease)
+            if not owner:
+                return
+            if input_id in owner.intent.get("child_calls", {}):
+                from cubeplex.workers.child_jobs import update_call
+
+                update_call(owner, input_id, delivered=True)
+                return
+            if input_id.startswith("tjev-"):
+                from cubeplex.workers.job_inputs import acknowledge
+
+                await acknowledge(db, self.lease, input_id)
                 return
             repo = SteeringMessageRepository(
                 db, org_id=self.lease.org_id, workspace_id=self.lease.workspace_id
             )
             await repo.mark_owned_injected(row_id=input_id, owner=self.owner)
+
+    async def claim_steering(
+        self, db: AsyncSession, attempt: ExecutionAttempt, actor: str
+    ) -> list[SteeringMessage]:
+        repo = SteeringMessageRepository(
+            db, org_id=self.lease.org_id, workspace_id=self.lease.workspace_id
+        )
+        rows = await repo.claim_queued(run_id=self.run_id, owner=self.owner)
+        if rows:
+            admission = await db.get(ConversationExecutionAdmission, self.lease.admission_id)
+            if not admission or any(
+                row.source_kind != "user_message"
+                or row.sender_user_id != actor
+                or row.execution_generation != admission.execution_generation
+                or row.conversation_id != attempt.conversation_id
+                for row in rows
+            ):
+                raise PermissionError("Invalid Worker steering input")
+        return rows
 
     async def drain(self, attempt: ExecutionAttempt, actor: str) -> bool:
         async with async_session_maker.begin() as db:
@@ -114,17 +252,8 @@ class WorkerInputs:
             for row in await repo.list_owned_cancel_requests(run_id=self.run_id, owner=self.owner):
                 if self.session.cancel_input(row.id).status == "cancelled":
                     await repo.mark_owned_cancelled(row_id=row.id, owner=self.owner)
-            for row in await repo.claim_queued(run_id=self.run_id, owner=self.owner):
-                receipt = self.session.submit_input(
-                    InputEnvelope(
-                        input_id=row.id,
-                        mode="steer",
-                        message=UserMessage(
-                            content=[TextContent(text=row.content)],
-                            metadata={"steer_id": row.client_steer_id},
-                        ),
-                    )
-                )
+            for row in await self.claim_steering(db, attempt, actor):
+                receipt = self.session.submit_input(steering_input(row))
                 if receipt.status not in ("queued", "committed"):
                     await repo.return_claim_to_queue(row_id=row.id, owner=self.owner)
             return True
@@ -188,24 +317,36 @@ async def _prompt(
             ),
             reasoning=execution.reasoning,
         )
-        cp = LeasedCheckpointer(shared, lease)
+        cp = LeasedCheckpointer(
+            shared, lease, backend, restore=bool(answer or attempt.intent.get("submission_repair"))
+        )
         channel = CheckpointedChannel(
             checkpointer=cp,
             thread_id=attempt.session_id,
             run_id=attempt.run_id,
             default_timeout=None,
-            allow_inside_custom_tool=attempt.enforce_write_policy,
+            allow_inside_custom_tool=attempt.enforce_write_policy
+            or config.get("tool_jobs.enabled") is True
+            or bool(attempt.intent.get("has_tool_jobs")),
         )
+        from cubeplex.workers.child_jobs import ChildJobs
+
+        ask = ask_user_tool(channel)
+        children = ChildJobs(lease, inputs, actor, backend, cp, model, ask)
         prompt, tools, groups = await role_inputs(
             stack,
             lease,
             attempt,
             backend,
-            ask_user_tool(channel),
+            ask,
             model.spec.context_window,
             channel,
+            subagent=children.tool,
         )
-        await prepare_context(cp, attempt, actor, resume=bool(answer))
+        repairing = bool(attempt.intent.get("submission_repair"))
+        await prepare_context(
+            cp, attempt, actor, resume=bool(answer) or repairing or attempt.resume_pending
+        )
         window = model.spec.context_window - (model.spec.max_tokens or 0)
         if window <= 0:
             window = model.spec.context_window or 128000
@@ -249,16 +390,36 @@ async def _prompt(
         async def require_authority(*, decision: bool = False) -> None:
             nonlocal using_evidence
             async with async_session_maker.begin() as db:
-                current = await ExecutionAttemptRepository(db).lock_owned(lease)
+                current = await ExecutionAttemptRepository(db).lock_owned(lease, check_jobs=True)
                 if not current:
+                    await db.commit()
                     raise PermissionError("Worker authority revoked")
-                using_evidence = bool(current.intent.get("read_messages"))
+                if decision and current.resume_pending:
+                    current.resume_pending = False
+                    current.wait_kind = None
+                    current.checkpoint_token = None
+                    current.intent = {
+                        k: v
+                        for k, v in current.intent.items()
+                        if k not in {"resumed_inputs", "resume_children"}
+                    }
+                if decision and "submission_repair" in current.intent:
+                    current.intent = {
+                        k: v for k, v in current.intent.items() if k != "submission_repair"
+                    }
+                using_evidence = bool(
+                    current.intent.get("read_messages") or current.intent.get("has_tool_jobs")
+                )
                 if decision and current.autonomous:
                     from cubeplex.services.orchestration.limits import allow_decision
 
                     if not allow_decision(current):
                         await db.commit()
                         raise PermissionError("No progress after three decisions")
+                if decision and current.intent.get("has_tool_jobs"):
+                    from cubeplex.workers.job_inputs import record_decision
+
+                    await record_decision(db, current)
 
         agent = create_cubeplex_agent(
             middleware=[
@@ -266,6 +427,7 @@ async def _prompt(
                     require_authority=require_authority,
                     before_decision=partial(require_authority, decision=True),
                 ),
+                JobHistory(),
                 compaction,
             ],
             channel=channel,
@@ -277,9 +439,71 @@ async def _prompt(
             thread_id=attempt.session_id,
             reasoning=execution.reasoning,
         )
+        if any(tool.name == "read_tool_job" for tool in tools):
+            from cubeplex.workers.job_inputs import boundary
+
+            child_enabled = any(t.name == "subagent" for t in tools)
+
+            async def parent_boundary(
+                current: ExecutionBoundary,
+            ) -> tuple[InputEnvelope, ...] | str | None:
+                answers = await children.advance() if child_enabled else ()
+                action = await boundary(current, lease=lease, actor=actor, backend=backend)
+                if answers:
+                    return answers + (action if isinstance(action, tuple) else ())
+                return action
+
+            agent.session.on_boundary = parent_boundary
         await agent.session.load_checkpoint()
         request: ExecutionRequest
-        if answer:
+        if attempt.resume_pending:
+            from cubeplex.workers.job_inputs import pending_inputs
+
+            if (
+                attempt.wait_kind != "tool_jobs"
+                or not attempt.wait_version
+                or not attempt.checkpoint_token
+                or not agent.session.on_boundary
+            ):
+                raise PermissionError("Invalid job wait")
+            answers = (
+                await children.advance()
+                if attempt.intent.get("child_calls") and not attempt.intent.get("resumed_inputs")
+                else ()
+            )
+            async with async_session_maker.begin() as db:
+                owner = await ExecutionAttemptRepository(db).lock_owned(lease)
+                if not owner:
+                    raise PermissionError("Worker lease lost")
+                if owner.intent.get("resumed_inputs"):
+                    from cubeplex.workers.job_inputs import recovered_inputs
+
+                    events = await recovered_inputs(db, owner, actor, backend)
+                else:
+                    rows = await inputs.claim_steering(db, owner, actor)
+                    events = (
+                        answers
+                        + tuple(steering_input(row) for row in rows)
+                        + await pending_inputs(db, owner, actor, backend)
+                    )
+                if not events and owner.intent.get("child_calls"):
+                    inputs.host_wait = HostWait(
+                        "tool_jobs",
+                        attempt.wait_version,
+                        attempt.checkpoint_token,
+                        attempt.boundary_seq or 0,
+                    )
+                    return None
+                if not events:
+                    raise PermissionError("No authorized resume inputs")
+            request = ResumeExecutionRequest(
+                attempt.run_id, inputs.owner, attempt.wait_version, attempt.checkpoint_token, events
+            )
+        elif repairing:
+            from cubeplex.services.tool_job_recovery import repair_receipts
+
+            request = await repair_receipts(cp, attempt, tools)
+        elif answer:
             pending = await cp.load_pending_request(attempt.session_id)
             if (
                 not pending
@@ -326,7 +550,10 @@ async def _prompt(
                     isinstance(event, MessageEndEvent) or time.monotonic() - last_flush >= 0.1
                 ):
                     async with async_session_maker.begin() as db:
-                        if not await ExecutionAttemptRepository(db).lock_owned(lease):
+                        if not await ExecutionAttemptRepository(db).lock_owned(
+                            lease, check_jobs=True
+                        ):
+                            await db.commit()
                             raise PermissionError("Evidence access revoked")
                         streaming = await worker_fragments.publish(
                             client, attempt.id, "".join(buffered)
@@ -368,6 +595,11 @@ async def _prompt(
                 request=request,
                 on_agent_event=on_event,
             )
+        if result.host_wait and result.host_wait.kind == "tool_jobs":
+            if result.outcome != "suspended" or not result.checkpoint_committed:
+                raise RuntimeError("Incomplete tool job checkpoint")
+            inputs.host_wait = result.host_wait
+            return None
         require_host_success(result)
         inputs.summary_queue = compaction.queue
         return result.pending_request
@@ -376,12 +608,12 @@ async def _prompt(
 async def execute_step(lease: ExecutionLease) -> None:
     async with async_session_maker.begin() as db:
         repo = ExecutionAttemptRepository(db)
-        attempt = await repo.lock_owned(lease)
+        attempt = await repo.lock_owned(lease, check_jobs=True)
         if not attempt:
             await repo.finish_stopped(lease)
             return
         answer = await resume_answer(db, attempt)
-        resuming = False
+        resuming = attempt.resume_pending or bool(attempt.intent.get("submission_repair"))
         if "external_operation" in attempt.intent:
             from cubeplex.services.agent_adapters.execution import operation
 
@@ -417,14 +649,23 @@ async def execute_step(lease: ExecutionLease) -> None:
             watcher.cancel()
         if not task.cancelled():
             pending = task.result()
-            status = "waiting" if pending or inputs.external_wait else "completed"
+            status = (
+                "waiting" if pending or inputs.external_wait or inputs.host_wait else "completed"
+            )
     except Exception:
         logger.exception("Execution failed for attempt {}", lease.attempt_id)
     async with async_session_maker.begin() as db:
         repo = ExecutionAttemptRepository(db)
-        if not await repo.finish(lease, status):
+        if not await repo.finish(
+            lease, status, host_wait=inputs.host_wait if status == "waiting" else None
+        ):
             await repo.finish_stopped(lease)
         elif status == "waiting" and not pending:
+            if inputs.host_wait:
+                current = await db.get(ExecutionAttempt, attempt.id)
+                if current and current.resume_pending:
+                    await db.commit()
+                    await notify_worker(DISPATCH_WAKE)
             return
         elif not pending:
             if status == "completed":

@@ -12,6 +12,7 @@ from cubeplex.config import config
 from cubeplex.models import ConversationExecutionAdmission
 from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.repositories.agent_access import attempt_permits
+from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
 from cubeplex.repositories.steering_message import SteeringMessageRepository
 from cubeplex.services.conversation_execution import (
     ConversationExecutionService,
@@ -29,7 +30,7 @@ async def steer_worker(
     run_id: str,
     steer_id: str,
     content: str,
-) -> str:
+) -> tuple[str, bool]:
     admission = await db.scalar(
         select(ConversationExecutionAdmission)
         .join(ExecutionAttempt)
@@ -50,11 +51,20 @@ async def steer_worker(
         select(ExecutionAttempt)
         .where(
             col(ExecutionAttempt.admission_id) == admission.id,
-            col(ExecutionAttempt.status) == "running",
+            col(ExecutionAttempt.run_id) == run_id,
         )
         .with_for_update()
     )
-    if not attempt:
+    if not attempt or not (
+        attempt.status == "running"
+        or (
+            attempt.wait_kind == "tool_jobs"
+            and (
+                attempt.status == "waiting"
+                or (attempt.status == "queued" and attempt.resume_pending)
+            )
+        )
+    ):
         raise ExecutionConflictError
     from cubeplex.services.orchestration.evidence import permitted
 
@@ -78,7 +88,13 @@ async def steer_worker(
     )
     if row.run_id != run_id:
         raise ExecutionConflictError
-    return str(row.state)
+    queued = await ExecutionAttemptRepository(db).wake_jobs(attempt, admission)
+    if attempt.status == "waiting" and row.state == "queued" and not queued:
+        raise ExecutionConflictError
+    return str(row.state), queued
+
+
+DISPATCH_WAKE = "dispatch"
 
 
 def channel(run_id: str) -> str:

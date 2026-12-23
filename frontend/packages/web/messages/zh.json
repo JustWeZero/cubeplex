@@ -2270,6 +2270,27 @@
     "resolved": "审批完成"
   },
   "executionTasks": {
+    "toolWait": "等待外部结果",
+    "jobCounts": "跟踪中 {active} 项 · 已就绪 {ready} 项",
+    "jobTiming": "排队 {queue} 秒 · 执行 {execution} 秒 · 等待 {waiting} 秒 · 目标剩余 {remaining} 秒",
+    "job": {
+      "tracking": "已受理，处理中",
+      "ready": "结果已就绪",
+      "failed": "作业失败",
+      "expired": "跟踪超时",
+      "needs_review": "请核对服务方记录",
+      "cancelled": "已停止跟踪",
+      "unsupported": "服务方不支持取消",
+      "not_requested": "未请求远端取消",
+      "requested": "已请求取消",
+      "unconfirmed": "远端尚未确认取消",
+      "confirmed": "远端已确认取消",
+      "cancel": "取消作业",
+      "local": "仅停止跟踪",
+      "approval": "允许调用一次 {action} 取消此作业吗？此操作可能会更改外部数据。",
+      "approve": "同意远端取消",
+      "accepted": "受理于 {time}"
+    },
     "toolTimeline": {
       "title": "工具调用",
       "unnamed": "工具",

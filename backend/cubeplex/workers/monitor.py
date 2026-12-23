@@ -1,7 +1,9 @@
 """Read-only operator snapshot. No task payloads or credential-bearing URLs."""
 
+import argparse
 import asyncio
 import json
+import sys
 from datetime import UTC, datetime
 
 from sqlalchemy import text
@@ -50,13 +52,49 @@ async def queue_metrics(db: AsyncSession, now: datetime) -> dict[str, dict[str, 
     }
 
 
+async def job_inventory(db: AsyncSession, now: datetime) -> list[dict[str, object]]:
+    """Read-only drain report. Never select credentials, descriptors or remote payloads."""
+    rows = await db.execute(
+        text("""
+            SELECT j.workspace_id, j.id AS job_id, j.attempt_id, j.state, j.revision,
+                   a.status AS attempt_status, a.queue, a.resume_pending,
+                   j.next_check_at, j.deadline_at, e.delivery_state, e.created_at AS event_at,
+                   j.state = 'tracking' AND COALESCE(j.lease_until <= :now, false)
+                       AS monitor_expired,
+                   a.status = 'running' AND COALESCE(a.lease_until <= :now, false)
+                       AS worker_expired,
+                   j.state = 'needs_review' OR a.status = 'reconciling'
+                     OR (j.state = 'submitting' AND (
+                         a.status <> 'running' OR COALESCE(a.lease_until <= :now, true)
+                     ))
+                     AS manual_review
+            FROM tool_jobs j
+            JOIN execution_attempts a ON a.id = j.attempt_id
+            LEFT JOIN tool_job_events e ON e.job_id = j.id AND e.revision = j.revision
+            WHERE j.state IN ('prepared', 'submitting', 'tracking', 'needs_review')
+               OR e.delivery_state = 'pending'
+               OR a.status NOT IN ('completed', 'failed', 'cancelled')
+            ORDER BY j.created_at, j.id
+        """),
+        {"now": now},
+    )
+    return [dict(row) for row in rows.mappings()]
+
+
 async def main() -> int:
     from cubeplex.db.engine import async_session_maker, engine
-    from cubeplex.workers.celery_app import app
 
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--jobs", action="store_true", help="List outstanding external tool jobs")
+    args = parser.parse_args()
     try:
         async with async_session_maker() as db:
+            if args.jobs:
+                print(json.dumps(await job_inventory(db, datetime.now(UTC)), default=str))
+                return 0
             queues = await queue_metrics(db, datetime.now(UTC))
+        from cubeplex.workers.celery_app import app
+
         workers = app.control.inspect(timeout=3).active_queues() or {}
         pools = {name: [q["name"] for q in entries] for name, entries in workers.items()}
         print(json.dumps({"workers": pools, "queues": queues}))
@@ -75,4 +113,5 @@ async def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(asyncio.run(main()))
+    factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
+    raise SystemExit(asyncio.run(main(), loop_factory=factory))

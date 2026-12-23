@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
+from cubeloop.session.types import HostWait
 from loguru import logger
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,8 +16,12 @@ from cubeplex.models import (
     Conversation,
     ConversationExecutionAdmission,
     ExternalOperation,
+    SteeringMessage,
+    ToolJob,
+    ToolJobEvent,
 )
 from cubeplex.models.execution_attempt import ExecutionAttempt, ExecutionDispatch
+from cubeplex.repositories.tool_job import ToolJobRepository, settle_job
 from cubeplex.services.conversation_execution import (
     ConversationExecutionService,
     ExecutionRevokedError,
@@ -34,7 +39,13 @@ PICKUP = timedelta(seconds=30)
 class DispatchCommand:
     dispatch_id: str
     attempt_id: str
-    expected_generation: int
+    expected_generation: int | str
+
+
+def _wire_generation(queue: str, generation: int) -> int | str:
+    # Legacy consumers compare the wire value directly with the integer in Postgres.
+    # A version tag makes even a misrouted delivery fail that check.
+    return f"host.v1:{generation}" if queue.startswith("host.") else generation
 
 
 @dataclass(frozen=True)
@@ -105,7 +116,153 @@ class ExecutionAttemptRepository:
 
             await finish_root(self.db, attempt)
 
+    async def jobs_permitted(
+        self, attempt: ExecutionAttempt, admission: ConversationExecutionAdmission
+    ) -> bool:
+        if not attempt.intent.get("has_tool_jobs"):
+            return True
+        from cubeplex.config import config
+        from cubeplex.credentials.encryption import FernetBackend
+        from cubeplex.credentials.keys import parse_vault_keys
+        from cubeplex.services.tool_job_access import Catalog, bound_catalog
+
+        backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
+        jobs = ToolJobRepository(self.db, attempt, admission.actor_user_id).family
+        batch: dict[tuple[str, ...], Catalog] = {}
+        try:
+            for job in await self.db.scalars(jobs):
+                await bound_catalog(self.db, attempt, job, backend, batch=batch)
+        except (PermissionError, LookupError, ValueError):
+            await self._service(attempt).stop_unauthorized_worker(admission, self.clock())
+            return False
+        return True
+
+    async def _register_wait(
+        self,
+        attempt: ExecutionAttempt,
+        admission: ConversationExecutionAdmission,
+        host_wait: HostWait,
+        now: datetime,
+    ) -> None:
+        attempt.resume_pending = False
+        attempt.wait_kind = host_wait.kind
+        attempt.wait_version = host_wait.wait_version
+        attempt.checkpoint_token = host_wait.checkpoint_token
+        attempt.boundary_seq = host_wait.boundary_seq
+        attempt.remaining_active_ms = max(0, int((attempt.deadline - now).total_seconds() * 1000))
+        jobs = ToolJobRepository(self.db, attempt, admission.actor_user_id).family
+        attempt.deadline = (
+            await self.db.scalar(
+                jobs.filter_by(state="tracking").with_only_columns(
+                    func.min(col(ToolJob.deadline_at))
+                )
+            )
+            or now
+        )
+
+    async def wake_jobs(
+        self, attempt: ExecutionAttempt, admission: ConversationExecutionAdmission
+    ) -> bool:
+        """Caller holds live admission and attempt locks, in that order."""
+        if (
+            attempt.status != "waiting"
+            or attempt.wait_kind != "tool_jobs"
+            or not attempt.checkpoint_token
+            or attempt.resume_pending
+            or attempt.admission_id != admission.id
+            or admission.run_finished_at
+            or admission.run_start_token != attempt.id
+        ):
+            return False
+        await self.db.flush()
+        if not await self.jobs_permitted(attempt, admission):
+            return False
+        jobs = ToolJobRepository(self.db, attempt, admission.actor_user_id).family
+        if attempt.task_id:
+            task = await self.db.get(AgentTask, attempt.task_id)
+            if not task or task.cancelled or task.attempt_id != attempt.id:
+                return False
+            jobs = jobs.filter_by(goal_revision=task.goal_revision)
+        now = self.clock()
+        if attempt.deadline <= now:
+            due = jobs.filter_by(state="tracking").where(col(ToolJob.deadline_at) <= now)
+            for row in await self.db.scalars(due.with_for_update()):
+                settle_job(self.db, row, "expired", now)
+            await self.db.flush()
+        pending = jobs.join(ToolJobEvent, col(ToolJobEvent.job_id) == ToolJob.id).where(
+            col(ToolJobEvent.org_id) == attempt.org_id,
+            col(ToolJobEvent.workspace_id) == attempt.workspace_id,
+            col(ToolJobEvent.attempt_id) == attempt.id,
+            col(ToolJobEvent.delivery_state) == "pending",
+            col(ToolJobEvent.revision) == ToolJob.revision,
+        )
+        steering = select(SteeringMessage).filter_by(
+            org_id=attempt.org_id,
+            workspace_id=attempt.workspace_id,
+            conversation_id=attempt.conversation_id,
+            run_id=attempt.run_id,
+            execution_generation=admission.execution_generation,
+            source_kind="user_message",
+            sender_user_id=admission.actor_user_id,
+            state="queued",
+        )
+        eligible = pending.exists() | (jobs.exists() & steering.exists())
+        if (
+            attempt.remaining_active_ms != 0
+            and not attempt.intent.get("resumed_inputs")
+            and not attempt.intent.get("resume_children")
+            and not await self.db.scalar(select(eligible))
+        ) or not await permitted(self.db, attempt, admission):
+            return False
+        delivery = await self.db.scalar(
+            select(ExecutionDispatch)
+            .filter_by(
+                attempt_id=attempt.id,
+                status="claimed",
+                expected_generation=admission.execution_generation,
+            )
+            .with_for_update()
+        )
+        if not delivery:
+            return False
+        if (attempt.remaining_active_ms or 0) <= 0 or not await limits.requeue(
+            self.db, attempt, now
+        ):
+            attempt.intent = {**attempt.intent, "pause_reason": "execution_timeout"}
+            delivery.status = "expired"
+            admission.run_finished_at = admission.run_terminal_at = now
+            admission.run_terminal_status = attempt.status = "failed"
+            await self._event(attempt, admission.actor_user_id)
+            return False
+        delivery.status = "settled"
+        attempt.resume_pending = True
+        for event in await self.db.scalars(
+            select(ToolJobEvent).filter_by(
+                attempt_id=attempt.id,
+                delivery_state="pending",
+                requeued_at=None,
+                org_id=attempt.org_id,
+                workspace_id=attempt.workspace_id,
+            )
+        ):
+            event.requeued_at = max(now, datetime.now(UTC))
+        attempt.deadline = now + timedelta(seconds=limits.ATTEMPT_SECONDS)
+        self.db.add(
+            ExecutionDispatch(
+                org_id=attempt.org_id,
+                workspace_id=attempt.workspace_id,
+                attempt_id=attempt.id,
+                expected_generation=admission.execution_generation,
+                available_at=now,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        await self._event(attempt, admission.actor_user_id)
+        return True
+
     async def _recover(self, queue: str, now: datetime) -> None:
+        queue = queue.removeprefix("host.")
         rows = await self.db.execute(
             select(ExecutionAttempt, ExecutionDispatch, ConversationExecutionAdmission)
             .join(ExecutionDispatch, col(ExecutionDispatch.attempt_id) == col(ExecutionAttempt.id))
@@ -114,12 +271,24 @@ class ExecutionAttemptRepository:
                 col(ConversationExecutionAdmission.id) == col(ExecutionAttempt.admission_id),
             )
             .where(
-                col(ExecutionAttempt.queue).in_((queue, f"flow.{queue}")),
+                col(ExecutionAttempt.queue).in_((queue, f"flow.{queue}", f"host.{queue}")),
                 col(ExecutionAttempt.status).in_(
                     ("running", "queued", "waiting", "blocked", "preparing")
                 ),
                 col(ExecutionDispatch.status).in_(("pending", "sending", "sent", "claimed")),
                 (col(ExecutionAttempt.deadline) <= now)
+                | (
+                    (col(ExecutionAttempt.status) == "waiting")
+                    & (col(ExecutionAttempt.wait_kind) == "tool_jobs")
+                    & select(ToolJobEvent)
+                    .where(
+                        col(ToolJobEvent.org_id) == ExecutionAttempt.org_id,
+                        col(ToolJobEvent.workspace_id) == ExecutionAttempt.workspace_id,
+                        col(ToolJobEvent.attempt_id) == ExecutionAttempt.id,
+                        col(ToolJobEvent.delivery_state) == "pending",
+                    )
+                    .exists()
+                )
                 | (
                     (col(ExecutionDispatch.status).in_(("sending", "sent")))
                     & (col(ExecutionDispatch.available_at) <= now)
@@ -129,23 +298,62 @@ class ExecutionAttemptRepository:
             .limit(32)
         )
         for attempt, delivery, admission in rows:
+            if attempt.status == "waiting" and attempt.wait_kind == "tool_jobs":
+                try:
+                    live = await self._service(attempt).lock_live_admission(attempt.admission_id)
+                except (ExecutionRevokedError, LookupError):
+                    continue
+                await self.db.refresh(attempt, with_for_update=True)
+                await self.wake_jobs(attempt, live)
+                continue
             # Conversation authority is locked before attempt rows on every writer path.
-            await self.db.get(
-                Conversation, attempt.conversation_id, with_for_update={"key_share": True}
+            conversation = await self.db.get(
+                Conversation,
+                attempt.conversation_id,
+                with_for_update={"key_share": True},
+                populate_existing=True,
             )
             await self.db.refresh(admission, with_for_update=True)
             await self.db.refresh(attempt, with_for_update=True)
             await self.db.refresh(delivery, with_for_update=True)
             if (
-                (attempt.status in ("blocked", "preparing") and attempt.deadline > now)
+                delivery.status not in ("pending", "sending", "sent", "claimed")
+                or (attempt.status == "waiting" and attempt.wait_kind == "tool_jobs")
+                or (attempt.status in ("blocked", "preparing") and attempt.deadline > now)
                 or attempt.status not in ("running", "queued", "waiting", "blocked", "preparing")
                 or (attempt.lease_until is not None and attempt.lease_until > now)
             ):
                 continue
+            if (
+                attempt.status == "running"
+                and conversation
+                and conversation.execution_generation == admission.execution_generation
+                and not conversation.execution_closed_at
+                and admission.run_started_at
+                and not admission.run_finished_at
+                and admission.run_start_token == attempt.id
+                and delivery.status == "claimed"
+                and delivery.expected_generation == admission.execution_generation
+                and not admission.run_stop_requested_at
+                and not admission.revoked_at
+                and await permitted(self.db, attempt, admission)
+            ):
+                from cubeplex.services.tool_job_recovery import recover_boundary
+
+                proof = await recover_boundary(self.db, attempt, admission.actor_user_id)
+                if proof:
+                    wait, stopped = proof
+                    limits.close(attempt, stopped)
+                    await self._register_wait(attempt, admission, wait, stopped)
+                    attempt.status = "waiting"
+                    attempt.lease_until = None
+                    await self._event(attempt, admission.actor_user_id)
+                    await self.wake_jobs(attempt, admission)
+                    continue
             expired = attempt.deadline <= now
             if attempt.status == "running" or expired:
                 limits.close(attempt, now)
-            if expired and attempt.intent.get("autonomous"):
+            if expired and (attempt.intent.get("autonomous") or attempt.wait_version):
                 reason = {
                     "waiting": "approval_timeout"
                     if "approval_remaining" in attempt.intent
@@ -187,7 +395,12 @@ class ExecutionAttemptRepository:
             ):
                 attempt.status = "completed"
             elif attempt.status == "running" and admission.run_started_at:
-                attempt.status = "reconciling"
+                from cubeplex.services.tool_job_recovery import plan_repair
+
+                if not expired and await plan_repair(self.db, attempt, admission.actor_user_id):
+                    attempt.status = "queued"
+                else:
+                    attempt.status = "reconciling"
             elif attempt.deadline <= now:
                 await clear_pending(self.db, attempt, admission.actor_user_id)
                 attempt.status = "failed"
@@ -198,6 +411,7 @@ class ExecutionAttemptRepository:
                 if attempt.status == "running" and attempt.intent.get("autonomous"):
                     attempt.deadline = now + timedelta(seconds=limits.ATTEMPT_SECONDS)
                 attempt.status = "queued"
+            if attempt.status == "queued":
                 await self.db.flush()
                 self.db.add(
                     ExecutionDispatch(
@@ -219,6 +433,7 @@ class ExecutionAttemptRepository:
 
     async def reserve(self, queue: str) -> DispatchCommand | None:
         """Count in-flight publications too, so broker loss cannot bypass the limits."""
+        queue = queue.removeprefix("host.")
         await self._serialize_budget(queue)
         now = self.clock()
         await self._recover(queue, now)
@@ -235,7 +450,7 @@ class ExecutionAttemptRepository:
                 SELECT a.workspace_id, count(*) AS slots
                 FROM execution_attempts a
                 JOIN execution_dispatches d ON d.attempt_id = a.id
-                WHERE a.queue IN (:queue, :flow_queue) AND (
+                WHERE a.queue IN (:queue, :flow_queue, :host_queue) AND (
                     d.status IN ('sending','sent')
                     OR (d.status = 'claimed' AND a.status = 'running')
                 )
@@ -255,7 +470,7 @@ class ExecutionAttemptRepository:
             JOIN execution_attempts a ON a.id = d.attempt_id
             LEFT JOIN agent_tasks t ON t.attempt_id = a.id
             LEFT JOIN busy ON busy.workspace_id = a.workspace_id
-            WHERE a.queue IN (:queue, :flow_queue) AND a.status = 'queued' AND a.deadline > :now
+            WHERE a.queue IN (:queue, :flow_queue, :host_queue) AND a.status = 'queued' AND a.deadline > :now
               AND d.status = 'pending' AND d.available_at <= :now
               AND NOT EXISTS (
                   SELECT 1 FROM full_roots f WHERE f.root_task_id = t.root_task_id
@@ -266,7 +481,10 @@ class ExecutionAttemptRepository:
               AND NOT EXISTS (
                   SELECT 1 FROM execution_attempts owner
                   WHERE owner.session_id = a.session_id
-                    AND owner.status IN ('running','reconciling','waiting')
+                    AND (owner.status IN ('running','reconciling','waiting')
+                         OR (owner.id <> a.id AND owner.status = 'queued'
+                             AND (owner.resume_pending
+                                  OR owner.intent->'submission_repair' IS NOT NULL)))
               )
             ORDER BY COALESCE(busy.slots, 0), d.available_at, d.id
             LIMIT 1 FOR UPDATE OF d SKIP LOCKED
@@ -276,6 +494,7 @@ class ExecutionAttemptRepository:
             {
                 "queue": queue,
                 "flow_queue": f"flow.{queue}",
+                "host_queue": f"host.{queue}",
                 "now": now,
                 "workspace_limit": self.workspace_limit,
                 "queue_limit": self.queue_limit,
@@ -288,7 +507,11 @@ class ExecutionAttemptRepository:
         dispatch.updated_at = now
         dispatch.status = "sending"
         dispatch.available_at = now + PICKUP
-        return DispatchCommand(dispatch.id, dispatch.attempt_id, dispatch.expected_generation)
+        attempt = await self.db.get(ExecutionAttempt, dispatch.attempt_id)
+        assert attempt
+        return DispatchCommand(
+            dispatch.id, attempt.id, _wire_generation(attempt.queue, dispatch.expected_generation)
+        )
 
     async def mark_sent(self, command: DispatchCommand) -> bool:
         delivery = await self.db.get(
@@ -312,7 +535,7 @@ class ExecutionAttemptRepository:
         attempt = await self.db.get(ExecutionAttempt, command.attempt_id)
         if not attempt:
             return None
-        queue = attempt.queue.removeprefix("flow.")
+        queue = attempt.queue.removeprefix("flow.").removeprefix("host.")
         await self._serialize_budget(queue)
         service = self._service(attempt)
         try:
@@ -329,8 +552,9 @@ class ExecutionAttemptRepository:
             or delivery.attempt_id != attempt.id
             or delivery.status not in ("sending", "sent")
             or delivery.available_at <= now
-            or delivery.expected_generation != command.expected_generation
-            or admission.execution_generation != command.expected_generation
+            or delivery.expected_generation != admission.execution_generation
+            or _wire_generation(attempt.queue, delivery.expected_generation)
+            != command.expected_generation
             or attempt.status != "queued"
             or attempt.deadline <= now
             or (admission.run_started_at and admission.run_start_token != attempt.id)
@@ -338,17 +562,27 @@ class ExecutionAttemptRepository:
             or admission.run_start_token not in (None, attempt.id)
         ):
             return None
+        if not await self.jobs_permitted(attempt, admission):
+            return None
         busy = await self.db.scalar(
             select(col(ExecutionAttempt.id)).where(
                 col(ExecutionAttempt.session_id) == attempt.session_id,
-                col(ExecutionAttempt.status).in_(("running", "reconciling", "waiting")),
+                (col(ExecutionAttempt.status).in_(("running", "reconciling", "waiting")))
+                | (
+                    (col(ExecutionAttempt.id) != attempt.id)
+                    & (col(ExecutionAttempt.status) == "queued")
+                    & (
+                        col(ExecutionAttempt.resume_pending)
+                        | text("intent->'submission_repair' IS NOT NULL")
+                    )
+                ),
             )
         )
         if busy:
             return None
         running = await self.db.execute(
             select(col(ExecutionAttempt.workspace_id)).where(
-                col(ExecutionAttempt.queue).in_((queue, f"flow.{queue}")),
+                col(ExecutionAttempt.queue).in_((queue, f"flow.{queue}", f"host.{queue}")),
                 col(ExecutionAttempt.status) == "running",
             )
         )
@@ -362,7 +596,9 @@ class ExecutionAttemptRepository:
             admission_id=admission.id, attempt_id=attempt.id, now=now
         ):
             return None
-        if not await limits.begin(self.db, attempt, now):
+        if attempt.resume_pending and not attempt.intent.get("autonomous"):
+            attempt.deadline = now + timedelta(milliseconds=attempt.remaining_active_ms or 0)
+        if attempt.deadline <= now or not await limits.begin(self.db, attempt, now):
             attempt.intent = {**attempt.intent, "pause_reason": "execution_timeout"}
             delivery.status = "expired"
             admission.run_finished_at = admission.run_terminal_at = now
@@ -390,7 +626,9 @@ class ExecutionAttemptRepository:
             attempt.admission_id,
         )
 
-    async def lock_owned(self, lease: ExecutionLease) -> ExecutionAttempt | None:
+    async def lock_owned(
+        self, lease: ExecutionLease, *, check_jobs: bool = False
+    ) -> ExecutionAttempt | None:
         service = ConversationExecutionService(
             self.db, org_id=lease.org_id, workspace_id=lease.workspace_id
         )
@@ -411,6 +649,8 @@ class ExecutionAttemptRepository:
             or not attempt.lease_until
             or attempt.lease_until <= self.clock()
         ):
+            return None
+        if check_jobs and not await self.jobs_permitted(attempt, admission):
             return None
         if not await permitted(self.db, attempt, admission):
             admission.run_stop_requested_at = self.clock()
@@ -464,9 +704,13 @@ class ExecutionAttemptRepository:
         await self._event(attempt, admission.actor_user_id)
 
     async def finish(
-        self, lease: ExecutionLease, status: Literal["completed", "cancelled", "failed", "waiting"]
+        self,
+        lease: ExecutionLease,
+        status: Literal["completed", "cancelled", "failed", "waiting"],
+        *,
+        host_wait: HostWait | None = None,
     ) -> bool:
-        attempt = await self.lock_owned(lease)
+        attempt = await self.lock_owned(lease, check_jobs=True)
         if not attempt:
             return False
         admission = await self.db.get(ConversationExecutionAdmission, lease.admission_id)
@@ -474,7 +718,11 @@ class ExecutionAttemptRepository:
             return False
         now = self.clock()
         limits.close(attempt, now)
-        if status == "waiting" and attempt.intent.get("autonomous"):
+        if host_wait:
+            if status != "waiting" or host_wait.kind != "tool_jobs":
+                raise ValueError("Unexpected host wait")
+            await self._register_wait(attempt, admission, host_wait, now)
+        elif status == "waiting" and attempt.intent.get("autonomous"):
             attempt.deadline = now + timedelta(hours=24)
         if (
             status == "failed"
@@ -500,6 +748,9 @@ class ExecutionAttemptRepository:
         attempt.status = status
         attempt.lease_until = None
         await self._event(attempt, admission.actor_user_id)
+        if host_wait:
+            # A completion may have committed after CubeLoop saved the wait.
+            await self.wake_jobs(attempt, admission)
         return True
 
     async def finish_verified(

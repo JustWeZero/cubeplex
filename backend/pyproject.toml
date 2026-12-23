@@ -63,6 +63,7 @@ dependencies = [
     "celery[redis]>=5.7.0",
     "openai>=2.40.0",
     "fastapi-standalone-docs==0.3.0",
+    "jsonschema>=4.26.0",
 ]
 
 [project.optional-dependencies]
@@ -197,7 +198,7 @@ exclude_lines = [
 [tool.uv.sources]
 # Path-linked sibling project; never resolved from an index.
 cubeplex-ee = { path = "ee", editable = true }
-cubeloop = { git = "https://github.com/JustWeZero/cubeloop.git", rev = "763f009ccd7d27d19c7ee5bf63a7af65e988274e" }
+cubeloop = { git = "https://github.com/JustWeZero/cubeloop.git", rev = "b7f9e6ef068254007963ef69a830a08343c74e54" }
 
 [dependency-groups]
 # Deliberately a group and not an extra: `uv sync --all-extras` (what

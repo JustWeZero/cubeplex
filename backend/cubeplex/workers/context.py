@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from cubeloop.agent.types import AgentContext
 from cubeloop.checkpointer.postgres import PostgresCheckpointer
+from cubeloop.middleware.base import Middleware
 from cubeloop.middleware.compaction import CompactionMiddleware
 from cubeloop.providers.base import (
     AssistantMessage,
@@ -45,8 +46,36 @@ if TYPE_CHECKING:
 _LIVE_TOOLS = {"list_agents", "delegate_task", "read_task_inbox", "read_task_result"}
 
 
+def _saved_call(part: ToolCall) -> ToolCall:
+    if part.name == "start_tool_job":
+        from cubeplex.services.agent_adapters.registry import fingerprint
+        from cubeplex.services.tool_job_protocol import JobRequest
+
+        if set(part.arguments) == {"descriptor_hash"}:
+            digest = part.arguments["descriptor_hash"]
+            if (
+                isinstance(digest, str)
+                and len(digest) == 64
+                and all(c in "0123456789abcdef" for c in digest)
+            ):
+                return part
+        try:
+            descriptor = JobRequest.model_validate(part.arguments)
+        except ValueError:
+            return part.model_copy(update={"arguments": {}})
+        digest = fingerprint(descriptor.model_dump(mode="json", by_alias=True))
+        return part.model_copy(update={"arguments": {"descriptor_hash": digest}})
+    if part.name in _LIVE_TOOLS:
+        return part.model_copy(update={"arguments": {}})
+    return part
+
+
 def replay_message(message: Message) -> Message:
     """Keep call IDs paired, but omit the arguments and evidence from durable history."""
+    if isinstance(message, ToolResultMessage) and message.tool_name == "read_tool_job":
+        return message.model_copy(
+            update={"content": [TextContent(text="Use read_tool_job to read this snapshot again.")]}
+        )
     if isinstance(message, ToolResultMessage) and message.tool_name in _LIVE_TOOLS:
         return message.model_copy(
             update={
@@ -55,16 +84,29 @@ def replay_message(message: Message) -> Message:
             }
         )
     if isinstance(message, AssistantMessage) and any(
-        isinstance(part, ToolCall) and part.name in _LIVE_TOOLS for part in message.content
+        isinstance(part, ToolCall) and (part.name in _LIVE_TOOLS or part.name == "start_tool_job")
+        for part in message.content
     ):
         content = [
-            part.model_copy(update={"arguments": {}})
-            if isinstance(part, ToolCall) and part.name in _LIVE_TOOLS
-            else part
-            for part in message.content
+            _saved_call(part) if isinstance(part, ToolCall) else part for part in message.content
         ]
         return message.model_copy(update={"content": content})
     return message
+
+
+class JobHistory(Middleware):
+    """Expose the same submission hash to the model before and after a restart."""
+
+    async def transform_context(
+        self, messages: list[Message], *, ctx: AgentContext, signal: asyncio.Event | None = None
+    ) -> list[Message]:
+        return [
+            replay_message(m)
+            if isinstance(m, AssistantMessage)
+            and any(isinstance(c, ToolCall) and c.name == "start_tool_job" for c in m.content)
+            else m
+            for m in messages
+        ]
 
 
 class InstanceCompaction(CompactionMiddleware):

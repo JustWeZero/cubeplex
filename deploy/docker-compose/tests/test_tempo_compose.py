@@ -174,8 +174,9 @@ def test_workers_default_to_a_separate_broker_and_isolate_interactive(
         service = services[role]
         assert service["image"] == services["backend"]["image"]
         assert service["healthcheck"]["test"] != services["backend"]["healthcheck"]["test"]
-    assert "interactive,flow.interactive" in services["interactive"]["command"]
-    assert "agent,external,background,maintenance,flow.agent,flow.external" in services["worker"]["command"]
+    assert "interactive,flow.interactive,host.interactive" in services["interactive"]["command"]
+    queues = "agent,external,background,maintenance,flow.agent,flow.external,host.agent"
+    assert queues in services["worker"]["command"]
 
 
 @pytest.mark.parametrize("seconds", [None, "1800"])

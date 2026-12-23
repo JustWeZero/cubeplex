@@ -22,12 +22,14 @@ import { useTranslations } from 'next-intl'
 import type { ExecutionSnapshot, ExecutionTask } from '@cubeplex/core'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { executionStatus } from './executionStatus'
 
-type Status = ExecutionTask['status']
+type Status = ExecutionTask['status'] | 'toolWait'
 const icons = {
   queued: Clock,
   running: Play,
   waiting: CirclePause,
+  toolWait: Clock,
   completed: CircleCheck,
   failed: CircleX,
   cancelled: Octagon,
@@ -39,6 +41,7 @@ const tones = {
   queued: 'text-primary',
   running: 'text-primary',
   waiting: 'text-warning-fg',
+  toolWait: 'text-muted-foreground',
   completed: 'text-success-fg',
   failed: 'text-danger-fg',
   cancelled: 'text-muted-foreground',
@@ -158,7 +161,10 @@ export function ExecutionGraph({
               ? role === first.agent_id || group.some((task) => task.task_id === node)
               : node === first.task_id
             const counts = new Map<Status, number>()
-            for (const task of group) counts.set(task.status, (counts.get(task.status) ?? 0) + 1)
+            for (const task of group) {
+              const status = executionStatus(task)
+              counts.set(status, (counts.get(status) ?? 0) + 1)
+            }
             const parents = new Map<string, string>()
             for (const task of group) {
               const parent = byId.get(task.parent_task_id ?? '')

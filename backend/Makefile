@@ -84,7 +84,7 @@ migrate:
 dispatcher:
 	uv run python -m cubeplex.services.execution_dispatch
 
-QUEUES ?= interactive,agent,external,background,maintenance
+QUEUES ?= interactive,agent,external,background,maintenance,host.interactive,host.agent
 CONCURRENCY ?= 2
 worker:
 	uv run celery -A cubeplex.workers.celery_app:app worker -P prefork \

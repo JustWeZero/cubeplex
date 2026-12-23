@@ -1014,7 +1014,7 @@ wheels = [
 [[package]]
 name = "cubeloop"
 version = "0.16.5"
-source = { git = "https://github.com/JustWeZero/cubeloop.git?rev=763f009ccd7d27d19c7ee5bf63a7af65e988274e#763f009ccd7d27d19c7ee5bf63a7af65e988274e" }
+source = { git = "https://github.com/JustWeZero/cubeloop.git?rev=b7f9e6ef068254007963ef69a830a08343c74e54#b7f9e6ef068254007963ef69a830a08343c74e54" }
 dependencies = [
     { name = "anthropic" },
     { name = "openai" },
@@ -1066,6 +1066,7 @@ dependencies = [
     { name = "httpcore" },
     { name = "httptools" },
     { name = "jinja2" },
+    { name = "jsonschema" },
     { name = "lark-oapi" },
     { name = "loguru" },
     { name = "microsoft-teams-apps" },
@@ -1132,7 +1133,7 @@ requires-dist = [
     { name = "click", specifier = ">=8.3.1" },
     { name = "croniter", specifier = ">=6.2.2" },
     { name = "cryptography", specifier = ">=50.0.0" },
-    { name = "cubeloop", extras = ["mcp", "postgres", "trace-cli", "tracing", "tracing-otlp"], git = "https://github.com/JustWeZero/cubeloop.git?rev=763f009ccd7d27d19c7ee5bf63a7af65e988274e" },
+    { name = "cubeloop", extras = ["mcp", "postgres", "trace-cli", "tracing", "tracing-otlp"], git = "https://github.com/JustWeZero/cubeloop.git?rev=b7f9e6ef068254007963ef69a830a08343c74e54" },
     { name = "cubepod", specifier = ">=0.8.0" },
     { name = "dingtalk-stream", specifier = ">=0.24.3" },
     { name = "discord-py", specifier = ">=2.7.1" },
@@ -1145,6 +1146,7 @@ requires-dist = [
     { name = "httptools", specifier = ">=0.8.0" },
     { name = "httpx", marker = "extra == 'test'", specifier = ">=0.27.0" },
     { name = "jinja2", specifier = ">=3.1.6" },
+    { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "lark-oapi", specifier = ">=1.8.0" },
     { name = "loguru", specifier = ">=0.7.3" },
     { name = "microsoft-teams-apps", specifier = ">=2.0.13.4" },

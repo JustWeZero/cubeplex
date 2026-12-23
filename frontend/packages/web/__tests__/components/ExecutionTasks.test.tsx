@@ -732,3 +732,64 @@ it('keeps parallel Agent answers, tools and stop actions inside their own task',
   expect(screen.queryByText('first')).toBeNull()
   expect(row('beta').getByText('second')).toBeTruthy()
 })
+
+it('stops only the selected job locally when declining a remote cancellation', async () => {
+  const client = createApiClient('')
+  client.setWorkspaceId('ws')
+  const writes: unknown[] = []
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (init.method !== 'POST') return Response.json([])
+    writes.push([url, JSON.parse(String(init.body))])
+    return Response.json(
+      writes.length === 1
+        ? {
+            remote_cancel: 'approval_required',
+            approval: { key: 'key', action: 'ops__stop', details: { job_id: 'two' } },
+          }
+        : { state: 'cancelled', remote_cancel: 'not_requested' },
+    )
+  })
+  const current: ExecutionTask = {
+    ...task('A'),
+    wait_kind: 'tool_jobs',
+    active_job_count: 2,
+    ready_job_count: 0,
+    jobs: ['one', 'two'].map((job_id) => ({
+      job_id,
+      state: 'tracking',
+      revision: 1,
+      accepted_at: null,
+      remote_cancel: null,
+    })),
+  }
+  render(
+    <NextIntlClientProvider locale="en" messages={en}>
+      <ExecutionTasks
+        client={client}
+        workspaceId="ws"
+        conversationId="conv"
+        execution={{
+          tasks: [current],
+          roots: [],
+          active_runs: [],
+          pending_approvals: [],
+          cursor: '1',
+        }}
+        renderApproval={() => null}
+      />
+    </NextIntlClientProvider>,
+  )
+  const row = within(screen.getByRole('article', { name: 'A' }))
+  expect(row.getByText(/Waiting for external results/)).toBeTruthy()
+  fireEvent.click(row.getByRole('button', { name: 'Cancel job two' }))
+  expect(await row.findByText(/ops__stop.*change external data/)).toBeTruthy()
+  fireEvent.click(await row.findByText('Stop tracking only'))
+  const path = '/api/v1/ws/ws/tasks/A/jobs/two/cancel'
+  const body = { attempt_id: 'attempt-A', goal_revision: 2 }
+  await waitFor(() =>
+    expect(writes).toEqual([
+      [path, body],
+      [path, { ...body, local_only: true }],
+    ]),
+  )
+})

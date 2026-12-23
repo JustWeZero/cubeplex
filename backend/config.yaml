@@ -2,6 +2,9 @@
 default:
   env: default
   debug: false
+  tool_jobs:
+    enabled: false
+    callbacks: []
   multi_agent:
     supervisor_ready: false
     trusted_endpoints: []
