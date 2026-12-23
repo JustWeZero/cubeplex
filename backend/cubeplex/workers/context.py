@@ -45,6 +45,22 @@ if TYPE_CHECKING:
 _LIVE_TOOLS = {"list_agents", "delegate_task", "read_task_inbox", "read_task_result"}
 
 
+def _saved_call(part: ToolCall) -> ToolCall:
+    if part.name == "start_tool_job":
+        from cubeplex.services.agent_adapters.registry import fingerprint
+        from cubeplex.services.tool_job_protocol import StartToolJob
+
+        try:
+            descriptor = StartToolJob.model_validate(part.arguments)
+        except ValueError:
+            return part.model_copy(update={"arguments": {}})
+        digest = fingerprint(descriptor.model_dump(mode="json", by_alias=True))
+        return part.model_copy(update={"arguments": {"descriptor_hash": digest}})
+    if part.name in _LIVE_TOOLS:
+        return part.model_copy(update={"arguments": {}})
+    return part
+
+
 def replay_message(message: Message) -> Message:
     """Keep call IDs paired, but omit the arguments and evidence from durable history."""
     if isinstance(message, ToolResultMessage) and message.tool_name == "read_tool_job":
@@ -59,13 +75,11 @@ def replay_message(message: Message) -> Message:
             }
         )
     if isinstance(message, AssistantMessage) and any(
-        isinstance(part, ToolCall) and part.name in _LIVE_TOOLS for part in message.content
+        isinstance(part, ToolCall) and (part.name in _LIVE_TOOLS or part.name == "start_tool_job")
+        for part in message.content
     ):
         content = [
-            part.model_copy(update={"arguments": {}})
-            if isinstance(part, ToolCall) and part.name in _LIVE_TOOLS
-            else part
-            for part in message.content
+            _saved_call(part) if isinstance(part, ToolCall) else part for part in message.content
         ]
         return message.model_copy(update={"content": content})
     return message
