@@ -283,8 +283,9 @@ async def _prompt(
         async def require_authority(*, decision: bool = False) -> None:
             nonlocal using_evidence
             async with async_session_maker.begin() as db:
-                current = await ExecutionAttemptRepository(db).lock_owned(lease)
+                current = await ExecutionAttemptRepository(db).lock_owned(lease, check_jobs=True)
                 if not current:
+                    await db.commit()
                     raise PermissionError("Worker authority revoked")
                 if decision and current.resume_pending:
                     current.resume_pending = False
@@ -294,7 +295,9 @@ async def _prompt(
                     current.intent = {
                         k: v for k, v in current.intent.items() if k != "submission_repair"
                     }
-                using_evidence = bool(current.intent.get("read_messages"))
+                using_evidence = bool(
+                    current.intent.get("read_messages") or current.intent.get("has_tool_jobs")
+                )
                 if decision and current.autonomous:
                     from cubeplex.services.orchestration.limits import allow_decision
 
@@ -396,7 +399,10 @@ async def _prompt(
                     isinstance(event, MessageEndEvent) or time.monotonic() - last_flush >= 0.1
                 ):
                     async with async_session_maker.begin() as db:
-                        if not await ExecutionAttemptRepository(db).lock_owned(lease):
+                        if not await ExecutionAttemptRepository(db).lock_owned(
+                            lease, check_jobs=True
+                        ):
+                            await db.commit()
                             raise PermissionError("Evidence access revoked")
                         streaming = await worker_fragments.publish(
                             client, attempt.id, "".join(buffered)
@@ -451,7 +457,7 @@ async def _prompt(
 async def execute_step(lease: ExecutionLease) -> None:
     async with async_session_maker.begin() as db:
         repo = ExecutionAttemptRepository(db)
-        attempt = await repo.lock_owned(lease)
+        attempt = await repo.lock_owned(lease, check_jobs=True)
         if not attempt:
             await repo.finish_stopped(lease)
             return

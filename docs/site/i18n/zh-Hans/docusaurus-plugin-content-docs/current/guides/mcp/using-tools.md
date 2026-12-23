@@ -126,3 +126,11 @@ Worker 通过 `read_tool_job` 读取内联结果，或调用独立的只读工�
 
 - [启用连接器](./enabling-connectors.md) — 在工作区中启用更多连接器。
 - [MCP 工具概览](./overview.md) — 查看连接器状态和可用集成。
+
+### 停止作业
+
+可以让 Worker 调用 `cancel_tool_job` 停止单项待处理作业，同一任务的其他作业仍可完成。停止或替换整个目标会结束本地跟踪，迟到的结果不会重启旧目标。撤销访问权限或更改绑定的连接器、凭据后，系统也会阻止后续读取和自动恢复。
+
+任务所有者可向 `/api/v1/ws/{workspace_id}/tasks/{task_id}/jobs/{job_id}/cancel` 发送 POST 请求，携带任务的 `attempt_id` 和 `goal_revision`。将 `local_only` 设为 true 即可仅停止本地跟踪。收到 `approval_required` 时，请先核对操作。若同意，将返回的 `approval.key` 作为 `approval` 重新发送请求。若拒绝远端操作但仍希望停止跟踪，将 `local_only` 设为 true 后重新发送。
+
+`state: cancelled` 表示本地跟踪结束。请单独查看 `remote_cancel`。仅 `confirmed` 表示服务方已确认取消。`requested` 表示服务方已收到请求，`unconfirmed` 表示结果未知，`unsupported` 或 `not_requested` 表示没有发送取消请求。结果不确定时，请先向服务方核实再决定是否重试。

@@ -109,6 +109,27 @@ class ExecutionAttemptRepository:
 
             await finish_root(self.db, attempt)
 
+    async def jobs_permitted(
+        self, attempt: ExecutionAttempt, admission: ConversationExecutionAdmission
+    ) -> bool:
+        if not attempt.intent.get("has_tool_jobs"):
+            return True
+        from cubeplex.config import config
+        from cubeplex.credentials.encryption import FernetBackend
+        from cubeplex.credentials.keys import parse_vault_keys
+        from cubeplex.services.tool_job_access import Catalog, bound_catalog
+
+        backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
+        jobs = ToolJobRepository(self.db, attempt, admission.actor_user_id).owner
+        batch: dict[tuple[str, ...], Catalog] = {}
+        try:
+            for job in await self.db.scalars(jobs):
+                await bound_catalog(self.db, attempt, job, backend, batch=batch)
+        except (PermissionError, LookupError, ValueError):
+            await self._service(attempt).stop_unauthorized_worker(admission, self.clock())
+            return False
+        return True
+
     async def wake_jobs(
         self, attempt: ExecutionAttempt, admission: ConversationExecutionAdmission
     ) -> bool:
@@ -124,6 +145,8 @@ class ExecutionAttemptRepository:
         ):
             return False
         await self.db.flush()
+        if not await self.jobs_permitted(attempt, admission):
+            return False
         jobs = ToolJobRepository(self.db, attempt, admission.actor_user_id).owner
         if attempt.task_id:
             task = await self.db.get(AgentTask, attempt.task_id)
@@ -443,6 +466,8 @@ class ExecutionAttemptRepository:
             or admission.run_start_token not in (None, attempt.id)
         ):
             return None
+        if not await self.jobs_permitted(attempt, admission):
+            return None
         busy = await self.db.scalar(
             select(col(ExecutionAttempt.id)).where(
                 col(ExecutionAttempt.session_id) == attempt.session_id,
@@ -505,7 +530,9 @@ class ExecutionAttemptRepository:
             attempt.admission_id,
         )
 
-    async def lock_owned(self, lease: ExecutionLease) -> ExecutionAttempt | None:
+    async def lock_owned(
+        self, lease: ExecutionLease, *, check_jobs: bool = False
+    ) -> ExecutionAttempt | None:
         service = ConversationExecutionService(
             self.db, org_id=lease.org_id, workspace_id=lease.workspace_id
         )
@@ -526,6 +553,8 @@ class ExecutionAttemptRepository:
             or not attempt.lease_until
             or attempt.lease_until <= self.clock()
         ):
+            return None
+        if check_jobs and not await self.jobs_permitted(attempt, admission):
             return None
         if not await permitted(self.db, attempt, admission):
             admission.run_stop_requested_at = self.clock()
@@ -585,7 +614,7 @@ class ExecutionAttemptRepository:
         *,
         host_wait: HostWait | None = None,
     ) -> bool:
-        attempt = await self.lock_owned(lease)
+        attempt = await self.lock_owned(lease, check_jobs=True)
         if not attempt:
             return False
         admission = await self.db.get(ConversationExecutionAdmission, lease.admission_id)

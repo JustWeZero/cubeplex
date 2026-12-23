@@ -126,3 +126,11 @@ Here are common patterns for each connector category:
 
 - [Enabling Connectors](./enabling-connectors.md) — Enable more connectors in your workspace.
 - [MCP Tools Overview](./overview.md) — Review the connector states and available integrations.
+
+### Stop a job
+
+Ask the Worker to use `cancel_tool_job` for one pending job. Other jobs in the task can still finish. Stopping or replacing the entire goal ends local tracking and prevents late results from restarting the old goal. Losing access or changing the bound connector or credential also blocks further reads and automatic continuation.
+
+The task owner can POST to `/api/v1/ws/{workspace_id}/tasks/{task_id}/jobs/{job_id}/cancel` with the task's `attempt_id` and `goal_revision`. Set `local_only` to true to stop tracking without contacting the provider. When the response says `approval_required`, review the action. To approve it, repeat the request with `approval` set to the returned `approval.key`. To decline the external action and stop tracking, repeat with `local_only` set to true.
+
+`state: cancelled` means tracking ended. Check `remote_cancel` separately. Only `confirmed` means the provider reported cancellation. `requested` means it acknowledged the request, `unconfirmed` means the outcome is unknown, and `unsupported` or `not_requested` means no cancellation was sent. Check the provider before retrying an uncertain action.

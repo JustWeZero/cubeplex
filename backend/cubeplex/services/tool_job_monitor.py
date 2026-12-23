@@ -80,7 +80,11 @@ async def authorized_query(
         not attempt
         or attempt.status not in {"running", "waiting", "queued"}
         or admission.actor_user_id != row.actor_user_id
-        or not await ToolJobRepository(db, attempt, row.actor_user_id).owned(row.id)
+        or not await db.scalar(
+            ToolJobRepository(db, attempt, row.actor_user_id).owner.filter_by(
+                id=row.id, state=row.state, revision=row.revision, monitor_epoch=row.monitor_epoch
+            )
+        )
     ):
         raise PermissionError("Caller is no longer active")
     return await bound_catalog(db, attempt, row, backend)
@@ -98,15 +102,14 @@ async def record(
     downloaded: bool = False,
 ) -> bool:
     async with async_session_maker.begin() as db:
-        admission = None
-        if state != "tracking" and not suppressed:
-            service = ConversationExecutionService(
-                db, org_id=claimed.org_id, workspace_id=claimed.workspace_id
-            )
-            try:
-                admission = await service.lock_live_admission(claimed.admission_id)
-            except (LookupError, ExecutionRevokedError):
-                suppressed = True
+        service = ConversationExecutionService(
+            db, org_id=claimed.org_id, workspace_id=claimed.workspace_id
+        )
+        try:
+            admission = await service.lock_live_admission(claimed.admission_id)
+        except (LookupError, ExecutionRevokedError):
+            admission = None
+            suppressed = True
         attempt = await db.get(ExecutionAttempt, claimed.attempt_id, with_for_update=True)
         row = await db.scalar(
             select(ToolJob)
@@ -122,6 +125,17 @@ async def record(
         )
         if not row or not attempt or not row.lease_until or row.lease_until <= now:
             return False
+        if admission:
+            try:
+                if suppressed:
+                    raise PermissionError
+                backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
+                await bound_catalog(db, attempt, row, backend)
+            except (PermissionError, ValueError, LookupError):
+                await service.stop_unauthorized_worker(admission, now)
+                return False
+        if suppressed:
+            state, observed, downloaded = "needs_review", None, False
         row.updated_at = now
         row.lease_until = None
         row.failure_count = row.failure_count + 1 if failed else 0
@@ -138,6 +152,8 @@ async def record(
             row.next_check_at = min(row.deadline_at, now + timedelta(seconds=seconds))
             return False
         row.state = state
+        if state == "cancelled":
+            row.remote_cancel = "confirmed"
         row.revision += 1
         row.next_check_at = None
         row.observation_ciphertext = observed
