@@ -22,7 +22,8 @@ from cubeplex.models import ExecutionAttempt, ToolJob, ToolJobEvent
 from cubeplex.repositories.tool_job import ToolJobRepository
 from cubeplex.services.conversation_execution import ConversationExecutionService
 from cubeplex.services.tool_job_access import Catalog, bound_catalog, call_once
-from cubeplex.services.tool_job_protocol import StartToolJob, mcp_data, resolve_args
+from cubeplex.services.tool_job_protocol import Operation, StartToolJob, mcp_data, resolve_args
+from cubeplex.services.tool_job_results import download, download_args, expiring
 from cubeplex.services.worker_control import notify_worker
 
 
@@ -90,6 +91,7 @@ async def record(
     minimum: float = 0,
     failed: bool = False,
     suppressed: bool = False,
+    downloaded: bool = False,
 ) -> bool:
     async with async_session_maker.begin() as db:
         attempt = await db.get(ExecutionAttempt, claimed.attempt_id, with_for_update=True)
@@ -99,7 +101,7 @@ async def record(
                 org_id=claimed.org_id,
                 workspace_id=claimed.workspace_id,
                 id=claimed.id,
-                state="tracking",
+                state=claimed.state,
                 monitor_epoch=claimed.monitor_epoch,
                 revision=claimed.revision,
             )
@@ -110,7 +112,15 @@ async def record(
         row.updated_at = now
         row.lease_until = None
         row.failure_count = row.failure_count + 1 if failed else 0
+        if downloaded and state == "ready" and row.state == "ready":
+            row.observation_ciphertext = observed
+            row.result_ref = f"download:{row.revision}"
+            return False
         if state == "tracking":
+            # Save the terminal response while retrying a download. Never poll status again.
+            if observed:
+                row.observation_ciphertext = observed
+            row.state = state
             seconds = delay(row.monitor_epoch, row.failure_count, minimum)
             row.next_check_at = min(row.deadline_at, now + timedelta(seconds=seconds))
             return False
@@ -118,6 +128,8 @@ async def record(
         row.revision += 1
         row.next_check_at = None
         row.observation_ciphertext = observed
+        if downloaded:
+            row.result_ref = f"download:{row.revision}"
         db.add(
             ToolJobEvent(
                 org_id=row.org_id,
@@ -141,7 +153,7 @@ async def observe_one(
     key = None
     observed = None
     minimum = 0.0
-    failed = suppressed = False
+    failed = suppressed = downloaded = False
     try:
         try:
             async with async_session_maker.begin() as db:
@@ -158,6 +170,9 @@ async def observe_one(
         key = f"{config.redis.key_prefix}:tool-job:limit:{connector}"
         if row.deadline_at <= datetime.now(UTC):
             state = "expired"
+        elif row.observation_ciphertext and isinstance(job.result, Operation):
+            data = json.loads(await backend.decrypt(row.observation_ciphertext))
+            state = "ready"
         elif not await redis.set(key, row.id, ex=1, nx=True):
             state = "tracking"
             minimum = max(1, await redis.ttl(key))
@@ -176,6 +191,15 @@ async def observe_one(
             ):
                 minimum = interval
                 await redis.set(key, row.id, ex=math.ceil(minimum))
+        if state == "ready" and isinstance(job.result, Operation):
+            params = download_args(catalog, job.result, receipt, data)
+            if row.observation_ciphertext or expiring(data) or expiring(receipt):
+                async with async_session_maker.begin() as db:
+                    _, catalog = await authorized_query(db, row, backend)
+                observed = await download(
+                    catalog, job.result, params, row.actor_user_id, backend, http, redis
+                )
+                downloaded = True
     except (ValueError, LookupError, PermissionError):
         state = "needs_review"
     except Exception as exc:
@@ -197,6 +221,7 @@ async def observe_one(
         minimum=minimum,
         failed=failed,
         suppressed=suppressed,
+        downloaded=downloaded,
     ):
         await notify_worker(row.run_id)
     return True
