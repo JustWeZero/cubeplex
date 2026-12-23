@@ -359,7 +359,7 @@ async def test_worker_interruption(
         for job in [*db.new, *db.dirty]:
             if isinstance(job, ToolJob) and job.attempt_id == attempt and job.state == boundary:
                 db.execute(
-                    text("UPDATE execution_attempts SET lease_until=now() WHERE id=:id"),
+                    text("UPDATE execution_attempts SET lease_until=created_at WHERE id=:id"),
                     {"id": attempt},
                 )
 
@@ -368,6 +368,8 @@ async def test_worker_interruption(
         if name == "begin" and boundary == "submitting":
             raise TimeoutError
         data = {"ticket": "original"}
+        if name == "progress":
+            data = {"phase": "failed"}
         if name == "lookup":
             data["proof"] = "wrong" if stage == "mismatch" else calls[0][1]["request_key"]
         return SimpleNamespace(structured_content=data, content=[])
@@ -402,6 +404,16 @@ async def test_worker_interruption(
         await execute_step(lease)
     finally:
         event.remove(Session, "after_flush", expire)
+    if stage == "tracking":
+        # The independent monitor can finish while the Worker is down.
+        async with session_factory.begin() as db:
+            original = (
+                await db.execute(select(ToolJob).filter_by(attempt_id=attempt))
+            ).scalar_one()
+            original.next_check_at = datetime.now(UTC)
+        backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
+        async with httpx.AsyncClient() as http, Redis.from_url(config.redis.url) as redis:
+            assert await observe_one(backend, http, redis, job_id=original.id)
     async with session_factory.begin() as db:
         current = await db.get(ExecutionAttempt, attempt)
         assert current and current.status == "running"
@@ -424,7 +436,11 @@ async def test_worker_interruption(
             if isinstance(m, ToolResultMessage) and m.tool_call_id == "original"
         ]
     assert [name for name, _ in calls] == (
-        ["begin", "lookup"] if keyed else ["begin", "begin"] if stage == "tracking" else ["begin"]
+        ["begin", "lookup"]
+        if keyed
+        else ["begin", "progress", "begin"]
+        if stage == "tracking"
+        else ["begin"]
     )
     if keyed:
         assert calls[1][1] == {"item": calls[0][1]["request_key"]}
@@ -436,5 +452,8 @@ async def test_worker_interruption(
     assert receipts[0]["state"] == expected
     async with session_factory() as db:
         job = await db.get(ToolJob, receipts[0]["job_id"])
-        assert job and job.state == expected
+        assert job and job.state == ("failed" if stage == "tracking" else expected)
+        if stage == "tracking":
+            assert receipts[0]["accepted"] and receipts[0]["result_pending"]
+            assert any("tool_job.failed" in m.model_dump_json() for m in data.messages)
         assert bool(job.receipt_ciphertext) == (expected == "tracking")

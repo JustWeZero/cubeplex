@@ -40,12 +40,14 @@ def response(data: Data) -> AgentToolResult:
     return AgentToolResult(content=[TextContent(text=json.dumps(data))], is_error="error" in data)
 
 
-def snapshot(row: ToolJob) -> AgentToolResult:
-    if row.state in {"submitting", "needs_review"}:
+def snapshot(row: ToolJob, *, original: bool = False) -> AgentToolResult:
+    # Only accepted jobs reach the monitor. Its later observations have their own events.
+    state = "tracking" if original and row.monitor_epoch and row.receipt_ciphertext else row.state
+    if state in {"submitting", "needs_review"}:
         return response(
             {
                 "job_id": row.id,
-                "state": row.state,
+                "state": state,
                 "accepted": None,
                 "result_pending": False,
                 "action": "Verify the original request with the provider before submitting again.",
@@ -54,9 +56,9 @@ def snapshot(row: ToolJob) -> AgentToolResult:
     return response(
         {
             "job_id": row.id,
-            "state": row.state,
-            "accepted": row.state in {"tracking", "ready"},
-            "result_pending": row.state == "tracking",
+            "state": state,
+            "accepted": state in {"tracking", "ready"},
+            "result_pending": state == "tracking",
         }
     )
 
@@ -151,8 +153,10 @@ def job_tools(
                         or json.loads(await backend.decrypt(row.binding_ciphertext)) != binding
                     ):
                         raise PermissionError("Binding changed")
-                    if row.state != "prepared" and not (repair and row.state == "needs_review"):
-                        return snapshot(row)
+                    if row.state != "prepared" and not (
+                        repair and row.state == "needs_review" and not row.receipt_ciphertext
+                    ):
+                        return snapshot(row, original=repair)
                 elif repair:
                     raise PermissionError("Missing original submission")
                 else:
