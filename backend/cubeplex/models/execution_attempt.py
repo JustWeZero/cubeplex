@@ -41,6 +41,12 @@ class ExecutionAttempt(CubeplexBase, OrgScopedMixin, table=True):
     status: str = Field(default="queued", max_length=32)
     deadline: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
     lease_epoch: int = 0
+    wait_kind: str | None = Field(default=None, max_length=32)
+    wait_version: int | None = None
+    checkpoint_token: str | None = Field(default=None, max_length=128, repr=False)
+    boundary_seq: int | None = None
+    resume_pending: bool = Field(default=False, sa_column_kwargs={"server_default": text("false")})
+    remaining_active_ms: int | None = None
     lease_until: datetime | None = Field(
         default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
     )

@@ -53,6 +53,8 @@ For large results, concatenate the `json_chunk` result strings in order. Pass `n
 
 A failed job reports its failure. An unfamiliar status, an invalid result or a provider error requires verification. Temporary download failures retry without submitting the job again.
 
+When no independent work remains, the Worker can call `yield_for_jobs` or end its turn. Either way, a pending job keeps the task open. CubePlex saves the conversation and releases the execution slot for other sessions. When a result arrives, the same Worker resumes automatically with its remaining execution time, even if you closed the page. This also applies to a delegated Worker. You don’t need to resubmit the request or create another task.
+
 ### Interrupted submissions
 
 * `prepared` means the request has not been sent. The Worker can send it after checking the original arguments, permissions and approval again.

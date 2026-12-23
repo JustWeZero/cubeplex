@@ -20,7 +20,13 @@ from cubeloop.providers.base import (
 )
 from cubeloop.session.input import InputEnvelope
 from cubeloop.session.session import ExecutionSession
-from cubeloop.session.types import ExecutionRequest, PromptExecutionRequest, RespondExecutionRequest
+from cubeloop.session.types import (
+    ExecutionRequest,
+    HostWait,
+    PromptExecutionRequest,
+    RespondExecutionRequest,
+    ResumeExecutionRequest,
+)
 from loguru import logger
 
 from cubeplex.agents.checkpointer import shared_checkpointer
@@ -39,7 +45,7 @@ from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, 
 from cubeplex.repositories.steering_message import SteeringMessageRepository
 from cubeplex.services.conversation_execution import ResolvedExecution
 from cubeplex.services.worker_approval import resume_answer
-from cubeplex.services.worker_control import listen
+from cubeplex.services.worker_control import DISPATCH_WAKE, listen, notify_worker
 from cubeplex.streams import worker_fragments
 from cubeplex.streams.conversation_events import append_event
 from cubeplex.streams.execution_adapter import execute_session, require_host_success
@@ -99,6 +105,7 @@ class WorkerInputs:
         self.owner = f"{attempt.id}:{lease.epoch}"
         self.run_id = attempt.run_id
         self.external_wait = False
+        self.host_wait: HostWait | None = None
         self.session: ExecutionSession | None = None
 
     async def committed(self, input_id: str) -> None:
@@ -230,7 +237,9 @@ async def _prompt(
             channel,
         )
         repairing = bool(attempt.intent.get("submission_repair"))
-        await prepare_context(cp, attempt, actor, resume=bool(answer) or repairing)
+        await prepare_context(
+            cp, attempt, actor, resume=bool(answer) or repairing or attempt.resume_pending
+        )
         window = model.spec.context_window - (model.spec.max_tokens or 0)
         if window <= 0:
             window = model.spec.context_window or 128000
@@ -277,6 +286,10 @@ async def _prompt(
                 current = await ExecutionAttemptRepository(db).lock_owned(lease)
                 if not current:
                     raise PermissionError("Worker authority revoked")
+                if decision and current.resume_pending:
+                    current.resume_pending = False
+                    current.wait_kind = None
+                    current.checkpoint_token = None
                 if decision and "submission_repair" in current.intent:
                     current.intent = {
                         k: v for k, v in current.intent.items() if k != "submission_repair"
@@ -312,7 +325,27 @@ async def _prompt(
             agent.session.on_boundary = partial(boundary, lease=lease, actor=actor, backend=backend)
         await agent.session.load_checkpoint()
         request: ExecutionRequest
-        if repairing:
+        if attempt.resume_pending:
+            from cubeplex.workers.job_inputs import pending_inputs
+
+            if (
+                attempt.wait_kind != "tool_jobs"
+                or not attempt.wait_version
+                or not attempt.checkpoint_token
+                or not agent.session.on_boundary
+            ):
+                raise PermissionError("Invalid job wait")
+            async with async_session_maker.begin() as db:
+                owner = await ExecutionAttemptRepository(db).lock_owned(lease)
+                if not owner:
+                    raise PermissionError("Worker lease lost")
+                events = await pending_inputs(db, owner, actor, backend)
+            if not events:
+                raise PermissionError("No authorized job events")
+            request = ResumeExecutionRequest(
+                attempt.run_id, inputs.owner, attempt.wait_version, attempt.checkpoint_token, events
+            )
+        elif repairing:
             from cubeplex.services.tool_job_recovery import repair_receipts
 
             request = await repair_receipts(cp, attempt, tools)
@@ -408,7 +441,7 @@ async def _prompt(
         if result.host_wait and result.host_wait.kind == "tool_jobs":
             if result.outcome != "suspended" or not result.checkpoint_committed:
                 raise RuntimeError("Incomplete tool job checkpoint")
-            inputs.external_wait = True
+            inputs.host_wait = result.host_wait
             return None
         require_host_success(result)
         inputs.summary_queue = compaction.queue
@@ -423,7 +456,7 @@ async def execute_step(lease: ExecutionLease) -> None:
             await repo.finish_stopped(lease)
             return
         answer = await resume_answer(db, attempt)
-        resuming = bool(attempt.intent.get("submission_repair"))
+        resuming = attempt.resume_pending or bool(attempt.intent.get("submission_repair"))
         if "external_operation" in attempt.intent:
             from cubeplex.services.agent_adapters.execution import operation
 
@@ -459,14 +492,23 @@ async def execute_step(lease: ExecutionLease) -> None:
             watcher.cancel()
         if not task.cancelled():
             pending = task.result()
-            status = "waiting" if pending or inputs.external_wait else "completed"
+            status = (
+                "waiting" if pending or inputs.external_wait or inputs.host_wait else "completed"
+            )
     except Exception:
         logger.exception("Execution failed for attempt {}", lease.attempt_id)
     async with async_session_maker.begin() as db:
         repo = ExecutionAttemptRepository(db)
-        if not await repo.finish(lease, status):
+        if not await repo.finish(
+            lease, status, host_wait=inputs.host_wait if status == "waiting" else None
+        ):
             await repo.finish_stopped(lease)
         elif status == "waiting" and not pending:
+            if inputs.host_wait:
+                current = await db.get(ExecutionAttempt, attempt.id)
+                if current and current.resume_pending:
+                    await db.commit()
+                    await notify_worker(DISPATCH_WAKE)
             return
         elif not pending:
             if status == "completed":
