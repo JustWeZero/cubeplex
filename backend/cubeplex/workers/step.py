@@ -194,7 +194,8 @@ async def _prompt(
             thread_id=attempt.session_id,
             run_id=attempt.run_id,
             default_timeout=None,
-            allow_inside_custom_tool=attempt.enforce_write_policy,
+            allow_inside_custom_tool=attempt.enforce_write_policy
+            or config.get("tool_jobs.enabled") is True,
         )
         prompt, tools, groups = await role_inputs(
             stack,

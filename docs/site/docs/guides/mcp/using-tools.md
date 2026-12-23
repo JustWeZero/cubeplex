@@ -39,6 +39,12 @@ The agent may call both the GitHub and Linear connectors, then synthesize the re
 
 Consecutive tool calls collapse into one line that shows how many were called and how many finished. Thinking between those calls stays inside the line. A written answer ends the group, and later calls start another. Finished groups stay collapsed after you refresh the page. Expand a line to see each call and the thinking around it.
 
+## External job receipts
+
+In test deployments with tool jobs enabled, a native Worker can submit a long-running job and use other tools while the result is pending. This also works with delegation disabled. The Worker selects the submit and status tools from the published MCP catalog. Both must still be authorized, and the status tool must be approved for repeated reads in both the published and current policies.
+
+A receipt means the service accepted the request. The result is still pending. Reading the local receipt does not contact the service. Replaying the same accepted call returns the original receipt. If acceptance is uncertain, check the external service before submitting again.
+
 ## Progressive disclosure
 
 When your workspace has many connectors enabled, CubePlex uses **progressive disclosure** to keep the agent efficient. When the combined tool definitions would take up too much of the model's context window, the system stops loading every tool upfront and instead:

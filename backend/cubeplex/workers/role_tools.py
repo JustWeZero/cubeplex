@@ -169,7 +169,7 @@ async def role_inputs(
                 ).get(name) != bindings.get(name):
                     raise PermissionError("Connector or tool changed")
 
-    async def approve(name: str, params: BaseModel) -> None:
+    async def approve(name: str, params: BaseModel, call_id: str | None = None) -> None:
         from cubeplex.services.write_approval import consent_policy, question
 
         action = f"{attempt.agent_id}/{name}"
@@ -185,7 +185,10 @@ async def role_inputs(
                         if not credential:
                             raise PermissionError("Missing credential")
                         revisions.append(credential.value_revision)
-            return [identities.get(name), grant, revisions, values]
+            binding = [identities.get(name), grant, revisions, values]
+            if call_id:
+                binding.append(call_id)
+            return binding
 
         async with async_session_maker.begin() as db:
             current = await ExecutionAttemptRepository(db).lock_owned(lease)
@@ -299,6 +302,10 @@ async def role_inputs(
         return prompt, tools, []
     http = await stack.enter_async_context(httpx.AsyncClient(timeout=30))
     redis = await stack.enter_async_context(Redis.from_url(config.redis.url, decode_responses=True))
+    if config.get("tool_jobs.enabled") is True and not attempt.is_supervisor:
+        from cubeplex.workers.tool_jobs import job_tools
+
+        tools.extend(job_tools(lease, attempt, user_id, backend, http, redis, approve, bindings))
     groups, _ = build_deferred_groups(
         specs=specs,
         all_specs=specs,

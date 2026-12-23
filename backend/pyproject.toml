@@ -63,6 +63,7 @@ dependencies = [
     "celery[redis]>=5.7.0",
     "openai>=2.40.0",
     "fastapi-standalone-docs==0.3.0",
+    "jsonschema>=4.26.0",
 ]
 
 [project.optional-dependencies]
