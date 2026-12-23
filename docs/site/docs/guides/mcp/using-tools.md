@@ -45,6 +45,10 @@ In test deployments with tool jobs enabled, a native Worker can submit a long-ru
 
 A receipt means the service accepted the request. The result is still pending. Reading the local receipt does not contact the service. Replaying the same accepted call returns the original receipt. If acceptance is uncertain, check the external service before submitting again.
 
+While the Worker continues working, the dispatcher checks the authorized status tool after two seconds, then backs off and respects service rate limits. Running responses do not trigger model calls. When a job finishes, the Worker receives an internal notification after its current tool batch. This notification never counts as a user message or approval.
+
+The Worker uses `read_tool_job` to read a result included in the status response before completing the task. A failed job reports its failure, and an unfamiliar status or missing result requires verification with the provider. The runtime stops polling in either case.
+
 ### Interrupted submissions
 
 * `prepared` means the request has not been sent. The Worker can send it after checking the original arguments, permissions and approval again.

@@ -22,6 +22,7 @@ from cubeplex.services.agent_adapters.registry import fingerprint
 from cubeplex.services.tool_job_access import Catalog, authorize, call_once
 from cubeplex.services.tool_job_protocol import (
     Data,
+    InlineResult,
     StartToolJob,
     Strict,
     mcp_data,
@@ -230,6 +231,23 @@ def job_tools(
                 binding = json.loads(await backend.decrypt(row.binding_ciphertext))
                 catalog = await access(db, StartToolJob.model_validate(binding["descriptor"]))
                 if catalog.tools == binding["tools"] and row.goal_revision == catalog.goal_revision:
+                    info: Data = {"job_id": row.id, "revision": row.revision, "state": row.state}
+                    if row.state == "needs_review":
+                        return response(
+                            {**info, "reason": "Unrecognized response. Check provider records."}
+                        )
+                    if row.state in ("expired", "cancelled"):
+                        return response({**info, "reason": row.state})
+                    if row.observation_ciphertext:
+                        data = json.loads(await backend.decrypt(row.observation_ciphertext))
+                        job = StartToolJob.model_validate(binding["descriptor"])
+                        if row.state == "failed":
+                            reason = data.get("reason") or pointer(data, job.observe.state)
+                            return response({**info, "reason": reason})
+                        if row.state == "ready" and isinstance(job.result, InlineResult):
+                            result = response({**info, "result": pointer(data, job.result.pointer)})
+                            result.details = {"job_id": row.id, "revision": row.revision}
+                            return result
                     return snapshot(row)
         raise PermissionError("Job unavailable")
 
@@ -249,7 +267,7 @@ def job_tools(
         ),
         AgentTool(
             name="read_tool_job",
-            description="Read a local job snapshot without polling MCP.",
+            description="Read a local snapshot or inline result before concluding.",
             parameters=ReadToolJob,
             execute=read,
         ),

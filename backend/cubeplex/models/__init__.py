@@ -83,7 +83,7 @@ from cubeplex.models.skill import (
 from cubeplex.models.skill_registry import SkillRegistry
 from cubeplex.models.sso_connection import SSOConnection
 from cubeplex.models.steering_message import SteeringMessage, SteeringMessageState
-from cubeplex.models.tool_job import ToolJob
+from cubeplex.models.tool_job import ToolJob, ToolJobEvent
 from cubeplex.models.topic import Topic, TopicParticipant
 from cubeplex.models.trigger import Trigger, TriggerEvent
 from cubeplex.models.user import User
@@ -178,6 +178,7 @@ __all__ = [
     "SteeringMessageState",
     "ExternalIdentity",
     "ToolJob",
+    "ToolJobEvent",
     "Topic",
     "TopicParticipant",
     "Trigger",
