@@ -47,7 +47,11 @@ A receipt means the service accepted the request. The result is still pending. R
 
 While the Worker continues working, the dispatcher checks the authorized status tool after two seconds, then backs off and respects service rate limits. Running responses do not trigger model calls. When a job finishes, the Worker receives an internal notification after its current tool batch. This notification never counts as a user message or approval.
 
-The Worker uses `read_tool_job` to read a result included in the status response before completing the task. A failed job reports its failure, and an unfamiliar status or missing result requires verification with the provider. The runtime stops polling in either case.
+The Worker uses `read_tool_job` to read an inline result or call a separate read-only tool. It can bind arguments from the submission receipt and final status, for example `{"tool":"ops__download","args":{"id":{"from":"observe","pointer":"/artifact_id"}}}`. The published and current policies must both authorize the read. If either response indicates expiry (for example `expires_in` or `expires_at`), CubePlex downloads the result before sending the ready notification. Otherwise the first read downloads it. Concurrent readers share the encrypted copy for that revision.
+
+For large results, concatenate the `json_chunk` result strings in order. Pass `next_cursor` as `cursor` until it is null. A cursor works only for that workspace, job and revision. Each page requires current access, including after a restart. A notification alone does not count as reading the result or completing the task.
+
+A failed job reports its failure. An unfamiliar status, an invalid result or a provider error requires verification. Temporary download failures retry without submitting the job again.
 
 When no independent work remains, the Worker can call `yield_for_jobs` or end its turn. Either way, a pending job keeps the task open. CubePlex saves the conversation and releases the execution slot for other sessions. When a result arrives, the same Worker resumes automatically with its remaining execution time, even if you closed the page. This also applies to a delegated Worker. You don’t need to resubmit the request or create another task.
 
