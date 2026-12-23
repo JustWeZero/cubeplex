@@ -38,6 +38,7 @@ class ToolJob(CubeplexBase, OrgScopedMixin, table=True):
     version: int = 1
     descriptor_hash: str = Field(max_length=64)
     binding_ciphertext: bytes
+    accepted_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True)))
     receipt_ciphertext: bytes | None = None
     state: str = Field(default="prepared", max_length=32)
     revision: int = 0
@@ -67,3 +68,10 @@ class ToolJobEvent(CubeplexBase, OrgScopedMixin, table=True):
     state: str = Field(max_length=32)
     delivery_state: str = Field(default="pending", max_length=16)
     checkpoint_message_id: str | None = Field(default=None, max_length=128)
+    observed_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True)))
+    requeued_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True)))
+    injected_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True)))
+    next_decision_at: datetime | None = Field(
+        default=None, sa_column=Column(DateTime(timezone=True))
+    )
+    result_read_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True)))

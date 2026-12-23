@@ -23,7 +23,7 @@ from cubeplex.credentials.encryption import EncryptionBackend
 from cubeplex.models import ExecutionAttempt, ToolJob, ToolJobEvent
 from cubeplex.models.steering_message import SteeringMessage, SteeringMessageState
 from cubeplex.repositories.steering_message import SteeringMessageRepository
-from cubeplex.repositories.tool_job import ToolJobRepository
+from cubeplex.repositories.tool_job import ToolJobRepository, job_changed
 from cubeplex.services.agent_adapters.registry import fingerprint
 from cubeplex.services.tool_job_protocol import StartToolJob
 
@@ -90,6 +90,7 @@ async def plan_repair(db: AsyncSession, attempt: ExecutionAttempt, actor: str) -
             row.state = "needs_review"
             row.updated_at = datetime.now(UTC)
             row.revision += 1
+            await job_changed(db, row, attempt)
 
     thread, run = attempt.session_id, attempt.run_id
     async with shared_checkpointer() as cp:
@@ -291,6 +292,7 @@ async def recover_boundary(
             event.delivery_state = "delivered"
             event.checkpoint_message_id = event.id
             event.updated_at = datetime.now(UTC)
+            event.injected_at = event.injected_at or event.updated_at
         attempt.intent = {**attempt.intent, "resumed_inputs": ids}
 
     repo = SteeringMessageRepository(db, org_id=attempt.org_id, workspace_id=attempt.workspace_id)

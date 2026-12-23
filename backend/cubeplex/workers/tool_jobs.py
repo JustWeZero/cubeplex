@@ -19,7 +19,7 @@ from cubeplex.credentials.encryption import EncryptionBackend
 from cubeplex.db.engine import async_session_maker
 from cubeplex.models import ExecutionAttempt, ToolJob
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
-from cubeplex.repositories.tool_job import ToolJobRepository
+from cubeplex.repositories.tool_job import ToolJobRepository, job_changed
 from cubeplex.services.agent_adapters.registry import fingerprint
 from cubeplex.services.tool_job_access import Catalog, authorize, call_once
 from cubeplex.services.tool_job_monitor import record as record_observation
@@ -89,6 +89,7 @@ def record(row: ToolJob, receipt: bytes | None, state: str) -> None:
     row.revision += 1
     row.updated_at = datetime.now(UTC)
     if state == "tracking":
+        row.accepted_at = row.updated_at
         row.next_check_at = row.updated_at + timedelta(seconds=2)
 
 
@@ -141,6 +142,7 @@ def job_tools(
                 raise PermissionError("Binding changed")
             if row.state == "needs_review" and row.revision == job.revision:
                 record(row, receipt, "tracking")
+                await job_changed(db, row, attempt)
             return snapshot(row)
 
     async def start(tool_call_id: str, args: StartToolJob, **kwargs: Any) -> AgentToolResult:
@@ -237,6 +239,7 @@ def job_tools(
                 raise PermissionError("Binding changed")
             if row.state == "submitting":
                 record(row, receipt, state)
+                await job_changed(db, row, attempt)
         if row.state == "needs_review":
             return await reconcile(row, args, current)
         return snapshot(row)

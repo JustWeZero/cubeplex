@@ -368,6 +368,10 @@ async def _prompt(
                     if not allow_decision(current):
                         await db.commit()
                         raise PermissionError("No progress after three decisions")
+                if decision and current.intent.get("has_tool_jobs"):
+                    from cubeplex.workers.job_inputs import record_decision
+
+                    await record_decision(db, current)
 
         agent = create_cubeplex_agent(
             middleware=[

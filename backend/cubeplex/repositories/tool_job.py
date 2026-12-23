@@ -58,6 +58,25 @@ class ToolJobRepository(ScopedRepository[ToolJob]):
         return (await self.session.execute(self.owner.filter_by(id=job_id))).scalar_one_or_none()
 
 
+async def job_changed(db: AsyncSession, row: ToolJob, attempt: ExecutionAttempt) -> None:
+    from cubeplex.streams.conversation_events import append_event
+
+    if row.task_id:
+        # Reauthorize the summary at delivery. Never persist the receipt in history.
+        await append_event(
+            db,
+            row.conversation_id,
+            event_type="task_updated",
+            actor_user_id=row.actor_user_id,
+            task_id=row.task_id,
+            attempt_id=row.attempt_id,
+            instance_id=attempt.instance_id,
+            run_id=row.run_id,
+            session_id=row.session_id,
+            data={"goal_revision": row.goal_revision},
+        )
+
+
 def settle_job(
     db: AsyncSession, row: ToolJob, state: str, now: datetime, *, suppressed: bool = False
 ) -> None:
@@ -74,6 +93,7 @@ def settle_job(
             job_id=row.id,
             revision=row.revision,
             state=state,
+            observed_at=now,
             delivery_state="suppressed" if suppressed else "pending",
         )
     )

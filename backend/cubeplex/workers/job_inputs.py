@@ -52,7 +52,19 @@ async def acknowledge(db: AsyncSession, lease: ExecutionLease, input_id: str) ->
     if event:
         event.delivery_state = "delivered"
         event.checkpoint_message_id = input_id
-        event.updated_at = datetime.now(UTC)
+        event.updated_at = event.injected_at = datetime.now(UTC)
+
+
+async def record_decision(db: AsyncSession, attempt: ExecutionAttempt) -> None:
+    events = select(ToolJobEvent).filter_by(
+        org_id=attempt.org_id,
+        workspace_id=attempt.workspace_id,
+        attempt_id=attempt.id,
+        delivery_state="delivered",
+        next_decision_at=None,
+    )
+    for event in await db.scalars(events):
+        event.next_decision_at = datetime.now(UTC)
 
 
 async def pending_inputs(
@@ -101,6 +113,16 @@ async def boundary(
                 row = await repo.owned(str(ref["job_id"]))
                 if row and row.revision == ref.get("revision") and row.state == "ready":
                     row.read_revision = row.revision
+                    event = await db.scalar(
+                        select(ToolJobEvent).filter_by(
+                            job_id=row.id,
+                            revision=row.revision,
+                            attempt_id=attempt.id,
+                            result_read_at=None,
+                        )
+                    )
+                    if event:
+                        event.result_read_at = datetime.now(UTC)
         inputs = await pending_inputs(db, attempt, actor, backend)
         if inputs:
             return inputs

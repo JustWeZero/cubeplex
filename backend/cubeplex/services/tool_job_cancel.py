@@ -11,7 +11,7 @@ from cubeplex.credentials.encryption import EncryptionBackend
 from cubeplex.db.engine import async_session_maker
 from cubeplex.models import ExecutionAttempt
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
-from cubeplex.repositories.tool_job import ToolJobRepository, settle_job
+from cubeplex.repositories.tool_job import ToolJobRepository, job_changed, settle_job
 from cubeplex.services.conversation_execution import ConversationExecutionService
 from cubeplex.services.tool_job_access import bound_catalog, call_once
 from cubeplex.services.tool_job_protocol import Data, mcp_data, resolve_args, validate_data
@@ -101,7 +101,8 @@ async def cancel_job(
             "unconfirmed" if op else "not_requested" if local_only else "unsupported"
         )
         settle_job(db, row, "cancelled", datetime.now(UTC))
-        await repo.wake_jobs(current, admission)
+        if not await repo.wake_jobs(current, admission):
+            await job_changed(db, row, current)
         result.update(state=row.state, remote_cancel=row.remote_cancel)
     if op:
         try:
@@ -115,6 +116,7 @@ async def cancel_job(
             if saved:
                 saved.remote_cancel = remote
                 saved.updated_at = datetime.now(UTC)
+                await job_changed(db, saved, current)
         result.update(remote_cancel=remote)
     await notify_worker(row.run_id)
     await notify_worker(DISPATCH_WAKE)

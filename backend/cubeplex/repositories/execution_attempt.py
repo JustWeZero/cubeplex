@@ -227,6 +227,16 @@ class ExecutionAttemptRepository:
             return False
         delivery.status = "settled"
         attempt.resume_pending = True
+        for event in await self.db.scalars(
+            select(ToolJobEvent).filter_by(
+                attempt_id=attempt.id,
+                delivery_state="pending",
+                requeued_at=None,
+                org_id=attempt.org_id,
+                workspace_id=attempt.workspace_id,
+            )
+        ):
+            event.requeued_at = max(now, datetime.now(UTC))
         attempt.deadline = now + timedelta(seconds=limits.ATTEMPT_SECONDS)
         self.db.add(
             ExecutionDispatch(

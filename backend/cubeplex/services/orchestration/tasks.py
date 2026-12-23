@@ -60,6 +60,10 @@ def describe(task: AgentTask, attempt: ExecutionAttempt) -> dict[str, Any]:
             if attempt.awaiting_result and attempt.status == "completed"
             else attempt.status
         ),
+        "wait_kind": attempt.wait_kind if business == "waiting" else None,
+        "jobs": [],
+        "active_job_count": 0,
+        "ready_job_count": 0,
         "queue_wait": None,
         "autonomous": attempt.autonomous,
         "inbox_summary": bool(attempt.intent.get("inbox_for")),
@@ -108,19 +112,67 @@ def pending_actions(
             else "approval",
         }
         for a in children
-        if a.status in {"waiting", "reconciling"}
+        if a.status in {"waiting", "reconciling"} and a.wait_kind != "tool_jobs"
     ]
     item["pending_actions"] = actions
+    if (
+        children
+        and not actions
+        and root.status == "completed"
+        and any(a.status == "waiting" and a.wait_kind == "tool_jobs" for a in children)
+        and not any(a.status in {"queued", "running"} for a in children)
+    ):
+        item.update(status="waiting", wait_kind="tool_jobs", business_status="waiting")
     if (
         not actions
         or root.status != "completed"
         or any(a.status in {"queued", "running"} for a in children)
     ):
         return
-    if any(a.status == "waiting" for a in children):
+    if any(a.status == "waiting" and a.wait_kind != "tool_jobs" for a in children):
         item.update(business_status="waiting_confirmation", status="waiting")
     else:
         item.update(business_status="reconciling", status="reconciling")
+
+
+async def job_summary(db: AsyncSession, attempt: ExecutionAttempt, actor: str) -> dict[str, Any]:
+    from cubeplex.config import config
+    from cubeplex.credentials.encryption import FernetBackend
+    from cubeplex.credentials.keys import parse_vault_keys
+    from cubeplex.models import ToolJob
+    from cubeplex.repositories.tool_job import ToolJobRepository
+    from cubeplex.services.tool_job_access import Catalog, bound_catalog
+    from cubeplex.utils.time import utc_isoformat
+
+    jobs: list[dict[str, Any]] = []
+    if attempt.intent.get("has_tool_jobs"):
+        backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
+        batch: dict[tuple[str, ...], Catalog] = {}
+        rows = ToolJobRepository(db, attempt, actor).owner.order_by(
+            col(ToolJob.created_at), col(ToolJob.id)
+        )
+        for row in await db.scalars(rows):
+            if not row.revision:
+                continue
+            try:
+                await bound_catalog(db, attempt, row, backend, batch=batch)
+            except (ValueError, LookupError, PermissionError):
+                continue
+            jobs.append(
+                {
+                    "job_id": row.id,
+                    "state": row.state,
+                    "revision": row.revision,
+                    "accepted_at": utc_isoformat(row.accepted_at) if row.accepted_at else None,
+                    "remote_cancel": row.remote_cancel,
+                }
+            )
+    return {
+        "wait_kind": attempt.wait_kind if attempt.status == "waiting" else None,
+        "jobs": jobs,
+        "active_job_count": sum(j["state"] == "tracking" for j in jobs),
+        "ready_job_count": sum(j["state"] == "ready" for j in jobs),
+    }
 
 
 async def add_tool_calls(
@@ -166,6 +218,8 @@ async def task_views(
     budgets: dict[str, float] = {}
     for item in items:
         attempt = by_id[item["attempt_id"]]
+        if not tasks[attempt.id].cancelled:
+            item.update(await job_summary(db, attempt, tasks[attempt.id].actor_user_id))
         if attempt.intent.get("autonomous"):
             pending_actions(item, attempt, [a for a in attempts if a.id in tasks])
             root = item["root_task_id"]
@@ -235,6 +289,8 @@ class TaskScope:
 
     async def project(self, task: AgentTask, attempt: ExecutionAttempt) -> dict[str, Any]:
         item = describe(task, attempt)
+        if not task.cancelled:
+            item.update(await job_summary(self.db, attempt, self.ctx.user.id))
         if attempt.intent.get("autonomous"):
             now = datetime.now(UTC)
             item.update(limits.project(attempt, now, await limits.remaining(self.db, attempt, now)))

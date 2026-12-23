@@ -2270,6 +2270,26 @@
     "resolved": "Approval resolved"
   },
   "executionTasks": {
+    "toolWait": "Waiting for external results",
+    "jobCounts": "{active} active · {ready} ready",
+    "jobTiming": "Queued {queue}s · Executing {execution}s · Waiting {waiting}s · {remaining}s left",
+    "job": {
+      "tracking": "Accepted · processing",
+      "ready": "Result ready",
+      "failed": "Job failed",
+      "expired": "Tracking timed out",
+      "needs_review": "Check provider records",
+      "cancelled": "Tracking stopped",
+      "unsupported": "Provider cancellation unavailable",
+      "not_requested": "No remote cancellation requested",
+      "requested": "Cancellation requested",
+      "unconfirmed": "Remote cancellation unconfirmed",
+      "confirmed": "Provider confirmed cancellation",
+      "cancel": "Cancel job",
+      "local": "Stop tracking only",
+      "approve": "Approve remote cancellation",
+      "accepted": "Accepted {time}"
+    },
     "toolTimeline": {
       "title": "Tool calls",
       "unnamed": "Tool",

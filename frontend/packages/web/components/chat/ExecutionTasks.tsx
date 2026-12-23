@@ -387,7 +387,9 @@ function TaskTiming({ task, execution }: { task: ExecutionTask; execution: Execu
   }
   return (
     <p className="mt-1 text-xs text-muted-foreground">
-      {timing ? t('timing', timing) : t('timingUnavailable')}
+      {timing
+        ? t(task.jobs?.length || task.wait_kind === 'tool_jobs' ? 'jobTiming' : 'timing', timing)
+        : t('timingUnavailable')}
     </p>
   )
 }
@@ -474,7 +476,7 @@ function TaskRow({
           {name} ·{' '}
           {task.protocol === 'agent' && task.status === 'cancelled'
             ? t('delivery.localCancelled')
-            : t(task.status)}
+            : t(task.wait_kind === 'tool_jobs' ? 'toolWait' : task.status)}
           {task.status === 'queued' && task.queue_wait && <> · {t(task.queue_wait)}</>}
         </span>
         <strong className="min-w-0 flex-1 basis-40 break-words font-medium">{task.goal}</strong>
@@ -518,6 +520,25 @@ function TaskRow({
         )}
       </div>
       {task.timing !== undefined && <TaskTiming task={task} execution={execution} />}
+      {!!task.jobs?.length && (
+        <section className="mt-2 space-y-1 text-sm">
+          <p role="status">
+            {t('jobCounts', {
+              active: task.active_job_count ?? 0,
+              ready: task.ready_job_count ?? 0,
+            })}
+          </p>
+          {task.jobs.map((job) => (
+            <JobRow
+              key={[task.attempt_id, job.job_id, job.revision].join('/')}
+              client={client}
+              conversationId={conversationId}
+              task={task}
+              job={job}
+            />
+          ))}
+        </section>
+      )}
       {task.pause_reason && <p className="mt-1 text-sm">{t(task.pause_reason)}</p>}
       <details className="text-xs text-muted-foreground">
         <summary className="cursor-pointer">
@@ -832,5 +853,92 @@ function ExternalDelivery({
         {t('confirm')}
       </Button>
     </form>
+  )
+}
+
+function JobRow({
+  client,
+  conversationId,
+  task,
+  job,
+}: Pick<Props, 'client' | 'conversationId'> & {
+  task: ExecutionTask
+  job: NonNullable<ExecutionTask['jobs']>[number]
+}) {
+  const t = useTranslations('executionTasks')
+  const [busy, setBusy] = useState(false)
+  const [approval, setApproval] = useState<{ key: string; prompt: string }>()
+  async function cancel(options: { approval?: string; local_only?: boolean } = {}) {
+    if (busy) return
+    setBusy(true)
+    try {
+      const taskPath = `/api/v1/tasks/${encodeURIComponent(task.task_id)}`
+      const path = `${taskPath}/jobs/${encodeURIComponent(job.job_id)}/cancel`
+      const response = await client.post(path, {
+        attempt_id: task.attempt_id,
+        goal_revision: task.goal_revision,
+        ...options,
+      })
+      if (!response.ok) throw new Error()
+      const result = await response.json()
+      if (result.remote_cancel === 'approval_required') {
+        setApproval(result.approval)
+        return
+      }
+      setApproval(undefined)
+    } catch {
+      setApproval(undefined)
+      toast.error(t('failedAction'))
+    } finally {
+      setBusy(false)
+    }
+    await useMessageStore.getState().loadMessages(client, conversationId, {
+      force: true,
+      preserveOtherConversationStream: true,
+    })
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2 break-words">
+      <span className="font-mono text-xs">{job.job_id}</span>
+      <span>{t(`job.${job.state}`)}</span>
+      {job.accepted_at && (
+        <time className="text-xs text-muted-foreground" dateTime={job.accepted_at}>
+          {t('job.accepted', { time: new Date(job.accepted_at).toLocaleString() })}
+        </time>
+      )}
+      {job.remote_cancel && <span>{t(`job.${job.remote_cancel}`)}</span>}
+      {job.state === 'tracking' &&
+        ['running', 'waiting', 'queued'].includes(task.status) &&
+        (approval ? (
+          <>
+            <p className="basis-full whitespace-pre-wrap">{approval.prompt}</p>
+            <Button
+              size="xs"
+              disabled={busy}
+              onClick={() => void cancel({ approval: approval.key })}
+            >
+              {t('job.approve')}
+            </Button>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={busy}
+              onClick={() => void cancel({ local_only: true })}
+            >
+              {t('job.local')}
+            </Button>
+          </>
+        ) : (
+          <Button
+            size="xs"
+            variant="outline"
+            aria-label={t('job.cancel') + ' ' + job.job_id}
+            disabled={busy}
+            onClick={() => void cancel()}
+          >
+            {t('job.cancel')}
+          </Button>
+        ))}
+    </div>
   )
 }

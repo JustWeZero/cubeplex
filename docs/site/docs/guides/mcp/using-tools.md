@@ -61,6 +61,14 @@ If the service restarts, CubePlex continues tracking each accepted job by its sa
 
 Waiting for days uses no active execution time, including for autonomous goals. Each job has its own deadline. When one expires, the Worker can handle the timeout while other jobs continue. If the active execution budget runs out, the task stops with an execution timeout.
 
+### Follow a job on the task card
+
+The task stays **Running** while the Worker has other work. **Waiting for external results** needs no approval. Choose **Open side panel** to see active and ready counts, each local job ID, acceptance time when known, and its latest authorized status. Reloading restores the current view. Ready means the result is available to the Worker. The goal can still have work left. A timeout ends tracking without confirming the provider stopped. For an uncertain outcome, check the provider's records before submitting again.
+
+Choose **Cancel job** beside the ID to stop that job. If prompted, choose **Approve remote cancellation** or **Stop tracking only**. Only provider confirmation proves remote cancellation.
+
+Operators can join `tool_jobs.id` to `tool_job_events.job_id` and follow each event by `id`. Compare `accepted_at` with `observed_at` for time from acceptance to discovery. Without a trusted provider finish time, detection latency is unavailable. For a suspended Worker, compare `requeued_at` with `injected_at` for scheduling and checkpoint delivery time. For an active Worker, delivery can occur without requeueing. Compare `injected_at` with `next_decision_at` for time until the next model decision and `result_read_at` for the first successful read. Missing timestamps mean the stage was skipped or has no recorded evidence.
+
 ### Interrupted submissions
 
 * `prepared` means the request has not been sent. The Worker can send it after checking the original arguments, permissions and approval again.
