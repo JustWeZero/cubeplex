@@ -189,12 +189,19 @@ async def recover_boundary(
     db: AsyncSession, attempt: ExecutionAttempt, actor: str
 ) -> tuple[HostWait, datetime] | None:
     """The attempt lock fences all checkpoint writes until recovery commits."""
-    jobs = ToolJobRepository(db, attempt, actor).owner
+    jobs = ToolJobRepository(db, attempt, actor).family
     if not attempt.lease_until or not await db.scalar(jobs.limit(1)):
         return None
     thread, run = attempt.session_id, attempt.run_id
     async with shared_checkpointer() as cp:
         wait = await cp.load_host_wait(thread, run)
+        if wait and attempt.resume_pending:
+            # The parent wait is still intact if we died after a child
+            # completed but before committing its answer as a parent input.
+            for key, call in attempt.intent.get("child_calls", {}).items():
+                if not call.get("delivered") and not await cp.load_host_wait(key, key):
+                    attempt.intent = {**attempt.intent, "resume_children": True}
+                    break
     # A wait is written with updated_at in the same transaction. Stop charging
     # there, even if the dispatcher was offline until after the old deadline.
     head = (
@@ -278,7 +285,8 @@ async def recover_boundary(
                 .with_for_update()
             )
         ).all()
-        if len(events) + len(steering) != len(ids):
+        children = set(ids).intersection(attempt.intent.get("child_calls", {}))
+        if len(events) + len(steering) + len(children) != len(ids):
             return None
         if any(e.delivery_state not in {"pending", "delivered"} for e in events):
             return None

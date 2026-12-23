@@ -121,7 +121,7 @@ class ExecutionAttemptRepository:
         from cubeplex.services.tool_job_access import Catalog, bound_catalog
 
         backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
-        jobs = ToolJobRepository(self.db, attempt, admission.actor_user_id).owner
+        jobs = ToolJobRepository(self.db, attempt, admission.actor_user_id).family
         batch: dict[tuple[str, ...], Catalog] = {}
         try:
             for job in await self.db.scalars(jobs):
@@ -144,7 +144,7 @@ class ExecutionAttemptRepository:
         attempt.checkpoint_token = host_wait.checkpoint_token
         attempt.boundary_seq = host_wait.boundary_seq
         attempt.remaining_active_ms = max(0, int((attempt.deadline - now).total_seconds() * 1000))
-        jobs = ToolJobRepository(self.db, attempt, admission.actor_user_id).owner
+        jobs = ToolJobRepository(self.db, attempt, admission.actor_user_id).family
         attempt.deadline = (
             await self.db.scalar(
                 jobs.filter_by(state="tracking").with_only_columns(
@@ -171,7 +171,7 @@ class ExecutionAttemptRepository:
         await self.db.flush()
         if not await self.jobs_permitted(attempt, admission):
             return False
-        jobs = ToolJobRepository(self.db, attempt, admission.actor_user_id).owner
+        jobs = ToolJobRepository(self.db, attempt, admission.actor_user_id).family
         if attempt.task_id:
             task = await self.db.get(AgentTask, attempt.task_id)
             if not task or task.cancelled or task.attempt_id != attempt.id:
@@ -202,6 +202,7 @@ class ExecutionAttemptRepository:
         if (
             attempt.remaining_active_ms != 0
             and not attempt.intent.get("resumed_inputs")
+            and not attempt.intent.get("resume_children")
             and not await self.db.scalar(select(eligible))
         ) or not await permitted(self.db, attempt, admission):
             return False

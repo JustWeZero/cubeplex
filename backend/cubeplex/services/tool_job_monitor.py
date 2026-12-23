@@ -94,7 +94,7 @@ async def authorized_query(
         or attempt.status not in {"running", "waiting", "queued"}
         or admission.actor_user_id != row.actor_user_id
         or not await db.scalar(
-            ToolJobRepository(db, attempt, row.actor_user_id).owner.filter_by(
+            ToolJobRepository(db, attempt, row.actor_user_id).family.filter_by(
                 id=row.id, state=row.state, revision=row.revision, monitor_epoch=row.monitor_epoch
             )
         )

@@ -73,6 +73,12 @@ Choose **Cancel job** beside the ID to stop that job. If prompted, choose **Appr
 
 Operators can join `tool_jobs.id` to `tool_job_events.job_id` and follow each event by `id`. Compare `accepted_at` with `observed_at` for time from acceptance to discovery. Without a trusted provider finish time, detection latency is unavailable. For a suspended Worker, compare `requeued_at` with `injected_at` for scheduling and checkpoint delivery time. For an active Worker, delivery can occur without requeueing. Compare `injected_at` with `next_decision_at` for time until the next model decision and `result_read_at` for the first successful read. Missing timestamps mean the stage was skipped or has no recorded evidence.
 
+### Jobs started by a subagent
+
+A native Worker can use `subagent` only when both its published tools and its current policy allow it. Each call has its own checkpoint. While the child waits, the parent receives a pending receipt and can continue other work. After a restart, the child reads its own result. The parent receives the child’s answer once, identified by the original call, even when several children finish out of order.
+
+A temporary child without durable host support cannot submit external jobs. If the submission needs approval and the child has no approval channel, the request is rejected before it reaches the provider. Direct Workers can run jobs with `subagent` disabled.
+
 ### Interrupted submissions
 
 * `prepared` means the request has not been sent. The Worker can send it after checking the original arguments, permissions and approval again.
