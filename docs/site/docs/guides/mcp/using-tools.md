@@ -65,6 +65,12 @@ If the service restarts, CubePlex continues tracking each accepted job by its sa
 
 Waiting for days uses no active execution time, including for autonomous goals. Each job has its own deadline. When one expires, the Worker can handle the timeout while other jobs continue. If the active execution budget runs out, the task stops with an execution timeout.
 
+### Track a job submitted through an ordinary tool
+
+When a direct MCP call succeeds with a JSON object, CubePlex stores an encrypted copy and returns a local `receipt_id`. If it represents a job, the Worker can call `start_tool_job` with `"mode":"attach"` and, for example, `"submit":{"receipt_id":"trcp-0123456789abcd","remote_id":"/ticket"}`. Keep the usual status and result bindings. Omit the submission tool and arguments. The pointer selects the ticket in the saved response.
+
+Only the original caller in the same run and goal revision can attach the receipt. CubePlex checks current permissions and the original tool and credential bindings. A remote ticket by itself cannot authorize tracking. Repeating the attachment returns the same handle without another submission. CubePlex checks status immediately when rate limits permit. Read a ready result with `read_tool_job`. If the result cannot be verified, check the provider before considering another submission.
+
 ### Follow a job on the task card
 
 The task stays **Running** while the Worker has other work. **Waiting for external results** needs no approval. Choose **Open side panel** to see active and ready counts, each local job ID, acceptance time when known, and its latest authorized status. Reloading restores the current view. Ready means the result is available to the Worker. The goal can still have work left. A timeout ends tracking without confirming the provider stopped. For an uncertain outcome, check the provider's records before submitting again.

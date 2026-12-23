@@ -25,7 +25,7 @@ from cubeplex.models.steering_message import SteeringMessage, SteeringMessageSta
 from cubeplex.repositories.steering_message import SteeringMessageRepository
 from cubeplex.repositories.tool_job import ToolJobRepository, job_changed
 from cubeplex.services.agent_adapters.registry import fingerprint
-from cubeplex.services.tool_job_protocol import StartToolJob
+from cubeplex.services.tool_job_protocol import JobRequest
 
 if TYPE_CHECKING:
     from cubeplex.workers.step import LeasedCheckpointer
@@ -71,7 +71,8 @@ async def restore_pending_bindings(
         )
         if not job or call.arguments != {"descriptor_hash": job.descriptor_hash}:
             raise PermissionError("Submission changed")
-        descriptor = json.loads(await backend.decrypt(job.binding_ciphertext))["descriptor"]
+        binding = json.loads(await backend.decrypt(job.binding_ciphertext))
+        descriptor = binding.get("request", binding["descriptor"])
         if fingerprint(descriptor) != job.descriptor_hash:
             raise PermissionError("Submission changed")
         call.arguments = descriptor
@@ -149,7 +150,7 @@ async def repair_receipts(
             results: list[Message] = []
             for call in missing:
                 reply = await start.execute(
-                    call.id, StartToolJob.model_validate(call.arguments), repair=True
+                    call.id, JobRequest.model_validate(call.arguments), repair=True
                 )
                 if reply.is_error:
                     raise PermissionError("Submission no longer authorized")

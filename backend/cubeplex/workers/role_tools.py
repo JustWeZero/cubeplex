@@ -31,7 +31,7 @@ from cubeplex.mcp.disclosure import (
 )
 from cubeplex.mcp.effective import MCPRuntimeConnectorSpec
 from cubeplex.mcp.oauth.metadata import OAuthMetadataDiscovery
-from cubeplex.models import ConversationExecutionAdmission
+from cubeplex.models import AgentTask, ConversationExecutionAdmission
 from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.repositories.agent_role import RoleRepository
 from cubeplex.repositories.credential import CredentialRepository
@@ -102,6 +102,7 @@ def restrict_group(
     allowed: set[str],
     check: Callable[[str], Awaitable[None]],
     consent: Consent | None = None,
+    capture: Callable[[AgentTool[Any]], AgentTool[Any]] | None = None,
 ) -> DeferredToolGroup:
     names = sorted(n for n in group.tool_names if n in allowed)
 
@@ -109,7 +110,9 @@ def restrict_group(
         for name in names:
             await check(name)
         loaded = sorted(await group.loader(), key=lambda t: t.name)
-        return [guarded(t, check, consent) for t in loaded if t.name in names]
+        return [
+            guarded(capture(t) if capture else t, check, consent) for t in loaded if t.name in names
+        ]
 
     return replace(group, tool_names=names, loader=load)
 
@@ -307,8 +310,33 @@ async def role_inputs(
         return prompt, tools, []
     http = await stack.enter_async_context(httpx.AsyncClient(timeout=30))
     redis = await stack.enter_async_context(Redis.from_url(config.redis.url, decode_responses=True))
+    capture = None
     if config.get("tool_jobs.enabled") is True and not attempt.is_supervisor:
-        from cubeplex.workers.tool_jobs import job_tools
+        from cubeplex.mcp.disclosure import _compute_namespaced_tool_names
+        from cubeplex.services.tool_job_access import operation_identity
+        from cubeplex.workers.tool_jobs import capture_receipt, job_tools
+
+        pinned = {}
+        async with async_session_maker() as db:
+            task = await db.get(AgentTask, attempt.task_id) if attempt.task_id else None
+            for spec in specs:
+                cached = [item for item in spec.tools_cache if item.get("name")]
+                names = _compute_namespaced_tool_names(spec, specs)
+                for name, item in zip(names, cached, strict=True):
+                    if name in permitted:
+                        pinned[name] = await operation_identity(
+                            db, spec, item, current[name], bindings[name]
+                        )
+
+        def capture(tool: AgentTool[Any]) -> AgentTool[Any]:
+            return capture_receipt(
+                tool,
+                pinned[tool.name],
+                lease,
+                user_id,
+                task.goal_revision if task else None,
+                backend,
+            )
 
         tools.extend(
             job_tools(lease, attempt, user_id, backend, http, redis, approve, bindings, channel)
@@ -328,7 +356,7 @@ async def role_inputs(
         },
     )
     restricted = [
-        restrict_group(g, permitted, check, consent)
+        restrict_group(g, permitted, check, consent, capture)
         for g in groups
         if permitted.intersection(g.tool_names)
     ]
