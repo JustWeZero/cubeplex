@@ -383,6 +383,17 @@ async def live_fields(
     } and not await session.scalar(view.attempts().where(ExecutionAttempt.id == event.attempt_id)):
         return {}
     data = event_fields(event)
+    if event.task_id and (
+        event.event_type == "task_updated" or event.event_type.startswith("run_")
+    ):
+        from cubeplex.services.orchestration.tasks import job_summary
+
+        attempt = await session.scalar(
+            view.attempts().where(ExecutionAttempt.id == event.attempt_id)
+        )
+        if attempt and attempt.intent.get("has_tool_jobs"):
+            data.update(await job_summary(session, attempt, view.ctx.user.id))
+            data["status"] = attempt.status
     if event.event_type in {"approval_requested", "approval_resolved"}:
         data.update(
             {

@@ -156,6 +156,11 @@ async def bound_catalog(
     *,
     batch: dict[tuple[str, ...], Catalog] | None = None,
 ) -> tuple[StartToolJob, Catalog]:
+    if row.run_id != attempt.run_id and (
+        row.run_id not in attempt.intent.get("child_calls", {})
+        or "subagent" not in await live_tools(db, attempt, row.actor_user_id)
+    ):
+        raise PermissionError("Child authority revoked")
     binding = json.loads(await backend.decrypt(row.binding_ciphertext))
     job = StartToolJob.model_validate(binding["descriptor"])
     # A single decision may depend on many jobs using the same published operations.

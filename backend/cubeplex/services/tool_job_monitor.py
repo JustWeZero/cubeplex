@@ -22,7 +22,7 @@ from cubeplex.credentials.keys import parse_vault_keys
 from cubeplex.db.engine import async_session_maker
 from cubeplex.models import ConversationExecutionAdmission, ExecutionAttempt, ToolJob
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
-from cubeplex.repositories.tool_job import ToolJobRepository, settle_job
+from cubeplex.repositories.tool_job import ToolJobRepository, job_changed, settle_job
 from cubeplex.services.conversation_execution import (
     ConversationExecutionService,
     ExecutionRevokedError,
@@ -94,7 +94,7 @@ async def authorized_query(
         or attempt.status not in {"running", "waiting", "queued"}
         or admission.actor_user_id != row.actor_user_id
         or not await db.scalar(
-            ToolJobRepository(db, attempt, row.actor_user_id).owner.filter_by(
+            ToolJobRepository(db, attempt, row.actor_user_id).family.filter_by(
                 id=row.id, state=row.state, revision=row.revision, monitor_epoch=row.monitor_epoch
             )
         )
@@ -208,7 +208,9 @@ async def complete_observation(
     if downloaded:
         row.result_ref = f"download:{row.revision}"
     if admission:
-        await ExecutionAttemptRepository(db, clock=lambda: now).wake_jobs(attempt, admission)
+        repo = ExecutionAttemptRepository(db, clock=lambda: now)
+        if not await repo.wake_jobs(attempt, admission):
+            await job_changed(db, row, attempt)
 
 
 def _utcnow() -> datetime:

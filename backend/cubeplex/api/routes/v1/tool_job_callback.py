@@ -46,7 +46,7 @@ async def _apply(event: Callback, signature: str, authoritative: bool) -> str | 
         attempt = await db.get(ExecutionAttempt, seed.attempt_id, with_for_update=True)
         if not attempt or admission.actor_user_id != seed.actor_user_id:
             raise PermissionError
-        owner = ToolJobRepository(db, attempt, seed.actor_user_id).owner
+        owner = ToolJobRepository(db, attempt, seed.actor_user_id).family
         row: ToolJob | None = await db.scalar(
             owner.filter_by(id=event.job_id)
             .with_for_update()

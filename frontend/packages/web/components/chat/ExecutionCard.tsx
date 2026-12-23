@@ -224,6 +224,7 @@ export function ExecutionCard({
   })
   const active = tasks.find(inProgress)
   const issue = tasks.find((task) => task.status === 'failed' || task.status === 'cancelled')
+  const displayed = active ?? issue ?? root
   const expanded = manual ?? !!active
   const toggle = () => {
     setManual(!expanded)
@@ -251,7 +252,7 @@ export function ExecutionCard({
             {active?.inbox_summary && t('summary') + ' · '}
             {agent && !active && root.status === 'cancelled'
               ? t('delivery.localCancelled')
-              : t((active ?? issue ?? root).status)}
+              : t(displayed.wait_kind === 'tool_jobs' ? 'toolWait' : displayed.status)}
           </span>
         </button>
         {agent && workspaceId && ['queued', 'running'].includes(root.status) && (
@@ -266,6 +267,14 @@ export function ExecutionCard({
           {t('expand')}
         </Button>
       </div>
+      {tasks.some((task) => task.jobs?.length) && (
+        <p className="mt-1 text-xs text-muted-foreground">
+          {t('jobCounts', {
+            active: tasks.reduce((n, task) => n + (task.active_job_count ?? 0), 0),
+            ready: tasks.reduce((n, task) => n + (task.ready_job_count ?? 0), 0),
+          })}
+        </p>
+      )}
       {root.external && !root.parent_task_id && (
         <ExternalProgress task={root} workspaceId={workspaceId} activeRuns={activeRuns} />
       )}
@@ -287,7 +296,7 @@ export function ExecutionCard({
                 ·{' '}
                 {task.protocol === 'agent' && task.status === 'cancelled'
                   ? t('delivery.localCancelled')
-                  : t(task.status)}
+                  : t(task.wait_kind === 'tool_jobs' ? 'toolWait' : task.status)}
                 {receipts.has(task.attempt_id) && (
                   <>
                     {' '}

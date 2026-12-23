@@ -13,7 +13,7 @@ from sqlmodel import col
 
 from cubeplex.credentials.encryption import EncryptionBackend
 from cubeplex.db.engine import async_session_maker
-from cubeplex.models import ExecutionAttempt, ToolJobEvent
+from cubeplex.models import ExecutionAttempt, ToolJob, ToolJobEvent
 from cubeplex.models.steering_message import SteeringMessage, SteeringMessageState
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
 from cubeplex.repositories.tool_job import ToolJobRepository
@@ -52,13 +52,30 @@ async def acknowledge(db: AsyncSession, lease: ExecutionLease, input_id: str) ->
     if event:
         event.delivery_state = "delivered"
         event.checkpoint_message_id = input_id
-        event.updated_at = datetime.now(UTC)
+        event.updated_at = event.injected_at = datetime.now(UTC)
+
+
+async def record_decision(db: AsyncSession, attempt: ExecutionAttempt) -> None:
+    events = select(ToolJobEvent).filter_by(
+        org_id=attempt.org_id,
+        workspace_id=attempt.workspace_id,
+        attempt_id=attempt.id,
+        delivery_state="delivered",
+        next_decision_at=None,
+    )
+    for event in await db.scalars(events):
+        event.next_decision_at = datetime.now(UTC)
 
 
 async def pending_inputs(
-    db: AsyncSession, attempt: ExecutionAttempt, actor: str, backend: EncryptionBackend
+    db: AsyncSession,
+    attempt: ExecutionAttempt,
+    actor: str,
+    backend: EncryptionBackend,
+    *,
+    child_id: str | None = None,
 ) -> tuple[InputEnvelope, ...]:
-    repo = ToolJobRepository(db, attempt, actor)
+    repo = ToolJobRepository(db, attempt, actor, child_id)
     events = await db.scalars(
         select(ToolJobEvent)
         .filter_by(
@@ -67,6 +84,7 @@ async def pending_inputs(
             attempt_id=attempt.id,
             delivery_state="pending",
         )
+        .where(col(ToolJobEvent.job_id).in_(repo.owner.with_only_columns(col(ToolJob.id))))
         .order_by(col(ToolJobEvent.created_at), col(ToolJobEvent.id))
     )
     inputs = []
@@ -89,9 +107,10 @@ async def boundary(
 ) -> tuple[InputEnvelope, ...] | str | None:
     async with async_session_maker.begin() as db:
         attempt = await ExecutionAttemptRepository(db).lock_owned(lease)
-        if not attempt or attempt.run_id != current.run_id:
+        if not attempt:
             raise PermissionError("Worker lease lost")
-        repo = ToolJobRepository(db, attempt, actor)
+        child_id = current.run_id if current.run_id != attempt.run_id else None
+        repo = ToolJobRepository(db, attempt, actor, child_id)
         # CubeLoop has appended all tool results before invoking this callback.
         for result in current.tool_results:
             if result.tool_name != "read_tool_job" or result.is_error:
@@ -101,7 +120,17 @@ async def boundary(
                 row = await repo.owned(str(ref["job_id"]))
                 if row and row.revision == ref.get("revision") and row.state in ("ready", "failed"):
                     row.read_revision = row.revision
-        inputs = await pending_inputs(db, attempt, actor, backend)
+                    event = await db.scalar(
+                        select(ToolJobEvent).filter_by(
+                            job_id=row.id,
+                            revision=row.revision,
+                            attempt_id=attempt.id,
+                            result_read_at=None,
+                        )
+                    )
+                    if event:
+                        event.result_read_at = datetime.now(UTC)
+        inputs = await pending_inputs(db, attempt, actor, backend, child_id=child_id)
         if inputs:
             return inputs
         if current.kind == "final" or any(
@@ -128,6 +157,10 @@ async def boundary(
                     return (
                         InputEnvelope(f"read-required-{uuid4().hex}", message, "steer", "tool_job"),
                     )
+            if not child_id and any(
+                not item.get("delivered") for item in attempt.intent.get("child_calls", {}).values()
+            ):
+                return "tool_jobs"
             if any(job.state == "tracking" for job in jobs):
                 return "tool_jobs"
     return None
@@ -139,7 +172,26 @@ async def recovered_inputs(
     repo = ToolJobRepository(db, attempt, actor)
     inputs = []
     for key in attempt.intent["resumed_inputs"]:
-        if key.startswith("tjev-"):
+        if key in attempt.intent.get("child_calls", {}):
+            from cubeplex.agents.checkpointer import shared_checkpointer
+
+            async with shared_checkpointer() as cp:
+                data = await cp.load(attempt.session_id)
+            message_from_child = next(
+                (
+                    m
+                    for m in reversed(data.messages if data else [])
+                    if isinstance(m, UserMessage)
+                    and m.run_id == attempt.run_id
+                    and m.metadata.get("input_id") == key
+                    and m.metadata.get("synthetic_source") == "tool_job"
+                ),
+                None,
+            )
+            if not message_from_child:
+                raise PermissionError("Missing committed child result")
+            inputs.append(InputEnvelope(key, message_from_child, "steer", "tool_job"))
+        elif key.startswith("tjev-"):
             event = await db.scalar(
                 select(ToolJobEvent).filter_by(
                     id=key,

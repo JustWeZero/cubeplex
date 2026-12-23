@@ -77,6 +77,20 @@ The submit request carries `X-Cubeplex-Job-Id`. After acceptance, POST JSON over
 
 Use the original receipt ID with its original type, a strictly increasing positive event number per job and the current Unix time in seconds (within five minutes). Retry with the same signed bytes. HTTP 204 acknowledges processing. If submission has yet to commit, retry after acceptance. Omit `observation` for a hint. An authorized terminal observation can resume the Worker immediately. A missing callback leaves a fallback check every five minutes, subject to service limits. Other connectors keep normal polling.
 
+### Follow a job on the task card
+
+The task stays **Running** while the Worker has other work. **Waiting for external results** needs no approval. Choose **Open side panel** to see active and ready counts, each local job ID, acceptance time when known, and its latest authorized status. Reloading restores the current view. Ready means the result is available to the Worker. The goal can still have work left. A timeout ends tracking without confirming the provider stopped. For an uncertain outcome, check the provider's records before submitting again.
+
+Choose **Cancel job** beside the ID to stop that job. If prompted, choose **Approve remote cancellation** or **Stop tracking only**. Only provider confirmation proves remote cancellation.
+
+Operators can join `tool_jobs.id` to `tool_job_events.job_id` and follow each event by `id`. Compare `accepted_at` with `observed_at` for time from acceptance to discovery. Without a trusted provider finish time, detection latency is unavailable. For a suspended Worker, compare `requeued_at` with `injected_at` for scheduling and checkpoint delivery time. For an active Worker, delivery can occur without requeueing. Compare `injected_at` with `next_decision_at` for time until the next model decision and `result_read_at` for the first successful read. Missing timestamps mean the stage was skipped or has no recorded evidence.
+
+### Jobs started by a subagent
+
+A native Worker can use `subagent` only when both its published tools and its current policy allow it. Each call has its own checkpoint. While the child waits, the parent receives a pending receipt and can continue other work. After a restart, the child reads its own result. The parent receives the child’s answer once, identified by the original call, even when several children finish out of order.
+
+A temporary child without durable host support cannot submit external jobs. If the submission needs approval and the child has no approval channel, the request is rejected before it reaches the provider. Direct Workers can run jobs with `subagent` disabled.
+
 ### Interrupted submissions
 
 * `prepared` means the request has not been sent. The Worker can send it after checking the original arguments, permissions and approval again.

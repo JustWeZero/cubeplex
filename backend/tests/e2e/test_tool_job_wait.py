@@ -58,7 +58,7 @@ async def test_worker_wait(
     timing: str,
 ) -> None:
     approval = timing in ("approve", "deny")
-    attempt, actor, _, descriptor, connector = await setup_worker(
+    attempt, actor, _, descriptor, connector_id = await setup_worker(
         four_layer_admin_and_member,
         session_factory,
         monkeypatch,
@@ -70,7 +70,7 @@ async def test_worker_wait(
     secret = uuid4().hex
     if timing.startswith("callback"):
         policy = {
-            "connector_id": connector,
+            "connector_id": connector_id,
             "secret": secret,
             "authoritative": timing != "callback_hint",
         }
@@ -160,7 +160,7 @@ async def test_worker_wait(
         path = "/api/v1/tool-jobs/callback"
         now = datetime.now(UTC)
         payload = {
-            "connector_id": connector,
+            "connector_id": connector_id,
             "job_id": job_id,
             "remote_id": "original",
             "event_id": 1,
@@ -300,6 +300,36 @@ async def test_worker_wait(
         async with session_factory() as db:
             waiting = await db.get(ExecutionAttempt, attempt)
             assert waiting and waiting.status == "waiting" and waiting.lease_until is None
+        if timing == "delegated":
+            member, ws, _ = four_layer_admin_and_member[1]
+            detail = f"/api/v1/ws/{ws}/tasks/{original.task_id}"
+            path = f"/api/v1/ws/{ws}/conversations/{original.conversation_id}/bootstrap"
+            snapshot = (await member.get(path)).json()
+            assert not snapshot["pending_approvals"]
+            assert not any(t.get("pending_actions") for t in snapshot["tasks"])
+            card = next(t for t in snapshot["tasks"] if t["attempt_id"] == attempt)
+            assert card["wait_kind"] == "tool_jobs"
+            assert card["active_job_count"] == 1 and card["ready_job_count"] == 0
+            assert card["jobs"] == (await member.get(detail)).json()["jobs"]
+            assert card["jobs"][0]["job_id"] == job_id
+            assert card["jobs"][0]["accepted_at"]
+            assert "original" not in json.dumps(card["jobs"])
+            from cubeplex.auth.dependencies import request_context
+            from cubeplex.models import User
+            from cubeplex.streams.conversation_view import ConversationView
+
+            async with session_factory.begin() as db:
+                user = await db.get(User, actor)
+                job = await db.get(ToolJob, job_id)
+                assert job and user
+                job.next_check_at = datetime.now(UTC)
+                view = ConversationView(
+                    original.conversation_id, await request_context(ws, user, db)
+                )
+            unchanged = await tool_job_monitor.claim(datetime.now(UTC), job_id=job_id)
+            assert unchanged
+            assert not await tool_job_monitor.record(unchanged, "tracking", None, datetime.now(UTC))
+            assert (await member.get(path)).json()["cursor"] == snapshot["cursor"]
         if timing == "after":
             member, ws, _ = four_layer_admin_and_member[1]
             path = f"/api/v1/ws/{ws}/conversations/{original.conversation_id}/messages"
@@ -336,6 +366,18 @@ async def test_worker_wait(
         else:
             await complete()
 
+    if timing == "delegated":
+        ready = (await member.get(detail)).json()
+        assert ready["ready_job_count"] == 1 and ready["active_job_count"] == 0
+        assert ready["wait_kind"] is None and nonce not in json.dumps(ready["jobs"])
+        stream = view.stream(int(snapshot["cursor"]))
+        try:
+            frame = await anext(stream)
+            payload = json.loads(frame.split("data: ")[1])
+            assert payload["data"]["jobs"] == ready["jobs"]
+            assert payload["data"]["ready_job_count"] == 1
+        finally:
+            await stream.aclose()
     if timing == "committed":
         await add_instruction()
     now = datetime.now(UTC) + (timedelta(days=2) if orphan else timedelta())
@@ -428,6 +470,19 @@ async def test_worker_wait(
         assert {t.id for t in await db.scalars(tasks)} == ids
         event = (await db.execute(select(ToolJobEvent).filter_by(job_id=job_id))).scalar_one()
         assert event.delivery_state == "delivered"
+        if timing == "delegated":
+            assert event.observed_at and event.requeued_at and event.injected_at
+            assert event.next_decision_at and event.result_read_at
+            assert event.observed_at <= event.requeued_at <= event.injected_at
+            assert event.injected_at <= event.next_decision_at <= event.result_read_at
+            from cubeplex.models.mcp import MCPConnector
+
+            connector = await db.get(MCPConnector, connector_id)
+            assert connector
+            connector.tools_cache = []
+            await db.commit()
+            hidden = (await member.get(detail)).json()
+            assert hidden["jobs"] == [] and hidden["ready_job_count"] == 0
         async with shared_checkpointer() as cp:
             data = await cp.load(done.session_id)
             assert data and sum(m.metadata.get("input_id") == event.id for m in data.messages) == 1

@@ -89,6 +89,17 @@ export interface ExecutionUsage {
 }
 
 export interface ExecutionTask {
+  wait_kind?: string | null
+  active_job_count?: number
+  ready_job_count?: number
+  jobs?: {
+    job_id: string
+    revision: number
+    state: 'tracking' | 'ready' | 'failed' | 'expired' | 'needs_review' | 'cancelled'
+    accepted_at: string | null
+    remote_cancel:
+      'unsupported' | 'not_requested' | 'requested' | 'unconfirmed' | 'confirmed' | null
+  }[]
   tool_calls?: {
     position: number
     name: string | null
