@@ -484,3 +484,68 @@ async def test_worker_interruption(
             assert receipts[0]["accepted"] and receipts[0]["result_pending"]
             assert any("tool_job.failed" in m.model_dump_json() for m in data.messages)
         assert bool(job.receipt_ciphertext) == (expected == "tracking")
+
+
+@pytest.mark.parametrize("mixed", [True, False])
+async def test_approval_batch(
+    four_layer_admin_and_member: Clients,
+    session_factory: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+    model: dict[str, str],
+    mixed: bool,
+) -> None:
+    member, ws, _ = four_layer_admin_and_member[1]
+    aid, _, names, descriptor, _ = await setup_worker(
+        four_layer_admin_and_member,
+        session_factory,
+        monkeypatch,
+        model,
+        False,
+        autonomous=True,
+        permissions={"begin": "confirm", "progress": "read", "lookup": "read"},
+    )
+    calls: list[str] = []
+
+    def submit(value: str) -> Any:
+        operation = {**descriptor["submit"], "args": {"source": value}}
+        return faux_tool_call("start_tool_job", {**descriptor, "submit": operation}, id=value)
+
+    sibling = faux_tool_call(names[2], {"item": "b"}) if mixed else submit("b")
+
+    def provider(*args: Any, **kwargs: Any) -> FauxProvider:
+        faux = FauxProvider(provider_id="worker")
+
+        def respond(messages: Any, *args: Any, **kwargs: Any) -> Any:
+            if calls:
+                return faux_assistant_message("waiting")
+            return faux_assistant_message([submit("a"), sibling], stop_reason="tool_use")
+
+        faux.set_responses([respond])
+        return faux
+
+    async def remote(name: str, args: dict[str, Any]) -> Any:
+        calls.append(args["source" if name == "begin" else "item"])
+        return SimpleNamespace(structured_content={"ticket": calls[-1]}, content=[])
+
+    @asynccontextmanager
+    async def connect(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        yield SimpleNamespace(call_tool=remote)
+
+    monkeypatch.setattr("cubeplex.mcp.client.open_mcp_http_client", connect)
+    monkeypatch.setattr("cubeplex.llm.builder.build_provider", provider)
+    await execute_step(await claim(session_factory, aid))
+    async with session_factory() as db:
+        attempt = await db.get(ExecutionAttempt, aid)
+        assert attempt
+        path = f"/api/v1/ws/{ws}/conversations/{attempt.conversation_id}"
+    for index in range(1 if mixed else 2):
+        assert calls == ["a"][:index]
+        (question,) = (await member.get(path + "/bootstrap")).json()["pending_approvals"]
+        url = f"{path}/approvals/{question['approval_id']}/answers"
+        answer = {key: question[key] for key in ("question_id", "attempt_id", "version")}
+        answer["answers"] = {question["payload"]["questions"][0]["key"]: "approve"}
+        answer["answer_id"] = uuid4().hex
+        accepted = await member.post(url, json=answer)
+        assert accepted.is_success, accepted.text
+        await execute_step(await claim(session_factory, aid))
+    assert calls == ["a", "b"]

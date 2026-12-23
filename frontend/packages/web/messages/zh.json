@@ -2287,6 +2287,7 @@
       "confirmed": "远端已确认取消",
       "cancel": "取消作业",
       "local": "仅停止跟踪",
+      "approval": "允许调用一次 {action} 取消此作业吗？此操作可能会更改外部数据。",
       "approve": "同意远端取消",
       "accepted": "受理于 {time}"
     },

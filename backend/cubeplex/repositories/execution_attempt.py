@@ -190,6 +190,8 @@ class ExecutionAttemptRepository:
                 settle_job(self.db, row, "expired", now)
             await self.db.flush()
         pending = jobs.join(ToolJobEvent, col(ToolJobEvent.job_id) == ToolJob.id).where(
+            col(ToolJobEvent.org_id) == attempt.org_id,
+            col(ToolJobEvent.workspace_id) == attempt.workspace_id,
             col(ToolJobEvent.attempt_id) == attempt.id,
             col(ToolJobEvent.delivery_state) == "pending",
             col(ToolJobEvent.revision) == ToolJob.revision,
@@ -280,6 +282,8 @@ class ExecutionAttemptRepository:
                     & (col(ExecutionAttempt.wait_kind) == "tool_jobs")
                     & select(ToolJobEvent)
                     .where(
+                        col(ToolJobEvent.org_id) == ExecutionAttempt.org_id,
+                        col(ToolJobEvent.workspace_id) == ExecutionAttempt.workspace_id,
                         col(ToolJobEvent.attempt_id) == ExecutionAttempt.id,
                         col(ToolJobEvent.delivery_state) == "pending",
                     )

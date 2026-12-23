@@ -1,6 +1,7 @@
 """One supervised CubeLoop session per durable delivery."""
 
 import asyncio
+import json
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
@@ -16,6 +17,7 @@ from cubeloop.providers.base import (
     AssistantMessage,
     Message,
     TextContent,
+    ToolCall,
     UserMessage,
 )
 from cubeloop.session.input import InputEnvelope
@@ -53,6 +55,7 @@ from cubeplex.streams.conversation_events import append_event
 from cubeplex.streams.execution_adapter import execute_session, require_host_success
 from cubeplex.workers.context import (
     InstanceCompaction,
+    JobHistory,
     enqueue_summary,
     prepare_context,
     replay_message,
@@ -65,8 +68,14 @@ class LeasedCheckpointer:
     """Hold the attempt row across each checkpoint operation, never across model calls."""
 
     def __init__(
-        self, cp: PostgresCheckpointer, lease: ExecutionLease, restore: FernetBackend | None = None
+        self,
+        cp: PostgresCheckpointer,
+        lease: ExecutionLease,
+        backend: FernetBackend,
+        *,
+        restore: bool,
     ):
+        self.backend = backend
         self.restore = restore
         self.cp = cp
         self.lease = lease
@@ -91,12 +100,28 @@ class LeasedCheckpointer:
                 raise RuntimeError("Lost execution lease before checkpoint")
             data = await self.cp.load(thread_id)
             if data and self.restore and current.session_id == thread_id:
-                await restore_pending_bindings(db, current, data.messages, self.restore)
+                await restore_pending_bindings(db, current, data.messages, self.backend)
             return data
 
     async def append(self, thread_id: str, messages: list[Message]) -> None:
         saved = [replay_message(message) for message in messages]
-        await self.guarded(self.cp.append, thread_id, saved)
+        async with async_session_maker.begin() as db:
+            current = await ExecutionAttemptRepository(db).lock_owned(self.lease)
+            if not current:
+                raise RuntimeError("Lost execution lease before checkpoint")
+            for message in messages:
+                if thread_id != current.session_id or not isinstance(message, AssistantMessage):
+                    continue
+                intent = dict(current.intent)
+                intent.pop("pending_job_batch", None)
+                calls = [c for c in message.content if isinstance(c, ToolCall)]
+                if any(c.name == "start_tool_job" for c in calls):
+                    # Approval can interrupt the batch before sibling jobs even exist.
+                    batch = [current.run_id, message.id, [c.model_dump() for c in calls]]
+                    cipher = await self.backend.encrypt(json.dumps(batch).encode())
+                    intent["pending_job_batch"] = cipher.decode("ascii")
+                current.intent = intent
+            await self.cp.append(thread_id, saved)
 
     async def resume_host_wait(
         self,
@@ -110,7 +135,12 @@ class LeasedCheckpointer:
             current = await ExecutionAttemptRepository(db).lock_owned(self.lease)
             if not current:
                 raise RuntimeError("Lost execution lease before resume")
+            child = current.intent.get("child_calls", {}).get(thread_id, {}).get("resume")
             ids = current.intent.get("resumed_inputs") if thread_id == current.session_id else None
+            if child and not await self.cp.load_host_wait(thread_id, run_id):
+                if not current.intent.get("resume_children") or thread_id != run_id:
+                    raise PermissionError("Invalid child resume")
+                ids = child["ids"]
             if not ids:
                 return await self.cp.resume_host_wait(
                     thread_id, run_id, wait_version, checkpoint_token, messages
@@ -121,10 +151,10 @@ class LeasedCheckpointer:
             if (
                 not data
                 or not current.resume_pending
-                or current.session_id != thread_id
-                or current.run_id != run_id
-                or current.wait_version != wait_version
-                or current.checkpoint_token != checkpoint_token
+                or (child and len(data.messages) != child["boundary"] + len(ids))
+                or (not child and (current.session_id != thread_id or current.run_id != run_id))
+                or (child["version"] if child else current.wait_version) != wait_version
+                or (child["token"] if child else current.checkpoint_token) != checkpoint_token
                 or [m.metadata.get("input_id") for m in messages] != ids
                 or [
                     m.metadata.get("input_id")
@@ -288,7 +318,7 @@ async def _prompt(
             reasoning=execution.reasoning,
         )
         cp = LeasedCheckpointer(
-            shared, lease, backend if answer or attempt.intent.get("submission_repair") else None
+            shared, lease, backend, restore=bool(answer or attempt.intent.get("submission_repair"))
         )
         channel = CheckpointedChannel(
             checkpointer=cp,
@@ -397,6 +427,7 @@ async def _prompt(
                     require_authority=require_authority,
                     before_decision=partial(require_authority, decision=True),
                 ),
+                JobHistory(),
                 compaction,
             ],
             channel=channel,

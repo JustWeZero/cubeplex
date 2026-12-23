@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from cubeloop.agent.types import AgentContext
 from cubeloop.checkpointer.postgres import PostgresCheckpointer
+from cubeloop.middleware.base import Middleware
 from cubeloop.middleware.compaction import CompactionMiddleware
 from cubeloop.providers.base import (
     AssistantMessage,
@@ -50,6 +51,14 @@ def _saved_call(part: ToolCall) -> ToolCall:
         from cubeplex.services.agent_adapters.registry import fingerprint
         from cubeplex.services.tool_job_protocol import JobRequest
 
+        if set(part.arguments) == {"descriptor_hash"}:
+            digest = part.arguments["descriptor_hash"]
+            if (
+                isinstance(digest, str)
+                and len(digest) == 64
+                and all(c in "0123456789abcdef" for c in digest)
+            ):
+                return part
         try:
             descriptor = JobRequest.model_validate(part.arguments)
         except ValueError:
@@ -83,6 +92,21 @@ def replay_message(message: Message) -> Message:
         ]
         return message.model_copy(update={"content": content})
     return message
+
+
+class JobHistory(Middleware):
+    """Expose the same submission hash to the model before and after a restart."""
+
+    async def transform_context(
+        self, messages: list[Message], *, ctx: AgentContext, signal: asyncio.Event | None = None
+    ) -> list[Message]:
+        return [
+            replay_message(m)
+            if isinstance(m, AssistantMessage)
+            and any(isinstance(c, ToolCall) and c.name == "start_tool_job" for c in m.content)
+            else m
+            for m in messages
+        ]
 
 
 class InstanceCompaction(CompactionMiddleware):

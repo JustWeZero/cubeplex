@@ -132,3 +132,25 @@ def test_invalid_structured_data_never_falls_back_to_success_text() -> None:
     for broken in (None, [], {"report": False}, {"other": 1}):
         with pytest.raises(ValueError):
             mcp_data({**valid, "structuredContent": broken}, schema)
+
+
+async def test_submission_projection_is_stable_across_replay() -> None:
+    from cubeloop.agent.types import AgentContext
+    from cubeloop.providers.faux import faux_assistant_message, faux_tool_call
+
+    from cubeplex.workers.context import JobHistory, replay_message
+
+    args = descriptor()
+    args["submit"]["args"] = {"value": "secret-input"}
+    original = faux_assistant_message(
+        faux_tool_call("start_tool_job", args, id="call"), stop_reason="tool_use"
+    )
+    history = JobHistory()
+    ctx = AgentContext(system_prompt="", messages=[original])
+    (live,) = await history.transform_context([original], ctx=ctx)
+    saved = replay_message(original)
+    (replayed,) = await history.transform_context([saved], ctx=ctx)
+    assert live.model_dump_json() == saved.model_dump_json() == replayed.model_dump_json()
+    assert "descriptor_hash" in live.model_dump_json()
+    assert "secret-input" not in live.model_dump_json()
+    assert "secret-input" in original.model_dump_json()

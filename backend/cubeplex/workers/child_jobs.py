@@ -9,7 +9,12 @@ from typing import TYPE_CHECKING, Any
 
 from cubeloop.agent.types import AgentTool, AgentToolResult
 from cubeloop.middleware.subagents import SubagentMiddleware, SubagentRequest
-from cubeloop.providers.base import AssistantMessage, TextContent, synthetic_user_message
+from cubeloop.providers.base import (
+    AssistantMessage,
+    TextContent,
+    UserMessage,
+    synthetic_user_message,
+)
 from cubeloop.session.input import InputEnvelope
 from cubeloop.session.types import ExecutionRequest, PromptExecutionRequest, ResumeExecutionRequest
 
@@ -20,7 +25,8 @@ from cubeplex.middleware.execution_authority import ExecutionAuthorityMiddleware
 from cubeplex.models import ExecutionAttempt
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
 from cubeplex.streams.execution_adapter import execute_session, require_host_success
-from cubeplex.workers.job_inputs import boundary, pending_inputs
+from cubeplex.workers.context import JobHistory
+from cubeplex.workers.job_inputs import boundary, pending_inputs, recovered_inputs
 from cubeplex.workers.role_tools import live_tools, role_inputs
 from cubeplex.workers.tool_jobs import response
 
@@ -122,7 +128,7 @@ class ChildJobs:
                 bound_model=self.model,
                 tools=tools,
                 system_prompt=prompt,
-                middleware=[ExecutionAuthorityMiddleware(require_authority=check)],
+                middleware=[ExecutionAuthorityMiddleware(require_authority=check), JobHistory()],
                 thread_id=key,
                 checkpointer=self.cp,
                 deferred_tool_groups=groups or None,
@@ -166,18 +172,45 @@ class ChildJobs:
             wait = await self.cp.load_host_wait(key, key)
             if wait:
                 async with async_session_maker.begin() as db:
-                    events = await pending_inputs(db, owner, self.actor, self.backend, child_id=key)
-                if not events:
-                    continue
-                answer = await self.run(
-                    key,
-                    ResumeExecutionRequest(
-                        key, self.inputs.owner, wait.wait_version, wait.checkpoint_token, events
-                    ),
+                    current = await ExecutionAttemptRepository(db).lock_owned(self.lease)
+                    if not current:
+                        raise PermissionError("Lease lost")
+                    events = await pending_inputs(
+                        db, current, self.actor, self.backend, child_id=key
+                    )
+                    if not events:
+                        continue
+                    update_call(
+                        current,
+                        key,
+                        resume={
+                            "version": wait.wait_version,
+                            "token": wait.checkpoint_token,
+                            "boundary": wait.boundary_seq,
+                            "ids": [event.input_id for event in events],
+                        },
+                    )
+                request = ResumeExecutionRequest(
+                    key, self.inputs.owner, wait.wait_version, wait.checkpoint_token, events
                 )
-                if answer is None:
-                    continue
             else:
-                answer = await self.answer(key)
+                checkpoint = await self.cp.load(key)
+                last = checkpoint.messages[-1] if checkpoint and checkpoint.messages else None
+                if not isinstance(last, UserMessage):
+                    answers.append(delivery(key, item["call"], await self.answer(key)))
+                    continue
+                resume = item.get("resume")
+                if not resume or not owner.intent.get("resume_children"):
+                    raise PermissionError("Missing child resume boundary")
+                async with async_session_maker.begin() as db:
+                    events = await recovered_inputs(
+                        db, owner, self.actor, self.backend, child_id=key
+                    )
+                request = ResumeExecutionRequest(
+                    key, self.inputs.owner, resume["version"], resume["token"], events
+                )
+            answer = await self.run(key, request)
+            if answer is None:
+                continue
             answers.append(delivery(key, item["call"], answer))
         return tuple(answers)

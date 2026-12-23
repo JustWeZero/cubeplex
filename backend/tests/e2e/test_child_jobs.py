@@ -27,7 +27,9 @@ from tests.e2e.test_supervisor_delivery import Clients, Sessions, claim
 from tests.e2e.test_tool_jobs import setup_worker
 
 
+@pytest.mark.parametrize("interrupt_child", [True, False])
 async def test_child_jobs(
+    interrupt_child: bool,
     four_layer_admin_and_member: Clients,
     session_factory: Sessions,
     monkeypatch: pytest.MonkeyPatch,
@@ -113,7 +115,7 @@ async def test_child_jobs(
 
     async def barrier(cp: LeasedCheckpointer, thread: str, *args: Any) -> Any:
         checkpoint = await resume(cp, thread, *args)
-        if thread == parent.session_id:
+        if (thread != parent.session_id) == interrupt_child:
             saved_input.set()
             await release.wait()
         return checkpoint

@@ -81,17 +81,17 @@ async def cancel_job(
             if key and key != approval:
                 if approval:
                     raise PermissionError("Action changed")
-                prompt = question(key, action, {"job_id": row.id, "arguments": op.args})
+                details = {"job_id": row.id, "arguments": op.args}
                 if not lease:
                     return {
                         **result,
                         "remote_cancel": "approval_required",
-                        "approval": {"key": key, "prompt": prompt.prompt},
+                        "approval": {"key": key, "action": action, "details": details},
                     }
                 if not channel:
                     raise PermissionError
                 await db.commit()
-                if await channel.ask([prompt]) != {key: "approve"}:
+                if await channel.ask([question(key, action, details)]) != {key: "approve"}:
                     raise PermissionError
                 return await cancel_job(
                     attempt, actor, job_id, backend, http, redis, lease=lease, approval=key

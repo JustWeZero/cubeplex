@@ -22,6 +22,7 @@ import { useTranslations } from 'next-intl'
 import type { ExecutionSnapshot, ExecutionTask } from '@cubeplex/core'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { executionStatus } from './executionStatus'
 
 type Status = ExecutionTask['status'] | 'toolWait'
 const icons = {
@@ -161,7 +162,7 @@ export function ExecutionGraph({
               : node === first.task_id
             const counts = new Map<Status, number>()
             for (const task of group) {
-              const status = task.wait_kind === 'tool_jobs' ? 'toolWait' : task.status
+              const status = executionStatus(task)
               counts.set(status, (counts.get(status) ?? 0) + 1)
             }
             const parents = new Map<string, string>()

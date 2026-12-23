@@ -494,6 +494,14 @@ async def enqueue_attempt(
         "intervals",
         "pause_reason",
         "approval_remaining",
+        "child_calls",
+        "resumed_inputs",
+        "resume_children",
+        "submission_repair",
+        "pending_job_batch",
+        "has_tool_jobs",
+        "job_read_reminders",
+        "consumed_actions",
     ):
         intent.pop(field, None)
     admission = ConversationExecutionAdmission(

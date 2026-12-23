@@ -2287,6 +2287,7 @@
       "confirmed": "Provider confirmed cancellation",
       "cancel": "Cancel job",
       "local": "Stop tracking only",
+      "approval": "Allow one call to {action} to cancel this job? This may change external data.",
       "approve": "Approve remote cancellation",
       "accepted": "Accepted {time}"
     },

@@ -28,7 +28,13 @@ from cubeplex.services.conversation_execution import (
     ExecutionRevokedError,
 )
 from cubeplex.services.tool_job_access import Catalog, bound_catalog, call_once, callback_connector
-from cubeplex.services.tool_job_protocol import Operation, StartToolJob, mcp_data, resolve_args
+from cubeplex.services.tool_job_protocol import (
+    Data,
+    Operation,
+    StartToolJob,
+    mcp_data,
+    resolve_args,
+)
 from cubeplex.services.tool_job_results import download, download_args, expiring
 from cubeplex.services.worker_control import DISPATCH_WAKE, notify_worker
 
@@ -235,6 +241,36 @@ async def _slot(redis: Redis, connector: str) -> AsyncIterator[None]:
         await lock.release()
 
 
+async def limited_download(
+    catalog: Catalog,
+    op: Operation,
+    params: Data,
+    actor: str,
+    backend: EncryptionBackend,
+    http: httpx.AsyncClient,
+    redis: Redis,
+) -> bytes:
+    connector = catalog.tools[op.tool]["connector_id"]
+    key = f"{config.redis.key_prefix}:tool-job:limit:{connector}"
+    # A status check on this same connection may just have finished.
+    remaining = await redis.pttl(key)
+    if 0 < remaining <= 1000:
+        await asyncio.sleep(remaining / 1000)
+    async with _slot(redis, connector):
+        if not await redis.set(key, "download", ex=1, nx=True):
+            raise _Busy
+        try:
+            return await download(catalog, op, params, actor, backend, http, redis)
+        except Exception as exc:
+            while isinstance(exc, ExceptionGroup):
+                exc = exc.exceptions[0]
+            if isinstance(exc, httpx.HTTPStatusError):
+                minimum = retry_after(exc.response.headers.get("Retry-After"), _utcnow())
+                if minimum:
+                    await redis.set(key, "download", ex=math.ceil(minimum))
+            raise
+
+
 async def observe_one(
     backend: EncryptionBackend,
     http: httpx.AsyncClient,
@@ -294,11 +330,11 @@ async def observe_one(
             if row.observation_ciphertext or expiring(data) or expiring(receipt):
                 async with async_session_maker.begin() as db:
                     _, catalog = await authorized_query(db, row, backend)
-                async with _slot(redis, catalog.tools[job.result.tool]["connector_id"]):
-                    observed = await download(
-                        catalog, job.result, params, row.actor_user_id, backend, http, redis
-                    )
-                    downloaded = True
+                key = None  # limited_download applies Retry-After to its own connector.
+                observed = await limited_download(
+                    catalog, job.result, params, row.actor_user_id, backend, http, redis
+                )
+                downloaded = True
     except _Busy:
         state = "tracking"
         minimum = 1

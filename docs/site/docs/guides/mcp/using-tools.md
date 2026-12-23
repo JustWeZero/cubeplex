@@ -75,7 +75,7 @@ The submit request carries `X-Cubeplex-Job-Id`. After acceptance, POST JSON over
 {"connector_id":"<connector ID>","job_id":"<header value>","remote_id":"ticket-9","event_id":1,"timestamp":1798000000,"observation":{"phase":"done","data":"report"}}
 ```
 
-Use the original receipt ID with its original type, a strictly increasing positive event number per job and the current Unix time in seconds (within five minutes). Retry with the same signed bytes. HTTP 204 acknowledges processing. If submission has yet to commit, retry after acceptance. Omit `observation` for a hint. An authorized terminal observation can resume the Worker immediately. A missing callback leaves a fallback check every five minutes, subject to service limits. Other connectors keep normal polling.
+Use the original receipt ID with its original type, a strictly increasing positive event number per job and the current Unix time in seconds (within five minutes). Retry with the same signed bytes. HTTP 204 acknowledges processing. If the callback arrives before the submit receipt is saved, the server returns HTTP 425 with `Retry-After: 1`. Retry after one second. When the receipt ID matches, CubePlex also schedules an immediate status check even if the sender never retries. Omit `observation` for a hint. An authorized terminal observation can resume the Worker immediately. A missing callback leaves a fallback check every five minutes, subject to service limits. Other connectors keep normal polling.
 
 ### Track a job submitted through an ordinary tool
 
@@ -173,6 +173,6 @@ Here are common patterns for each connector category:
 
 Ask the Worker to use `cancel_tool_job` for one pending job. Other jobs in the task can still finish. Stopping or replacing the entire goal ends local tracking and prevents late results from restarting the old goal. Losing access or changing the bound connector or credential also blocks further reads and automatic continuation.
 
-The task owner can POST to `/api/v1/ws/{workspace_id}/tasks/{task_id}/jobs/{job_id}/cancel` with the task's `attempt_id` and `goal_revision`. Set `local_only` to true to stop tracking without contacting the provider. When the response says `approval_required`, review the action. To approve it, repeat the request with `approval` set to the returned `approval.key`. To decline the external action and stop tracking, repeat with `local_only` set to true.
+The task owner can POST to `/api/v1/ws/{workspace_id}/tasks/{task_id}/jobs/{job_id}/cancel` with the task's `attempt_id` and `goal_revision`. Set `local_only` to true to stop tracking without contacting the provider. When the response says `approval_required`, review the target in `approval.action` and the job ID and argument bindings in `approval.details`. To approve it, repeat the request with `approval` set to the returned `approval.key`. To decline the external action and stop tracking, repeat with `local_only` set to true.
 
 `state: cancelled` means tracking ended. Check `remote_cancel` separately. Only `confirmed` means the provider reported cancellation. `requested` means it acknowledged the request, `unconfirmed` means the outcome is unknown, and `unsupported` or `not_requested` means no cancellation was sent. Check the provider before retrying an uncertain action.

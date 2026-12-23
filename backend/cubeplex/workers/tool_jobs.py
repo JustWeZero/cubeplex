@@ -24,7 +24,7 @@ from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, 
 from cubeplex.repositories.tool_job import ToolJobRepository, job_changed
 from cubeplex.services.agent_adapters.registry import fingerprint
 from cubeplex.services.tool_job_access import Catalog, authorize, call_once, callback_connector
-from cubeplex.services.tool_job_monitor import observe_one
+from cubeplex.services.tool_job_monitor import limited_download, observe_one
 from cubeplex.services.tool_job_monitor import record as record_observation
 from cubeplex.services.tool_job_protocol import (
     Data,
@@ -38,7 +38,7 @@ from cubeplex.services.tool_job_protocol import (
     resolve_args,
     validate_data,
 )
-from cubeplex.services.tool_job_results import download, download_args, page
+from cubeplex.services.tool_job_results import download_args, page
 
 
 class CancelToolJob(Strict):
@@ -273,6 +273,7 @@ def job_tools(
                         return response({"error": "call_conflict"})
                     stored = json.loads(await backend.decrypt(row.binding_ciphertext))
                     stored.pop("last_callback", None)
+                    stored.pop("early_remote_id", None)
                     if row.goal_revision != catalog.goal_revision or stored != binding:
                         raise PermissionError("Binding changed")
                     if row.state != "prepared" and not (
@@ -375,6 +376,13 @@ def job_tools(
                 raise PermissionError("Binding changed")
             if row.state == "submitting":
                 record(row, receipt, state, callback)
+                if callback:
+                    binding = json.loads(await backend.decrypt(row.binding_ciphertext))
+                    hint = binding.pop("early_remote_id", None)
+                    if hint is not None:
+                        row.binding_ciphertext = await backend.encrypt(json.dumps(binding).encode())
+                        if state == "tracking" and pointer(data, submit.remote_id) == hint:
+                            row.next_check_at = row.updated_at
                 await job_changed(db, row, attempt)
         if row.state == "needs_review":
             return await reconcile(row, job, current)
@@ -445,7 +453,7 @@ def job_tools(
                 continue
             try:
                 params = download_args(catalog, op, receipt, data)
-                saved = await download(catalog, op, params, actor, backend, http, redis)
+                saved = await limited_download(catalog, op, params, actor, backend, http, redis)
             except Exception as exc:
                 retry = not isinstance(exc, (ValueError, LookupError, PermissionError))
                 state = "tracking" if retry else "needs_review"

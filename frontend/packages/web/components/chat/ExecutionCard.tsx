@@ -7,6 +7,7 @@ import { createApiClient, submitTaskAction, useMessageStore } from '@cubeplex/co
 import type { ExecutionTask, ExecutionSnapshot, Message } from '@cubeplex/core'
 import { TaskResult, useRead } from './ExecutionResults'
 import { Button } from '@/components/ui/button'
+import { executionStatus } from './executionStatus'
 
 // A summary can arrive after the user has already started another goal.
 function inProgress(task: ExecutionTask) {
@@ -252,7 +253,7 @@ export function ExecutionCard({
             {active?.inbox_summary && t('summary') + ' · '}
             {agent && !active && root.status === 'cancelled'
               ? t('delivery.localCancelled')
-              : t(displayed.wait_kind === 'tool_jobs' ? 'toolWait' : displayed.status)}
+              : t(executionStatus(displayed))}
           </span>
         </button>
         {agent && workspaceId && ['queued', 'running'].includes(root.status) && (
@@ -296,7 +297,7 @@ export function ExecutionCard({
                 ·{' '}
                 {task.protocol === 'agent' && task.status === 'cancelled'
                   ? t('delivery.localCancelled')
-                  : t(task.wait_kind === 'tool_jobs' ? 'toolWait' : task.status)}
+                  : t(executionStatus(task))}
                 {receipts.has(task.attempt_id) && (
                   <>
                     {' '}

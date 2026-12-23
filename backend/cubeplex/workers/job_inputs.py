@@ -122,6 +122,8 @@ async def boundary(
                     row.read_revision = row.revision
                     event = await db.scalar(
                         select(ToolJobEvent).filter_by(
+                            org_id=row.org_id,
+                            workspace_id=row.workspace_id,
                             job_id=row.id,
                             revision=row.revision,
                             attempt_id=attempt.id,
@@ -167,11 +169,23 @@ async def boundary(
 
 
 async def recovered_inputs(
-    db: AsyncSession, attempt: ExecutionAttempt, actor: str, backend: EncryptionBackend
+    db: AsyncSession,
+    attempt: ExecutionAttempt,
+    actor: str,
+    backend: EncryptionBackend,
+    *,
+    child_id: str | None = None,
 ) -> tuple[InputEnvelope, ...]:
-    repo = ToolJobRepository(db, attempt, actor)
+    repo = ToolJobRepository(db, attempt, actor, child_id)
     inputs = []
-    for key in attempt.intent["resumed_inputs"]:
+    ids = (
+        attempt.intent["child_calls"][child_id]["resume"]["ids"]
+        if child_id
+        else attempt.intent["resumed_inputs"]
+    )
+    for key in ids:
+        if child_id and not key.startswith("tjev-"):
+            raise PermissionError("Invalid child input")
         if key in attempt.intent.get("child_calls", {}):
             from cubeplex.agents.checkpointer import shared_checkpointer
 
@@ -198,10 +212,14 @@ async def recovered_inputs(
                     org_id=attempt.org_id,
                     workspace_id=attempt.workspace_id,
                     attempt_id=attempt.id,
-                    delivery_state="delivered",
                 )
             )
-            row = await repo.owned(event.job_id) if event else None
+            allowed = {"pending", "delivered"} if child_id else {"delivered"}
+            row = (
+                await repo.owned(event.job_id)
+                if event and event.delivery_state in allowed
+                else None
+            )
             if not event or not row or row.revision != event.revision or row.state != event.state:
                 raise PermissionError("Recovered event changed")
             await bound_catalog(db, attempt, row, backend)

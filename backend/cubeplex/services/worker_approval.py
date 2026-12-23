@@ -178,6 +178,21 @@ async def pending_request(db: AsyncSession, attempt: ExecutionAttempt) -> dict[s
 
 
 async def clear_pending(db: AsyncSession, attempt: ExecutionAttempt, actor: str) -> None:
+    # Stop the exact parent and child waits in the cancellation transaction.
+    # The attempt lock fences LeasedCheckpointer until commit or rollback.
+    for thread, run in [
+        (attempt.session_id, attempt.run_id),
+        *((child, child) for child in attempt.intent.get("child_calls", {})),
+    ]:
+        await db.execute(
+            text("""
+                UPDATE cubepi_threads
+                SET extra = extra - '__cubeloop_host_wait', updated_at = now()
+                WHERE thread_id = :thread
+                  AND extra -> '__cubeloop_host_wait' ->> 'run_id' = :run
+            """),
+            {"thread": thread, "run": run},
+        )
     pending = await pending_request(db, attempt)
     if not pending:
         return

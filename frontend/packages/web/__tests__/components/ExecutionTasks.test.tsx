@@ -742,7 +742,10 @@ it('stops only the selected job locally when declining a remote cancellation', a
     writes.push([url, JSON.parse(String(init.body))])
     return Response.json(
       writes.length === 1
-        ? { remote_cancel: 'approval_required', approval: { key: 'key', prompt: 'Stop provider?' } }
+        ? {
+            remote_cancel: 'approval_required',
+            approval: { key: 'key', action: 'ops__stop', details: { job_id: 'two' } },
+          }
         : { state: 'cancelled', remote_cancel: 'not_requested' },
     )
   })
@@ -779,6 +782,7 @@ it('stops only the selected job locally when declining a remote cancellation', a
   const row = within(screen.getByRole('article', { name: 'A' }))
   expect(row.getByText(/Waiting for external results/)).toBeTruthy()
   fireEvent.click(row.getByRole('button', { name: 'Cancel job two' }))
+  expect(await row.findByText(/ops__stop.*change external data/)).toBeTruthy()
   fireEvent.click(await row.findByText('Stop tracking only'))
   const path = '/api/v1/ws/ws/tasks/A/jobs/two/cancel'
   const body = { attempt_id: 'attempt-A', goal_revision: 2 }

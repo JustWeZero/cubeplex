@@ -33,7 +33,7 @@ class Callback(Strict):
     observation: Data | None = None
 
 
-async def _apply(event: Callback, signature: str, authoritative: bool) -> str | None:
+async def _apply(event: Callback, signature: str, authoritative: bool) -> str | Response | None:
     backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
     async with async_session_maker.begin() as db:
         seed = await db.get(ToolJob, event.job_id)
@@ -53,7 +53,7 @@ async def _apply(event: Callback, signature: str, authoritative: bool) -> str | 
             .execution_options(populate_existing=True)
         )
         now = datetime.now(UTC)
-        if not row or not row.receipt_ciphertext or abs(now.timestamp() - event.timestamp) > 300:
+        if not row or abs(now.timestamp() - event.timestamp) > 300:
             raise PermissionError
         binding = json.loads(await backend.decrypt(row.binding_ciphertext))
         previous = binding.get("last_callback")
@@ -62,18 +62,25 @@ async def _apply(event: Callback, signature: str, authoritative: bool) -> str | 
                 return None
             raise PermissionError
         if (
-            row.state != "tracking"
+            row.state not in {"submitting", "tracking"}
             or row.deadline_at <= now
             or admission.run_finished_at
             or attempt.status not in {"running", "waiting", "queued"}
         ):
             raise PermissionError
         job, catalog = await bound_catalog(db, attempt, row, backend)
+        if callback_connector(job, catalog) != event.connector_id:
+            raise PermissionError
+        if row.state == "submitting":
+            # The unconfirmed observation cannot settle a job. Bind a poll hint
+            # to the claimed remote ID and ask the provider to retry.
+            binding["early_remote_id"] = event.remote_id
+            row.binding_ciphertext = await backend.encrypt(json.dumps(binding).encode())
+            return Response(status_code=425, headers={"Retry-After": "1"})
+        if not row.receipt_ciphertext:
+            raise PermissionError
         receipt = json.loads(await backend.decrypt(row.receipt_ciphertext))
-        if (
-            callback_connector(job, catalog) != event.connector_id
-            or pointer(receipt, job.submit.remote_id) != event.remote_id
-        ):
+        if pointer(receipt, job.submit.remote_id) != event.remote_id:
             raise PermissionError
         binding["last_callback"] = [event.event_id, signature]
         row.binding_ciphertext = await backend.encrypt(json.dumps(binding).encode())
@@ -122,6 +129,8 @@ async def receive(request: Request) -> Response:
         run_id = await _apply(event, signature, policy.get("authoritative") is True)
     except (LookupError, ValueError, PermissionError):
         raise HTTPException(403) from None
+    if isinstance(run_id, Response):
+        return run_id
     if run_id:
         await asyncio.gather(notify_worker(run_id), notify_worker(DISPATCH_WAKE))
     return Response(status_code=204)

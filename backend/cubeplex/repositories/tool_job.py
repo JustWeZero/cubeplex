@@ -66,7 +66,10 @@ class ToolJobRepository(ScopedRepository[ToolJob]):
         await self.session.execute(
             update(ToolJobEvent)
             .where(
-                col(ToolJobEvent.job_id).in_(jobs), col(ToolJobEvent.delivery_state) == "pending"
+                col(ToolJobEvent.org_id) == self.org_id,
+                col(ToolJobEvent.workspace_id) == self.workspace_id,
+                col(ToolJobEvent.job_id).in_(jobs),
+                col(ToolJobEvent.delivery_state) == "pending",
             )
             .values(delivery_state="suppressed", updated_at=now)
         )

@@ -8,6 +8,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -213,3 +214,63 @@ async def test_live_agent_composes_external_operations(
     async with shared_checkpointer() as cp:
         history = await cp.load(run.session_id)
         assert history and expected in history.messages[-1].model_dump_json()
+
+
+async def test_download_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    from cubeplex.services import tool_job_monitor as monitor
+    from cubeplex.services import tool_job_results
+    from cubeplex.services.tool_job_access import Catalog
+    from cubeplex.services.tool_job_protocol import Operation
+
+    connector = uuid4().hex
+    status = uuid4().hex
+    catalog = Catalog(
+        schemas={},
+        connectors={},
+        goal_revision=None,
+        tools={
+            "download": {"connector_id": connector},
+            "status": {"connector_id": status},
+        },
+    )
+    op = Operation(tool="download", args={})
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def remote(*args: Any, **kwargs: Any) -> None:
+        nonlocal calls
+        calls += 1
+        entered.set()
+        await release.wait()
+        request = httpx.Request("GET", "https://files.invalid")
+        httpx.Response(429, headers={"Retry-After": "40"}, request=request).raise_for_status()
+
+    monkeypatch.setattr(tool_job_results, "call_once", remote)
+    backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
+    async with Redis.from_url(config.redis.url) as redis, httpx.AsyncClient() as http:
+
+        async def fetch(job: str) -> bytes:
+            return await monitor.limited_download(
+                catalog, op, {"id": job}, "actor", backend, http, redis
+            )
+
+        prefix = f"{config.redis.key_prefix}:tool-job:limit:"
+        async with asyncio.TaskGroup() as tasks:
+
+            async def first() -> None:
+                with pytest.raises(httpx.HTTPStatusError):
+                    await fetch("a")
+
+            tasks.create_task(first())
+            await asyncio.wait_for(entered.wait(), 4)
+            await redis.delete(prefix + connector)
+            with pytest.raises(monitor._Busy):
+                await fetch("b")
+            release.set()
+        assert await redis.ttl(prefix + connector) > 30
+        assert not await redis.exists(prefix + status)
+        with pytest.raises(monitor._Busy):
+            await fetch("c")
+        assert calls == 1
+        await redis.delete(prefix + connector)

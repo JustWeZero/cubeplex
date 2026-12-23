@@ -86,6 +86,23 @@ async def test_worker_wait(
     async def remote(name: str, args: dict[str, Any]) -> Any:
         if name == "progress":
             assert args == {"key": "original"}
+        if name == "begin" and timing == "callback_hint":
+            body = json.dumps(
+                {
+                    "job_id": submitted[0],
+                    "remote_id": "original",
+                    "connector_id": connector_id,
+                    "event_id": 1,
+                    "timestamp": int(datetime.now(UTC).timestamp()),
+                }
+            ).encode()
+            signature = hmac.digest(secret.encode(), body, "sha256").hex()
+            response = await four_layer_admin_and_member[1][0].post(
+                "/api/v1/tool-jobs/callback",
+                content=body,
+                headers={"X-Cubeplex-Signature": signature},
+            )
+            assert response.status_code == 425 and response.headers["Retry-After"] == "1"
         calls.append(name)
         phase = "failed" if timing == "deny" else "done"
         data = {"ticket": "original"} if name == "begin" else {"phase": phase, "data": nonce}
@@ -194,7 +211,11 @@ async def test_worker_wait(
         assert submitted == [job_id]
         async with session_factory() as db:
             job = await db.get(ToolJob, job_id)
-            assert job and job.next_check_at and job.next_check_at > now + timedelta(minutes=1)
+            assert job and job.next_check_at
+            if timing == "callback_hint":
+                assert job.next_check_at <= now
+            else:
+                assert job.next_check_at > now + timedelta(minutes=1)
         fallback = job.next_check_at
         backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
         async with httpx.AsyncClient() as http, Redis.from_url(config.redis.url) as redis:
@@ -559,6 +580,7 @@ async def test_worker_wait(
 
 
 async def test_only_due_job_expires(
+    admin_client_with_user_id: tuple[httpx.AsyncClient, str, str],
     four_layer_admin_and_member: Clients,
     session_factory: Sessions,
     monkeypatch: pytest.MonkeyPatch,
@@ -604,6 +626,30 @@ async def test_only_due_job_expires(
         jobs = select(ToolJob).filter_by(attempt_id=attempt)
         first, second = (await db.scalars(jobs)).all()
         now = datetime.now(UTC)
+        from cubeplex.models import ConversationExecutionAdmission
+        from cubeplex.repositories.tool_job import ToolJobRepository
+
+        admission = await db.get(ConversationExecutionAdmission, waiting.admission_id)
+        assert admission
+        assert waiting.workspace_id != admin_client_with_user_id[1]
+        async with db.begin_nested() as savepoint:
+            event = ToolJobEvent(
+                org_id=first.org_id,
+                workspace_id=admin_client_with_user_id[1],
+                attempt_id=attempt,
+                job_id=first.id,
+                revision=first.revision,
+                state="ready",
+            )
+            db.add(event)
+            assert not await ExecutionAttemptRepository(db).wake_jobs(waiting, admission)
+            await ToolJobRepository(db, waiting, admission.actor_user_id).stop_all(now)
+            await db.refresh(event)
+            assert event.delivery_state == "pending"
+            await savepoint.rollback()
+        await db.refresh(first)
+        await db.refresh(second)
+        await db.refresh(waiting)
         first.next_check_at = now
         first.deadline_at = waiting.deadline = now + timedelta(seconds=10)
     late = await tool_job_monitor.claim(now, job_id=first.id)

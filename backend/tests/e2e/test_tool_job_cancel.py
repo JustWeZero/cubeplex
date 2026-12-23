@@ -14,6 +14,7 @@ import pytest
 from cubeloop.providers.faux import FauxProvider, faux_assistant_message, faux_tool_call
 from redis.asyncio import Redis
 
+from cubeplex.agents.checkpointer import shared_checkpointer
 from cubeplex.config import config
 from cubeplex.credentials.encryption import FernetBackend
 from cubeplex.credentials.keys import parse_vault_keys
@@ -93,6 +94,7 @@ async def test_job_control(
         nonlocal turn
         turn += 1
         if turn in (2, 3):
+            assert set(messages[-2].content[0].arguments) == {"descriptor_hash"}
             ids.append(json.loads(messages[-1].content[0].text)["job_id"])
         if turn <= 2:
             call = faux_tool_call("start_tool_job", descriptor)
@@ -153,7 +155,10 @@ async def test_job_control(
             assert denied.status_code == 404
             assert calls == ["begin", "begin"]
             assert result.json()["remote_cancel"] == "approval_required"
-            body["approval"] = result.json()["approval"]["key"]
+            confirmation = result.json()["approval"]
+            assert confirmation["action"].endswith("/" + names[3])
+            assert confirmation["details"]["job_id"] == ids[0]
+            body["approval"] = confirmation["key"]
             await asyncio.gather(member.post(url, json=body), member.post(url, json=body))
         result = await member.post(url, json=body)
         assert result.json()["state"] == "cancelled"
@@ -185,6 +190,9 @@ async def test_job_control(
         }
         updated = await member.post(root + "/inputs", json=change)
         assert updated.is_success, updated.text
+        async with shared_checkpointer() as cp:
+            assert not await cp.load_host_wait(attempt.session_id, attempt.run_id)
+            await cp.claim_run(attempt.session_id, uuid4().hex)
         assert updated.json()["goal_revision"] == previous["goal_revision"] + 1
         async with session_factory.begin() as db:
             assert not await ExecutionAttemptRepository(db).reserve(attempt.queue)

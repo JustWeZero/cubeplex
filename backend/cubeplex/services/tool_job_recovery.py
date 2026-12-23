@@ -58,6 +58,27 @@ async def restore_pending_bindings(
     db: AsyncSession, attempt: ExecutionAttempt, messages: list[Message], backend: EncryptionBackend
 ) -> None:
     """Only the unfinished batch needs arguments for approval or receipt repair."""
+    encrypted = attempt.intent.get("pending_job_batch")
+    if encrypted and not attempt.intent.get(_KIND):
+        from cubeplex.workers.context import _saved_call
+
+        run, message_id, batch = json.loads(await backend.decrypt(encrypted.encode("ascii")))
+        turn = next((m for m in reversed(messages) if isinstance(m, AssistantMessage)), None)
+        if not turn or turn.id != message_id or run != turn.run_id or run != attempt.run_id:
+            raise PermissionError("Approval batch changed")
+        calls = [part for part in turn.content if isinstance(part, ToolCall)]
+        completed = {
+            m.tool_call_id
+            for m in messages[messages.index(turn) + 1 :]
+            if isinstance(m, ToolResultMessage)
+        }
+        for call, raw in zip(calls, batch, strict=True):
+            original = ToolCall.model_validate(raw)
+            if _saved_call(original) != call:
+                raise PermissionError("Approval call changed")
+            if call.id not in completed:
+                call.arguments = original.arguments
+        return
     for call in missing_calls(messages, attempt.run_id):
         job = await db.scalar(
             select(ToolJob).filter_by(

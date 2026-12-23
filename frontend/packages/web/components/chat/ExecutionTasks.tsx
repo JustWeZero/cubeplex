@@ -21,6 +21,7 @@ import {
 import { useAgentTarget } from '@/hooks/useAgentTarget'
 import type { Assistant, WorkerChoice } from '@/hooks/useSuperagents'
 import { Button } from '@/components/ui/button'
+import { executionStatus } from './executionStatus'
 
 interface Props {
   initialRoot?: string
@@ -476,7 +477,7 @@ function TaskRow({
           {name} ·{' '}
           {task.protocol === 'agent' && task.status === 'cancelled'
             ? t('delivery.localCancelled')
-            : t(task.wait_kind === 'tool_jobs' ? 'toolWait' : task.status)}
+            : t(executionStatus(task))}
           {task.status === 'queued' && task.queue_wait && <> · {t(task.queue_wait)}</>}
         </span>
         <strong className="min-w-0 flex-1 basis-40 break-words font-medium">{task.goal}</strong>
@@ -867,7 +868,7 @@ function JobRow({
 }) {
   const t = useTranslations('executionTasks')
   const [busy, setBusy] = useState(false)
-  const [approval, setApproval] = useState<{ key: string; prompt: string }>()
+  const [approval, setApproval] = useState<{ key: string; action: string; details: unknown }>()
   async function cancel(options: { approval?: string; local_only?: boolean } = {}) {
     if (busy) return
     setBusy(true)
@@ -911,7 +912,11 @@ function JobRow({
         ['running', 'waiting', 'queued'].includes(task.status) &&
         (approval ? (
           <>
-            <p className="basis-full whitespace-pre-wrap">{approval.prompt}</p>
+            <p className="basis-full whitespace-pre-wrap">
+              {t('job.approval', { action: approval.action })}
+              {'\n'}
+              {JSON.stringify(approval.details)}
+            </p>
             <Button
               size="xs"
               disabled={busy}

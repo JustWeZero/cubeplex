@@ -75,7 +75,7 @@ Worker 通过 `read_tool_job` 读取内联结果，或调用独立的只读工�
 {"connector_id":"<连接器 ID>","job_id":"<请求头的值>","remote_id":"ticket-9","event_id":1,"timestamp":1798000000,"observation":{"phase":"done","data":"report"}}
 ```
 
-远端编号应与原始回执的值和类型一致。每个作业使用严格递增的正整数事件编号，时间戳使用当前 Unix 秒数（误差不超过五分钟）。重试时使用相同的签名字节。HTTP 204 表示已处理。若受理记录尚未提交，请在受理后重试。仅发送提示时省略 `observation`。通过授权校验的权威终态可立即恢复 Worker。即使回调丢失，系统仍会每五分钟兜底查询一次，并遵守服务限速。其他连接器继续常规轮询。
+远端编号应与原始回执的值和类型一致。每个作业使用严格递增的正整数事件编号，时间戳使用当前 Unix 秒数（误差不超过五分钟）。重试时使用相同的签名字节。HTTP 204 表示已处理。回调早于提交回执落库时，服务端会返回 HTTP 425 和 `Retry-After: 1`，请在一秒后重试。若回执编号匹配，即使发送方未重试，CubePlex 也会立即安排状态查询。仅发送提示时省略 `observation`。通过授权校验的权威终态可立即恢复 Worker。即使回调丢失，系统仍会每五分钟兜底查询一次，并遵守服务限速。其他连接器继续常规轮询。
 
 ### 跟踪通过普通工具提交的作业
 
@@ -173,6 +173,6 @@ Worker 还有独立工作时，任务保持执行中。**等待外部结果**无
 
 可以让 Worker 调用 `cancel_tool_job` 停止单项待处理作业，同一任务的其他作业仍可完成。停止或替换整个目标会结束本地跟踪，迟到的结果不会重启旧目标。撤销访问权限或更改绑定的连接器、凭据后，系统也会阻止后续读取和自动恢复。
 
-任务所有者可向 `/api/v1/ws/{workspace_id}/tasks/{task_id}/jobs/{job_id}/cancel` 发送 POST 请求，携带任务的 `attempt_id` 和 `goal_revision`。将 `local_only` 设为 true 即可仅停止本地跟踪。收到 `approval_required` 时，请先核对操作。若同意，将返回的 `approval.key` 作为 `approval` 重新发送请求。若拒绝远端操作但仍希望停止跟踪，将 `local_only` 设为 true 后重新发送。
+任务所有者可向 `/api/v1/ws/{workspace_id}/tasks/{task_id}/jobs/{job_id}/cancel` 发送 POST 请求，携带任务的 `attempt_id` 和 `goal_revision`。将 `local_only` 设为 true 即可仅停止本地跟踪。收到 `approval_required` 时，请先核对 `approval.action` 中的调用目标，以及 `approval.details` 中的作业编号和参数绑定。若同意，将返回的 `approval.key` 作为 `approval` 重新发送请求。若拒绝远端操作但仍希望停止跟踪，将 `local_only` 设为 true 后重新发送。
 
 `state: cancelled` 表示本地跟踪结束。请单独查看 `remote_cancel`。仅 `confirmed` 表示服务方已确认取消。`requested` 表示服务方已收到请求，`unconfirmed` 表示结果未知，`unsupported` 或 `not_requested` 表示没有发送取消请求。结果不确定时，请先向服务方核实再决定是否重试。
