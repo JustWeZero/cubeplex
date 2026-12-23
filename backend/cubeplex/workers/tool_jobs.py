@@ -40,6 +40,16 @@ def response(data: Data) -> AgentToolResult:
 
 
 def snapshot(row: ToolJob) -> AgentToolResult:
+    if row.state in {"submitting", "needs_review"}:
+        return response(
+            {
+                "job_id": row.id,
+                "state": row.state,
+                "accepted": None,
+                "result_pending": False,
+                "action": "Verify the original request with the provider before submitting again.",
+            }
+        )
     return response(
         {
             "job_id": row.id,
@@ -48,6 +58,25 @@ def snapshot(row: ToolJob) -> AgentToolResult:
             "result_pending": row.state == "tracking",
         }
     )
+
+
+def validate_receipt(args: StartToolJob, catalog: Catalog, data: Data) -> None:
+    submit = args.submit
+    validate_data(data, catalog.schemas[submit.tool].get("output_schema"))
+    remote_id = pointer(data, submit.remote_id)
+    if type(remote_id) not in (str, int) or not str(remote_id).strip():
+        raise ValueError("Invalid remote ID")
+    query = resolve_args(args.observe.args, data)
+    validate_data(query, catalog.schemas[args.observe.tool].get("input_schema"))
+
+
+def record(row: ToolJob, receipt: bytes | None, state: str) -> None:
+    row.receipt_ciphertext = receipt
+    row.state = state
+    row.revision += 1
+    row.updated_at = datetime.now(UTC)
+    if state == "tracking":
+        row.next_check_at = row.updated_at + timedelta(seconds=2)
 
 
 def job_tools(
@@ -70,6 +99,34 @@ def job_tools(
                 raise PermissionError("Grant changed")
         return catalog
 
+    async def reconcile(job: ToolJob, args: StartToolJob, catalog: Catalog) -> AgentToolResult:
+        check = catalog.recovery
+        if not check or job.receipt_ciphertext:
+            return snapshot(job)
+        try:
+            raw = await call_once(
+                catalog, check.lookup, {check.lookup_argument: job.id}, actor, backend, http, redis
+            )
+            data = mcp_data(raw, catalog.schemas[check.lookup].get("output_schema"))
+            if pointer(data, check.echo) != job.id:
+                return snapshot(job)
+            validate_receipt(args, catalog, data)
+            receipt = await backend.encrypt(json.dumps(data).encode())
+        except Exception:
+            return snapshot(job)
+        async with async_session_maker.begin() as db:
+            latest = await access(db, args)
+            row = await ToolJobRepository(db, attempt, actor).by_call(job.tool_call_id)
+            if (
+                not row
+                or latest.tools != catalog.tools
+                or row.goal_revision != latest.goal_revision
+            ):
+                raise PermissionError("Binding changed")
+            if row.state == "needs_review" and row.revision == job.revision:
+                record(row, receipt, "tracking")
+            return snapshot(row)
+
     async def start(tool_call_id: str, args: StartToolJob, **kwargs: Any) -> AgentToolResult:
         if config.get("tool_jobs.enabled") is not True:
             return response({"error": "submissions_disabled"})
@@ -78,6 +135,7 @@ def job_tools(
         descriptor = args.model_dump(mode="json", by_alias=True)
         digest = fingerprint(descriptor)
         submit = args.submit
+        repair = kwargs.get("repair") is True
         try:
             async with async_session_maker.begin() as db:
                 catalog = await access(db, args)
@@ -92,8 +150,10 @@ def job_tools(
                         or json.loads(await backend.decrypt(row.binding_ciphertext)) != binding
                     ):
                         raise PermissionError("Binding changed")
-                    if row.state != "prepared":
+                    if row.state != "prepared" and not (repair and row.state == "needs_review"):
                         return snapshot(row)
+                elif repair:
+                    raise PermissionError("Missing original submission")
                 else:
                     row = ToolJob(
                         org_id=attempt.org_id,
@@ -113,7 +173,11 @@ def job_tools(
                         deadline_at=datetime.now(UTC) + timedelta(days=7),
                     )
                     db.add(row)
-            await approve(submit.tool, RootModel[Data](submit.args), tool_call_id)
+                values = catalog.submit_args(args, row.id)
+                validate_data(values, catalog.schemas[submit.tool].get("input_schema"))
+            if row.state == "needs_review":
+                return await reconcile(row, args, catalog)
+            await approve(submit.tool, RootModel[Data](values), tool_call_id)
             async with async_session_maker.begin() as db:
                 latest = await access(db, args)
                 row = await ToolJobRepository(db, attempt, actor).by_call(tool_call_id)
@@ -136,31 +200,28 @@ def job_tools(
 
         receipt = None
         try:
-            raw = await call_once(latest, submit.tool, submit.args, actor, backend, http, redis)
+            raw = await call_once(latest, submit.tool, values, actor, backend, http, redis)
             data = mcp_data(raw)
             receipt = await backend.encrypt(json.dumps(data).encode())
-            validate_data(data, latest.schemas[submit.tool].get("output_schema"))
-            remote_id = pointer(data, submit.remote_id)
-            if type(remote_id) not in (str, int) or not str(remote_id).strip():
-                raise ValueError("Invalid remote ID")
-            query = resolve_args(args.observe.args, data)
-            validate_data(query, latest.schemas[args.observe.tool].get("input_schema"))
+            validate_receipt(args, latest, data)
             state = "tracking"
         except Exception:
             # Once dispatch starts a lost reply can never authorize a second write.
             state = "needs_review"
         async with async_session_maker.begin() as db:
+            current = await access(db, args)
             row = await ToolJobRepository(db, attempt, actor).by_call(tool_call_id)
-            if not row:
-                raise PermissionError("Missing submission")
+            if (
+                not row
+                or row.goal_revision != current.goal_revision
+                or current.tools != latest.tools
+            ):
+                raise PermissionError("Binding changed")
             if row.state == "submitting":
-                row.receipt_ciphertext = receipt
-                row.state = state
-                row.updated_at = datetime.now(UTC)
-                row.revision += 1
-                if state == "tracking":
-                    row.next_check_at = row.updated_at + timedelta(seconds=2)
-            return snapshot(row)
+                record(row, receipt, state)
+        if row.state == "needs_review":
+            return await reconcile(row, args, current)
+        return snapshot(row)
 
     async def read(tool_call_id: str, args: ReadToolJob, **kwargs: Any) -> AgentToolResult:
         async with async_session_maker() as db:

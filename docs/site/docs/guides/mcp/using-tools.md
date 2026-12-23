@@ -45,6 +45,16 @@ In test deployments with tool jobs enabled, a native Worker can submit a long-ru
 
 A receipt means the service accepted the request. The result is still pending. Reading the local receipt does not contact the service. Replaying the same accepted call returns the original receipt. If acceptance is uncertain, check the external service before submitting again.
 
+### Interrupted submissions
+
+* `prepared` means the request has not been sent. The Worker can send it after checking the original arguments, permissions and approval again.
+* `tracking` means the provider accepted the job. If the Worker stopped before recording its reply, it restores the original receipt only when every other call in that batch has a known outcome. Otherwise the run waits for review.
+* `needs_review` means the outcome is uncertain. Check the provider's records before requesting another submission. A new call with identical arguments can create a second job.
+
+If the provider supports lookup by idempotency key, CubePlex checks the original request with a read-only tool on the same connector. It resumes tracking only when the key matches and the receipt is valid. It never submits a second job to check the first.
+
+For example, a provider can declare `"x-cubeplex-idempotency": {"argument": "request_key", "lookup": "lookup", "lookup_argument": "item", "echo": "/proof"}` in the submit tool's input schema. CubePlex supplies the local job ID as `request_key`. The published `lookup` tool must have read permission, accept the same key as `item`, and return the original receipt with that key at `/proof`.
+
 ## Progressive disclosure
 
 When your workspace has many connectors enabled, CubePlex uses **progressive disclosure** to keep the agent efficient. When the combined tool definitions would take up too much of the model's context window, the system stops loading every tool upfront and instead:

@@ -56,6 +56,13 @@ class Operation(Strict):
         return value
 
 
+class Idempotency(Strict):
+    argument: str = Field(min_length=1)
+    lookup: str = Field(min_length=1)
+    lookup_argument: str = Field(min_length=1)
+    echo: Pointer
+
+
 class Submit(Operation):
     remote_id: Pointer
 
@@ -167,7 +174,9 @@ def _output(detail: Data, path: str) -> Data:
     return schema
 
 
-def preflight(job: StartToolJob, catalog: dict[str, Data]) -> None:
+def preflight(
+    job: StartToolJob, catalog: dict[str, Data], *, submit_args: Data | None = None
+) -> None:
     submit = catalog[job.submit.tool]
     observe = catalog[job.observe.tool]
     remote_type = _output(submit, job.submit.remote_id).get("type")
@@ -187,7 +196,7 @@ def preflight(job: StartToolJob, catalog: dict[str, Data]) -> None:
     for op in job.operations():
         schema = catalog[op.tool].get("input_schema") or {}
         if op is job.submit:
-            validate_data(op.args, schema)
+            validate_data(submit_args if submit_args is not None else op.args, schema)
             continue
         if set(schema.get("required", [])) - op.args.keys():
             raise ValueError("Missing required argument")

@@ -8,12 +8,17 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from cubeloop.providers.base import ToolResultMessage
 from cubeloop.providers.faux import FauxProvider, faux_assistant_message, faux_tool_call
+from sqlalchemy import event, text
+from sqlalchemy.orm import Session
 from sqlmodel import select
 
+from cubeplex.agents.checkpointer import shared_checkpointer
 from cubeplex.config import config
-from cubeplex.models import ToolJob, Workspace
+from cubeplex.models import ExecutionAttempt, ToolJob, Workspace
 from cubeplex.models.mcp import MCPConnector, MCPConnectorTemplate, MCPWorkspaceConnectorState
+from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
 from cubeplex.workers.step import execute_step
 from tests.e2e.test_superagents import chat_endpoint as chat_endpoint
 from tests.e2e.test_superagents import model as model
@@ -21,14 +26,14 @@ from tests.e2e.test_superagents import publish
 from tests.e2e.test_supervisor_delivery import Clients, Sessions, claim
 
 
-@pytest.mark.parametrize("deferred", [False, True])
-async def test_worker_submission(
+async def setup_worker(
     four_layer_admin_and_member: Clients,
     session_factory: Sessions,
     monkeypatch: pytest.MonkeyPatch,
     model: dict[str, str],
     deferred: bool,
-) -> None:
+    keyed: bool = False,
+) -> tuple[str, str, list[str], dict[str, Any]]:
     (admin, ws, _), (member, _, actor) = four_layer_admin_and_member
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
     monkeypatch.setitem(config.tool_jobs, "enabled", True)
@@ -52,6 +57,15 @@ async def test_worker_submission(
         }
         for name, key in operations.items()
     ]
+    if keyed:
+        schema: Any = cache[0]["input_schema"]
+        schema["properties"]["request_key"] = {"type": "string"}
+        schema["x-cubeplex-idempotency"] = {
+            "argument": "request_key",
+            "lookup": "lookup",
+            "lookup_argument": "item",
+            "echo": "/proof",
+        }
     async with session_factory.begin() as db:
         workspace = await db.get(Workspace, ws)
         assert workspace
@@ -109,7 +123,11 @@ async def test_worker_submission(
             "system_prompt": "Work",
             "model": model,
             "worker_ids": [worker],
-            "risk_rules": {f"{worker}/{names[0]}": "allow", f"{worker}/{names[1]}": "read"},
+            "risk_rules": {
+                f"{worker}/{names[0]}": "allow",
+                f"{worker}/{names[1]}": "read",
+                f"{worker}/{names[2]}": "read",
+            },
         },
     )
     conv = await member.post(
@@ -125,6 +143,36 @@ async def test_worker_submission(
     )
     assert sent.is_success, sent.text
     attempt = sent.json()["attempt_id"]
+    descriptor = {
+        "version": 1,
+        "submit": {"tool": names[0], "args": {"source": "A"}, "remote_id": "/" + ticket},
+        "observe": {
+            "tool": names[1],
+            "args": {field: {"from": "submit", "pointer": "/" + ticket}},
+            "state": "/phase",
+            "pending": ["running"],
+            "success": ["done"],
+            "failure": ["failed"],
+            "cancelled": ["cancelled"],
+        },
+        "result": {"from": "observe", "pointer": "/data"},
+    }
+    return attempt, actor, names, descriptor
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+async def test_worker_submission(
+    four_layer_admin_and_member: Clients,
+    session_factory: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+    model: dict[str, str],
+    deferred: bool,
+) -> None:
+    attempt, actor, names, descriptor = await setup_worker(
+        four_layer_admin_and_member, session_factory, monkeypatch, model, deferred
+    )
+    submit = names[0].split("__")[1]
+    ticket = descriptor["submit"]["remote_id"][1:]
     calls: list[tuple[str, dict[str, Any]]] = []
     nonce = uuid4().hex
     registered: list[str] = []
@@ -144,20 +192,6 @@ async def test_worker_submission(
     async def connect(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
         yield SimpleNamespace(call_tool=remote)
 
-    descriptor = {
-        "version": 1,
-        "submit": {"tool": names[0], "args": {"source": "A"}, "remote_id": "/" + ticket},
-        "observe": {
-            "tool": names[1],
-            "args": {field: {"from": "submit", "pointer": "/" + ticket}},
-            "state": "/phase",
-            "pending": ["running"],
-            "success": ["done"],
-            "failure": ["failed"],
-            "cancelled": ["cancelled"],
-        },
-        "result": {"from": "observe", "pointer": "/data"},
-    }
     turn = -1 if deferred else 0
     receipts: list[Any] = []
 
@@ -222,3 +256,109 @@ async def test_worker_submission(
         row = await db.get(ToolJob, receipts[0]["job_id"])
         assert row and row.actor_user_id == actor and row.receipt_ciphertext
         assert b"private-id" not in row.receipt_ciphertext
+
+
+@pytest.mark.parametrize(
+    "stage", ["prepared", "submitting", "keyed", "mismatch", "tracking", "mixed"]
+)
+async def test_worker_interruption(
+    four_layer_admin_and_member: Clients,
+    session_factory: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+    model: dict[str, str],
+    stage: str,
+) -> None:
+    keyed = stage in {"keyed", "mismatch"}
+    attempt, _, names, descriptor = await setup_worker(
+        four_layer_admin_and_member, session_factory, monkeypatch, model, False, keyed
+    )
+    boundary = {"mixed": "tracking", "keyed": "submitting", "mismatch": "submitting"}.get(
+        stage, stage
+    )
+    calls: list[tuple[str, dict[str, Any]]] = []
+    decisions: list[Any] = []
+
+    def expire(db: Session, *args: Any) -> None:
+        # Fence the worker in the same commit as the chosen durable submission state.
+        for job in [*db.new, *db.dirty]:
+            if isinstance(job, ToolJob) and job.attempt_id == attempt and job.state == boundary:
+                db.execute(
+                    text("UPDATE execution_attempts SET lease_until=now() WHERE id=:id"),
+                    {"id": attempt},
+                )
+
+    async def remote(name: str, args: dict[str, Any]) -> Any:
+        calls.append((name, args))
+        if name == "begin" and boundary == "submitting":
+            raise TimeoutError
+        data = {"ticket": "original"}
+        if name == "lookup":
+            data["proof"] = "wrong" if stage == "mismatch" else calls[0][1]["request_key"]
+        return SimpleNamespace(structured_content=data, content=[])
+
+    @asynccontextmanager
+    async def connect(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        yield SimpleNamespace(call_tool=remote)
+
+    def respond(messages: Any, *args: Any, **kwargs: Any) -> Any:
+        decisions.append(messages)
+        if len(decisions) == 1:
+            parts = [faux_tool_call("start_tool_job", descriptor, id="original")]
+            if stage == "mixed":
+                parts.append(faux_tool_call(names[3], {"value": "C"}, id="unsafe"))
+            return faux_assistant_message(parts, stop_reason="tool_use")
+        if stage == "tracking" and len(decisions) == 2:
+            return faux_assistant_message(
+                faux_tool_call("start_tool_job", descriptor, id="new"), stop_reason="tool_use"
+            )
+        return faux_assistant_message("Done")
+
+    def provider(*args: Any, **kwargs: Any) -> FauxProvider:
+        faux = FauxProvider(provider_id="e2e")
+        faux.set_responses([respond] * 5)
+        return faux
+
+    monkeypatch.setattr("cubeplex.mcp.client.open_mcp_http_client", connect)
+    monkeypatch.setattr("cubeplex.llm.builder.build_provider", provider)
+    lease = await claim(session_factory, attempt)
+    event.listen(Session, "after_flush", expire)
+    try:
+        await execute_step(lease)
+    finally:
+        event.remove(Session, "after_flush", expire)
+    async with session_factory.begin() as db:
+        current = await db.get(ExecutionAttempt, attempt)
+        assert current and current.status == "running"
+        repo = ExecutionAttemptRepository(db)
+        command = await repo.reserve(current.queue)
+        if stage == "mixed":
+            assert not command and current.status == "reconciling"
+        else:
+            assert command
+            new = await repo.claim(command)
+            assert new and new.epoch > lease.epoch
+    if stage != "mixed":
+        await execute_step(new)
+    async with shared_checkpointer() as cp:
+        data = await cp.load(current.session_id)
+        assert data
+        receipts = [
+            json.loads(m.content[0].text)
+            for m in data.messages
+            if isinstance(m, ToolResultMessage) and m.tool_call_id == "original"
+        ]
+    assert [name for name, _ in calls] == (
+        ["begin", "lookup"] if keyed else ["begin", "begin"] if stage == "tracking" else ["begin"]
+    )
+    if keyed:
+        assert calls[1][1] == {"item": calls[0][1]["request_key"]}
+    if stage == "mixed":
+        assert not receipts and len(decisions) == 1
+        return
+    assert len(receipts) == 1 and len(decisions) >= 2
+    expected = "needs_review" if stage in {"submitting", "mismatch"} else "tracking"
+    assert receipts[0]["state"] == expected
+    async with session_factory() as db:
+        job = await db.get(ToolJob, receipts[0]["job_id"])
+        assert job and job.state == expected
+        assert bool(job.receipt_ciphertext) == (expected == "tracking")

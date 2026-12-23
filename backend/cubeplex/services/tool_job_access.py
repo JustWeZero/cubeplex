@@ -27,6 +27,7 @@ from cubeplex.repositories.mcp import MCPCredentialGrantRepository
 from cubeplex.services.agent_capabilities import tool_identities
 from cubeplex.services.tool_job_protocol import (
     Data,
+    Idempotency,
     Operation,
     StartToolJob,
     preflight,
@@ -41,6 +42,12 @@ class Catalog:
     schemas: dict[str, Data]
     connectors: dict[str, MCPRuntimeConnectorSpec]
     goal_revision: int | None
+    recovery: Idempotency | None = None
+
+    def submit_args(self, job: StartToolJob, key: str) -> Data:
+        if not self.recovery:
+            return job.submit.args
+        return {**job.submit.args, self.recovery.argument: key}
 
 
 async def authorize(
@@ -63,14 +70,6 @@ async def authorize(
     reads = {job.observe.tool}
     if isinstance(job.result, Operation):
         reads.add(job.result.tool)
-    for revision in {pinned, live.active_revision_id}:
-        rules = (await roles.revision(profile, revision)).snapshot.get("risk_rules", {})
-        for name in names:
-            rule = rules.get(f"{attempt.agent_id}/{name}")
-            if rule == "deny":
-                raise PermissionError("Denied by tool policy")
-            if name in reads and rule != "read":
-                raise ValueError("Missing verified read permission for " + name)
     task = await db.get(AgentTask, attempt.task_id) if attempt.task_id else None
     if attempt.task_id and (
         not task or task.cancelled or task.attempt_id != attempt.id or task.actor_user_id != actor
@@ -82,7 +81,24 @@ async def authorize(
     catalog = Catalog({}, {}, {}, task.goal_revision if task else None)
     for spec in specs:
         cached = [item for item in spec.tools_cache if item.get("name")]
-        for name, item in zip(_compute_namespaced_tool_names(spec, specs), cached, strict=True):
+        by_name = dict(zip(_compute_namespaced_tool_names(spec, specs), cached, strict=True))
+        if job.submit.tool in by_name:
+            schema = by_name[job.submit.tool].get("input_schema") or {}
+            if "x-cubeplex-idempotency" in schema:
+                contract = Idempotency.model_validate(schema["x-cubeplex-idempotency"])
+                lookup = next((n for n, t in by_name.items() if t["name"] == contract.lookup), None)
+                if not lookup or lookup not in allowed or lookup not in published:
+                    raise PermissionError("Lookup unavailable")
+                if (
+                    lookup == job.submit.tool
+                    or contract.argument in job.submit.args
+                    or contract.argument not in schema.get("properties", {})
+                ):
+                    raise ValueError("Invalid idempotency binding")
+                catalog.recovery = contract.model_copy(update={"lookup": lookup})
+                reads.add(lookup)
+                names.add(lookup)
+        for name, item in by_name.items():
             if name not in names:
                 continue
             if current[name] != published[name]:
@@ -98,7 +114,23 @@ async def authorize(
             catalog.connectors[name] = spec
     if names != catalog.tools.keys():
         raise PermissionError("Missing connector or grant")
-    preflight(job, catalog.schemas)
+    for revision in {pinned, live.active_revision_id}:
+        rules = (await roles.revision(profile, revision)).snapshot.get("risk_rules", {})
+        for name in names:
+            rule = rules.get(f"{attempt.agent_id}/{name}")
+            if rule == "deny":
+                raise PermissionError("Denied by tool policy")
+            if name in reads and rule != "read":
+                raise ValueError("Missing verified read permission for " + name)
+    # The concrete key is checked before consent, and again by call_once.
+    example = "tjob-00000000000000"
+    if catalog.recovery:
+        check = catalog.recovery
+        schema = catalog.schemas[check.lookup].get("input_schema") or {}
+        if check.lookup_argument not in schema.get("properties", {}):
+            raise ValueError("Invalid idempotency lookup")
+        validate_data({check.lookup_argument: example}, schema)
+    preflight(job, catalog.schemas, submit_args=catalog.submit_args(job, example))
     return catalog
 
 

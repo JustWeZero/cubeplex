@@ -170,6 +170,7 @@ async def role_inputs(
                     raise PermissionError("Connector or tool changed")
 
     async def approve(name: str, params: BaseModel, call_id: str | None = None) -> None:
+        from cubeplex.services.agent_adapters.registry import fingerprint
         from cubeplex.services.write_approval import consent_policy, question
 
         action = f"{attempt.agent_id}/{name}"
@@ -198,6 +199,13 @@ async def role_inputs(
             key, writes = await consent_policy(db, current, user_id, action, binding)
             if not writes:
                 return
+            token = fingerprint([action, binding, key] if call_id else [action, binding])
+            if call_id and call_id in current.intent.get("submission_repair", ()):
+                if token in current.intent.get("consumed_actions", ()):
+                    # This exact, approved call never advanced beyond prepared.
+                    return
+                if key:
+                    raise PermissionError("Cannot repair an unapproved write")
         if key:
             if not channel:
                 raise PermissionError
@@ -212,9 +220,6 @@ async def role_inputs(
                 or (key, writes) != await consent_policy(db, current, user_id, action, binding)
             ):
                 raise PermissionError("Action changed")
-            from cubeplex.services.agent_adapters.registry import fingerprint
-
-            token = fingerprint([action, binding])
             consumed = current.intent.get("consumed_actions", [])
             if token in consumed:
                 raise PermissionError("Action already attempted")

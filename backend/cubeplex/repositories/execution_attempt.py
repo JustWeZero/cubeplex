@@ -187,7 +187,12 @@ class ExecutionAttemptRepository:
             ):
                 attempt.status = "completed"
             elif attempt.status == "running" and admission.run_started_at:
-                attempt.status = "reconciling"
+                from cubeplex.services.tool_job_recovery import plan_repair
+
+                if not expired and await plan_repair(self.db, attempt, admission.actor_user_id):
+                    attempt.status = "queued"
+                else:
+                    attempt.status = "reconciling"
             elif attempt.deadline <= now:
                 await clear_pending(self.db, attempt, admission.actor_user_id)
                 attempt.status = "failed"
@@ -198,6 +203,7 @@ class ExecutionAttemptRepository:
                 if attempt.status == "running" and attempt.intent.get("autonomous"):
                     attempt.deadline = now + timedelta(seconds=limits.ATTEMPT_SECONDS)
                 attempt.status = "queued"
+            if attempt.status == "queued":
                 await self.db.flush()
                 self.db.add(
                     ExecutionDispatch(
@@ -266,7 +272,9 @@ class ExecutionAttemptRepository:
               AND NOT EXISTS (
                   SELECT 1 FROM execution_attempts owner
                   WHERE owner.session_id = a.session_id
-                    AND owner.status IN ('running','reconciling','waiting')
+                    AND (owner.status IN ('running','reconciling','waiting')
+                         OR (owner.id <> a.id AND owner.status = 'queued'
+                             AND owner.intent->'submission_repair' IS NOT NULL))
               )
             ORDER BY COALESCE(busy.slots, 0), d.available_at, d.id
             LIMIT 1 FOR UPDATE OF d SKIP LOCKED
@@ -341,7 +349,12 @@ class ExecutionAttemptRepository:
         busy = await self.db.scalar(
             select(col(ExecutionAttempt.id)).where(
                 col(ExecutionAttempt.session_id) == attempt.session_id,
-                col(ExecutionAttempt.status).in_(("running", "reconciling", "waiting")),
+                (col(ExecutionAttempt.status).in_(("running", "reconciling", "waiting")))
+                | (
+                    (col(ExecutionAttempt.id) != attempt.id)
+                    & (col(ExecutionAttempt.status) == "queued")
+                    & text("intent->'submission_repair' IS NOT NULL")
+                ),
             )
         )
         if busy:

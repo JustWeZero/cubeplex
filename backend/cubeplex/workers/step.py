@@ -206,7 +206,8 @@ async def _prompt(
             model.spec.context_window,
             channel,
         )
-        await prepare_context(cp, attempt, actor, resume=bool(answer))
+        repairing = bool(attempt.intent.get("submission_repair"))
+        await prepare_context(cp, attempt, actor, resume=bool(answer) or repairing)
         window = model.spec.context_window - (model.spec.max_tokens or 0)
         if window <= 0:
             window = model.spec.context_window or 128000
@@ -253,6 +254,10 @@ async def _prompt(
                 current = await ExecutionAttemptRepository(db).lock_owned(lease)
                 if not current:
                     raise PermissionError("Worker authority revoked")
+                if decision and "submission_repair" in current.intent:
+                    current.intent = {
+                        k: v for k, v in current.intent.items() if k != "submission_repair"
+                    }
                 using_evidence = bool(current.intent.get("read_messages"))
                 if decision and current.autonomous:
                     from cubeplex.services.orchestration.limits import allow_decision
@@ -280,7 +285,11 @@ async def _prompt(
         )
         await agent.session.load_checkpoint()
         request: ExecutionRequest
-        if answer:
+        if repairing:
+            from cubeplex.services.tool_job_recovery import repair_receipts
+
+            request = await repair_receipts(cp, attempt, tools)
+        elif answer:
             pending = await cp.load_pending_request(attempt.session_id)
             if (
                 not pending
@@ -382,7 +391,7 @@ async def execute_step(lease: ExecutionLease) -> None:
             await repo.finish_stopped(lease)
             return
         answer = await resume_answer(db, attempt)
-        resuming = False
+        resuming = bool(attempt.intent.get("submission_repair"))
         if "external_operation" in attempt.intent:
             from cubeplex.services.agent_adapters.execution import operation
 
