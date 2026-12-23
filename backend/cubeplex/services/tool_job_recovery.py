@@ -1,5 +1,6 @@
 """Repair a missing start receipt only at a provable, complete tool boundary."""
 
+import json
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -18,7 +19,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
 from cubeplex.agents.checkpointer import shared_checkpointer
-from cubeplex.models import ExecutionAttempt, ToolJobEvent
+from cubeplex.credentials.encryption import EncryptionBackend
+from cubeplex.models import ExecutionAttempt, ToolJob, ToolJobEvent
 from cubeplex.models.steering_message import SteeringMessage, SteeringMessageState
 from cubeplex.repositories.steering_message import SteeringMessageRepository
 from cubeplex.repositories.tool_job import ToolJobRepository
@@ -50,6 +52,29 @@ def missing_calls(messages: list[Message], run_id: str) -> list[ToolCall]:
         missing = [c for c in calls if c.id not in results]
         return missing if all(c.name == "start_tool_job" for c in missing) else []
     return []
+
+
+async def restore_pending_bindings(
+    db: AsyncSession, attempt: ExecutionAttempt, messages: list[Message], backend: EncryptionBackend
+) -> None:
+    """Only the unfinished batch needs arguments for approval or receipt repair."""
+    for call in missing_calls(messages, attempt.run_id):
+        job = await db.scalar(
+            select(ToolJob).filter_by(
+                org_id=attempt.org_id,
+                workspace_id=attempt.workspace_id,
+                attempt_id=attempt.id,
+                run_id=attempt.run_id,
+                session_id=attempt.session_id,
+                tool_call_id=call.id,
+            )
+        )
+        if not job or call.arguments != {"descriptor_hash": job.descriptor_hash}:
+            raise PermissionError("Submission changed")
+        descriptor = json.loads(await backend.decrypt(job.binding_ciphertext))["descriptor"]
+        if fingerprint(descriptor) != job.descriptor_hash:
+            raise PermissionError("Submission changed")
+        call.arguments = descriptor
 
 
 async def plan_repair(db: AsyncSession, attempt: ExecutionAttempt, actor: str) -> bool:
@@ -92,11 +117,7 @@ async def plan_repair(db: AsyncSession, attempt: ExecutionAttempt, actor: str) -
         job = jobs.get(call.id)
         if not job or job.deadline_at <= datetime.now(UTC):
             return False
-        try:
-            args = StartToolJob.model_validate(call.arguments)
-        except ValueError:
-            return False
-        if job.descriptor_hash != fingerprint(args.model_dump(mode="json", by_alias=True)):
+        if call.arguments != {"descriptor_hash": job.descriptor_hash}:
             return False
         ids.append(call.id)
     attempt.intent = {**attempt.intent, _KIND: ids}
@@ -112,6 +133,8 @@ async def repair_receipts(
     wait = await cp.load_host_wait(thread, run)
     if not wait:
         data = await cp.load(thread)
+        if not data or not data.messages:
+            raise PermissionError("Missing submission checkpoint")
         tail = data.messages[-1]
         if not (
             isinstance(tail, ToolResultMessage)

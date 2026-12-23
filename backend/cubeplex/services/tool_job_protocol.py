@@ -240,12 +240,18 @@ def preflight(
 
 
 def mcp_data(raw: Data, schema: Data | None = None) -> Data:
-    if raw.get("isError"):
+    if raw.get("isError", False) is not False:
         raise ValueError("MCP operation failed")
     data = raw.get("structuredContent")
-    if data is None:
+    if "structuredContent" not in raw:
         blocks = raw.get("content", [])
-        if len(blocks) != 1 or blocks[0].get("type") != "text":
+        if (
+            not isinstance(blocks, list)
+            or len(blocks) != 1
+            or not isinstance(blocks[0], dict)
+            or blocks[0].get("type") != "text"
+            or not isinstance(blocks[0].get("text"), str)
+        ):
             raise ValueError("Expected one JSON result")
         data = json.loads(blocks[0]["text"])
     if not isinstance(data, dict):

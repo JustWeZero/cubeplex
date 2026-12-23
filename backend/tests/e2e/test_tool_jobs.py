@@ -40,6 +40,11 @@ async def setup_worker(
     deferred: bool,
     keyed: bool = False,
     delegated: bool = False,
+    *,
+    url: str = "https://ops.invalid/mcp",
+    catalog: list[dict[str, Any]] | None = None,
+    permissions: dict[str, str] | None = None,
+    goal: str = "collect",
 ) -> tuple[str, str, list[str], dict[str, Any], str]:
     (admin, ws, _), (member, _, actor) = four_layer_admin_and_member
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
@@ -77,7 +82,6 @@ async def setup_worker(
         workspace = await db.get(Workspace, ws)
         assert workspace
         org = workspace.org_id
-        url = "https://ops.invalid/mcp"
         template = MCPConnectorTemplate(
             slug="ops" + org,
             name="ops",
@@ -101,7 +105,7 @@ async def setup_worker(
             server_url_hash="ops",
             transport="streamable_http",
             default_credential_policy="none",
-            tools_cache=cache,
+            tools_cache=catalog or cache,
         )
         db.add(connector)
         await db.flush()
@@ -114,7 +118,9 @@ async def setup_worker(
                 enablement_source="admin",
             )
         )
-    names = ["ops__" + name for name in operations]
+    names = ["ops__" + name for name in (permissions or operations)]
+    if catalog:
+        assert permissions and set(permissions) == {tool["name"] for tool in catalog}
     draft = {"name": "Collector", "system_prompt": "Collect", "model_id": "pro", "tools": names}
     worker = (await admin.post(base + "/agents", json=draft)).json()["id"]
     path = f"{base}/agents/{worker}"
@@ -130,7 +136,9 @@ async def setup_worker(
             "system_prompt": "Work",
             "model": model,
             "worker_ids": [worker],
-            "risk_rules": {
+            "risk_rules": {f"{worker}/ops__{name}": rule for name, rule in permissions.items()}
+            if permissions
+            else {
                 f"{worker}/{names[0]}": "allow",
                 f"{worker}/{names[1]}": "read",
                 f"{worker}/{names[2]}": "read",
@@ -143,7 +151,7 @@ async def setup_worker(
     sent = await member.post(
         base + f"/conversations/{conv.json()['id']}/messages",
         json={
-            "content": "collect",
+            "content": goal,
             "client_message_id": "start",
             **({} if delegated else {"agent_id": worker}),
         },
@@ -156,6 +164,8 @@ async def setup_worker(
         )
         assert sent.is_success, sent.text
     attempt = sent.json()["attempt_id"]
+    if catalog:
+        return attempt, actor, names, {}, connector.id
     descriptor = {
         "version": 1,
         "submit": {"tool": names[0], "args": {"source": "A"}, "remote_id": "/" + ticket},
@@ -325,6 +335,7 @@ async def test_worker_submission(
             async with shared_checkpointer() as cp:
                 history = await cp.load(current.session_id)
                 assert history
+                assert all('"remote_id"' not in m.model_dump_json() for m in history.messages)
                 notices = [m for m in history.messages if m.metadata.get("input_id") == event.id]
                 assert [m.id for m in notices] == [event.checkpoint_message_id]
                 assert notices[0].metadata["synthetic"] is True

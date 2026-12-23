@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
@@ -12,6 +13,7 @@ import httpx
 import pytest
 from cubeloop.hitl import CheckpointedChannel, ask_user_tool
 from redis.asyncio import Redis
+from sqlmodel import select
 
 from cubeplex.agents.checkpointer import shared_checkpointer
 from cubeplex.config import config
@@ -19,8 +21,10 @@ from cubeplex.credentials.encryption import FernetBackend
 from cubeplex.credentials.keys import parse_vault_keys
 from cubeplex.models import ExecutionAttempt, ToolJob
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
+from cubeplex.services.mcp_discovery import _list_raw_mcp_tools, _tool_to_dict
 from cubeplex.services.tool_job_monitor import observe_one
 from cubeplex.workers.role_tools import role_inputs
+from cubeplex.workers.step import execute_step
 from tests.e2e.test_supervisor_delivery import Clients, Sessions, call, claim
 from tests.e2e.test_tool_jobs import chat_endpoint as chat_endpoint
 from tests.e2e.test_tool_jobs import model as model
@@ -137,3 +141,75 @@ async def test_download(
             job.revision += 1
         assert "error" in await call(read, job_id=job_id, cursor=cursor)
         assert len(calls) == 3
+
+
+@pytest.mark.real_llm
+@pytest.mark.skipif(
+    os.getenv("CUBEPLEX_E2E_LLM_API_KEY", "") in ("", "dummy")
+    or not all(
+        os.getenv("CUBEPLEX_E2E_JOB_" + key)
+        for key in ("MCP_URL", "PERMISSIONS", "GOAL", "EXPECTED")
+    ),
+    reason="Needs live model credentials and an authorized external job sandbox "
+    "(CUBEPLEX_E2E_JOB_MCP_URL, PERMISSIONS, GOAL, EXPECTED)",
+)
+async def test_live_agent_composes_external_operations(
+    four_layer_admin_and_member: Clients,
+    session_factory: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+    model: dict[str, str],
+) -> None:
+    """Use a sandbox accepting CubePlex user tokens and exposing public tool descriptions.
+
+    PERMISSIONS is a JSON object from external tool names to approved risk rules.
+    GOAL is a business request. EXPECTED is a value in the report, withheld from the model.
+    """
+    url = os.environ["CUBEPLEX_E2E_JOB_MCP_URL"]
+    rules = json.loads(os.environ["CUBEPLEX_E2E_JOB_PERMISSIONS"])
+    assert set(rules.values()) == {"allow", "read"}
+    discovered = await _list_raw_mcp_tools(
+        url, headers=None, timeout=30, transport="streamable_http"
+    )
+    catalog = [_tool_to_dict(t) for t in discovered.tools if t.name in rules]
+    assert len(catalog) >= 3
+    goal = os.environ["CUBEPLEX_E2E_JOB_GOAL"]
+    expected = os.environ["CUBEPLEX_E2E_JOB_EXPECTED"]
+    assert expected not in goal
+    attempt, *_ = await setup_worker(
+        four_layer_admin_and_member,
+        session_factory,
+        monkeypatch,
+        model,
+        False,
+        url=url,
+        catalog=catalog,
+        permissions=rules,
+        goal=goal + " Use start_tool_job once. Choose the separate result tool from "
+        "the catalog, wait without polling and report the downloaded answer.",
+    )
+    backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
+    async with (
+        asyncio.timeout(300),
+        httpx.AsyncClient() as http,
+        Redis.from_url(config.redis.url) as redis,
+    ):
+        await execute_step(await claim(session_factory, attempt))
+        while True:
+            async with session_factory() as db:
+                run = await db.get(ExecutionAttempt, attempt)
+                job = (await db.execute(select(ToolJob).filter_by(attempt_id=attempt))).scalar_one()
+                assert run and run.status in {"waiting", "queued", "completed"}
+            if run.status == "completed":
+                break
+            if run.status == "queued":
+                await execute_step(await claim(session_factory, attempt))
+            elif not await observe_one(backend, http, redis, job_id=job.id):
+                await asyncio.sleep(0.25)
+    binding = json.loads(await backend.decrypt(job.binding_ciphertext))["descriptor"]
+    assert len({binding[k]["tool"] for k in ("submit", "observe", "result")}) == 3
+    assert job.read_revision == job.revision and job.result_ref
+    assert job.observation_ciphertext
+    assert expected in str(json.loads(await backend.decrypt(job.observation_ciphertext)))
+    async with shared_checkpointer() as cp:
+        history = await cp.load(run.session_id)
+        assert history and expected in history.messages[-1].model_dump_json()

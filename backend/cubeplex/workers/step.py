@@ -62,7 +62,10 @@ from cubeplex.workers.role_tools import live_tools, role_inputs
 class LeasedCheckpointer:
     """Hold the attempt row across each checkpoint operation, never across model calls."""
 
-    def __init__(self, cp: PostgresCheckpointer, lease: ExecutionLease):
+    def __init__(
+        self, cp: PostgresCheckpointer, lease: ExecutionLease, restore: FernetBackend | None = None
+    ):
+        self.restore = restore
         self.cp = cp
         self.lease = lease
 
@@ -73,6 +76,18 @@ class LeasedCheckpointer:
             if not await ExecutionAttemptRepository(db).lock_owned(self.lease):
                 raise RuntimeError("Lost execution lease before checkpoint")
             return await operation(*args, **kwargs)
+
+    async def load(self, thread_id: str) -> CheckpointData | None:
+        from cubeplex.services.tool_job_recovery import restore_pending_bindings
+
+        async with async_session_maker.begin() as db:
+            current = await ExecutionAttemptRepository(db).lock_owned(self.lease)
+            if not current or current.session_id != thread_id:
+                raise RuntimeError("Lost execution lease before checkpoint")
+            data = await self.cp.load(thread_id)
+            if data and self.restore:
+                await restore_pending_bindings(db, current, data.messages, self.restore)
+            return data
 
     async def append(self, thread_id: str, messages: list[Message]) -> None:
         saved = [replay_message(message) for message in messages]
@@ -240,7 +255,9 @@ async def _prompt(
             ),
             reasoning=execution.reasoning,
         )
-        cp = LeasedCheckpointer(shared, lease)
+        cp = LeasedCheckpointer(
+            shared, lease, backend if answer or attempt.intent.get("submission_repair") else None
+        )
         channel = CheckpointedChannel(
             checkpointer=cp,
             thread_id=attempt.session_id,

@@ -100,3 +100,35 @@ def test_backoff_respects_provider_deadline_and_reduces_failure_traffic() -> Non
     assert delay(1, 0, 60) == 60
     assert delay(1, 0, 0) < delay(2, 0, 0) < delay(3, 0, 0)
     assert delay(1, 1, 0) < delay(1, 2, 0) < delay(1, 5, 0) == 300
+
+
+async def test_page_cannot_move_between_jobs_workspaces_or_versions() -> None:
+    from cryptography.fernet import Fernet
+
+    from cubeplex.credentials.encryption import FernetBackend
+    from cubeplex.models import ToolJob
+    from cubeplex.services.tool_job_results import page
+
+    backend = FernetBackend([Fernet.generate_key()])
+    job = ToolJob(id="job1", workspace_id="ws1", org_id="org1", revision=2)
+    content = {"evidence": "x" * 10000}
+    cursor = (await page(job, content, None, backend))["next_cursor"]
+    for change in ({"workspace_id": "ws2"}, {"id": "job2"}, {"revision": 3}):
+        other = job.model_copy(update=change)
+        assert await page(other, content, cursor, backend) == {"error": "invalid_cursor"}
+
+
+def test_invalid_structured_data_never_falls_back_to_success_text() -> None:
+    from cubeplex.services.tool_job_protocol import mcp_data
+
+    valid = {"content": [{"type": "text", "text": '{"report":"looks valid"}'}]}
+    schema = {
+        "type": "object",
+        "required": ["report"],
+        "properties": {"report": {"type": "string"}},
+    }
+    with pytest.raises(ValueError):
+        mcp_data({**valid, "isError": 0}, schema)
+    for broken in (None, [], {"report": False}, {"other": 1}):
+        with pytest.raises(ValueError):
+            mcp_data({**valid, "structuredContent": broken}, schema)
