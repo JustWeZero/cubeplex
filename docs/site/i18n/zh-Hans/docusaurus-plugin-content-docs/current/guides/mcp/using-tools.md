@@ -65,6 +65,18 @@ Worker 通过 `read_tool_job` 读取内联结果，或调用独立的只读工�
 
 即使等待数天，也不消耗主动执行时间。自主目标同样如此。每项作业都有独立期限。某项作业到期时，Worker 可以处理该次超时，其他作业继续跟踪。主动执行时间耗尽时，任务会因执行超时停止。
 
+### 可信连接器回调
+
+当提交工具和状态工具使用同一连接器时，运维人员可以在所有后端进程的密钥配置 `tool_jobs.callbacks` 列表中添加一项。将 `connector_id` 设为已安装的连接器 ID，将 `secret` 设为仅与该服务共享、至少 32 个字符的独立随机密钥。`authoritative` 默认为 false，回调只会提前触发状态查询。仅当服务能提供权威的状态工具响应时才设为 true。Worker 和事件均不能指定验证地址。
+
+提交请求会携带 `X-Cubeplex-Job-Id`。受理后，通过 HTTPS 向 `/api/v1/tool-jobs/callback` POST 不超过 1 MiB 的 JSON。使用 UTF-8 密钥对请求体原始字节计算 HMAC-SHA256，将小写十六进制结果放入 `X-Cubeplex-Signature`。
+
+```json
+{"connector_id":"<连接器 ID>","job_id":"<请求头的值>","remote_id":"ticket-9","event_id":1,"timestamp":1798000000,"observation":{"phase":"done","data":"report"}}
+```
+
+远端编号应与原始回执的值和类型一致。每个作业使用严格递增的正整数事件编号，时间戳使用当前 Unix 秒数（误差不超过五分钟）。重试时使用相同的签名字节。HTTP 204 表示已处理。若受理记录尚未提交，请在受理后重试。仅发送提示时省略 `observation`。通过授权校验的权威终态可立即恢复 Worker。即使回调丢失，系统仍会每五分钟兜底查询一次，并遵守服务限速。其他连接器继续常规轮询。
+
 ### 提交中断
 
 * `prepared` 表示请求尚未发出。Worker 重新核对原参数、权限和审批后，可以继续提交。

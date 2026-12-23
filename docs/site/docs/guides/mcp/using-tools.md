@@ -65,6 +65,18 @@ If the service restarts, CubePlex continues tracking each accepted job by its sa
 
 Waiting for days uses no active execution time, including for autonomous goals. Each job has its own deadline. When one expires, the Worker can handle the timeout while other jobs continue. If the active execution budget runs out, the task stops with an execution timeout.
 
+### Trusted connector callbacks
+
+When submission and status use the same connector, an operator can enable callbacks by adding an entry to `tool_jobs.callbacks` in the backend secret settings for all processes. Set `connector_id` to the installed connector ID and `secret` to a unique random string of at least 32 characters shared only with that service. Leave `authoritative` false to trigger an early status check. Set it to true only if the service can supply the authoritative status tool response. Neither the Worker nor the event can choose a verification URL.
+
+The submit request carries `X-Cubeplex-Job-Id`. After acceptance, POST JSON over HTTPS to `/api/v1/tool-jobs/callback` (up to 1 MiB). Set `X-Cubeplex-Signature` to the lowercase hexadecimal HMAC-SHA256 of the exact body bytes using the UTF-8 secret.
+
+```json
+{"connector_id":"<connector ID>","job_id":"<header value>","remote_id":"ticket-9","event_id":1,"timestamp":1798000000,"observation":{"phase":"done","data":"report"}}
+```
+
+Use the original receipt ID with its original type, a strictly increasing positive event number per job and the current Unix time in seconds (within five minutes). Retry with the same signed bytes. HTTP 204 acknowledges processing. If submission has yet to commit, retry after acceptance. Omit `observation` for a hint. An authorized terminal observation can resume the Worker immediately. A missing callback leaves a fallback check every five minutes, subject to service limits. Other connectors keep normal polling.
+
 ### Interrupted submissions
 
 * `prepared` means the request has not been sent. The Worker can send it after checking the original arguments, permissions and approval again.

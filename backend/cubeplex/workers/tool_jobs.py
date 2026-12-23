@@ -21,7 +21,7 @@ from cubeplex.models import ExecutionAttempt, ToolJob
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
 from cubeplex.repositories.tool_job import ToolJobRepository
 from cubeplex.services.agent_adapters.registry import fingerprint
-from cubeplex.services.tool_job_access import Catalog, authorize, call_once
+from cubeplex.services.tool_job_access import Catalog, authorize, call_once, callback_connector
 from cubeplex.services.tool_job_monitor import record as record_observation
 from cubeplex.services.tool_job_protocol import (
     Data,
@@ -83,13 +83,13 @@ def validate_receipt(args: StartToolJob, catalog: Catalog, data: Data) -> None:
     validate_data(query, catalog.schemas[args.observe.tool].get("input_schema"))
 
 
-def record(row: ToolJob, receipt: bytes | None, state: str) -> None:
+def record(row: ToolJob, receipt: bytes | None, state: str, callback: str | None) -> None:
     row.receipt_ciphertext = receipt
     row.state = state
     row.revision += 1
     row.updated_at = datetime.now(UTC)
     if state == "tracking":
-        row.next_check_at = row.updated_at + timedelta(seconds=2)
+        row.next_check_at = row.updated_at + timedelta(seconds=300 if callback else 2)
 
 
 def job_tools(
@@ -140,7 +140,7 @@ def job_tools(
             ):
                 raise PermissionError("Binding changed")
             if row.state == "needs_review" and row.revision == job.revision:
-                record(row, receipt, "tracking")
+                record(row, receipt, "tracking", callback_connector(args, latest))
             return snapshot(row)
 
     async def start(tool_call_id: str, args: StartToolJob, **kwargs: Any) -> AgentToolResult:
@@ -161,10 +161,9 @@ def job_tools(
                 if row:
                     if row.descriptor_hash != digest:
                         return response({"error": "call_conflict"})
-                    if (
-                        row.goal_revision != catalog.goal_revision
-                        or json.loads(await backend.decrypt(row.binding_ciphertext)) != binding
-                    ):
+                    stored = json.loads(await backend.decrypt(row.binding_ciphertext))
+                    stored.pop("last_callback", None)
+                    if row.goal_revision != catalog.goal_revision or stored != binding:
                         raise PermissionError("Binding changed")
                     if row.state != "prepared" and not (
                         repair and row.state == "needs_review" and not row.receipt_ciphertext
@@ -216,9 +215,19 @@ def job_tools(
         except ValueError as exc:
             return response({"error": "contract_incomplete", "reason": str(exc)})
 
+        callback = callback_connector(args, latest)
         receipt = None
         try:
-            raw = await call_once(latest, submit.tool, values, actor, backend, http, redis)
+            raw = await call_once(
+                latest,
+                submit.tool,
+                values,
+                actor,
+                backend,
+                http,
+                redis,
+                callback_job=row.id if callback else None,
+            )
             data = mcp_data(raw)
             receipt = await backend.encrypt(json.dumps(data).encode())
             validate_receipt(args, latest, data)
@@ -236,7 +245,7 @@ def job_tools(
             ):
                 raise PermissionError("Binding changed")
             if row.state == "submitting":
-                record(row, receipt, state)
+                record(row, receipt, state, callback)
         if row.state == "needs_review":
             return await reconcile(row, args, current)
         return snapshot(row)

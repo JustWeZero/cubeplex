@@ -10,6 +10,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cubeplex.agents.actions.capabilities.conversation_history import authorized_instance
+from cubeplex.config import config
 from cubeplex.credentials.dependencies import build_credential_service
 from cubeplex.credentials.encryption import EncryptionBackend
 from cubeplex.db.engine import async_session_maker
@@ -177,6 +178,24 @@ async def bound_catalog(
     return job, catalog
 
 
+def callback_policy(connector: str) -> Data | None:
+    for policy in config.get("tool_jobs.callbacks", []):
+        if isinstance(policy, dict) and policy.get("connector_id") == connector:
+            secret = policy.get("secret")
+            if isinstance(secret, str) and len(secret) >= 32:
+                return policy
+    return None
+
+
+def callback_connector(job: StartToolJob, catalog: Catalog) -> str | None:
+    connector = catalog.connectors[job.submit.tool].connector_id
+    if connector == catalog.connectors[job.observe.tool].connector_id and callback_policy(
+        connector
+    ):
+        return connector
+    return None
+
+
 async def call_once(
     catalog: Catalog,
     name: str,
@@ -185,6 +204,8 @@ async def call_once(
     backend: EncryptionBackend,
     http: httpx.AsyncClient,
     redis: Redis,
+    *,
+    callback_job: str | None = None,
 ) -> Data:
     """Use the original tool name and fresh credentials. Never retry a write on 401."""
     spec = catalog.connectors[name]
@@ -212,6 +233,8 @@ async def call_once(
     if not auth:
         raise PermissionError("Missing connector credential")
     headers, url = auth
+    if callback_job:
+        headers = {**headers, "X-Cubeplex-Job-Id": callback_job}
     async with asyncio.timeout(min(30, spec.timeout)):
         async with client.open_mcp_http_client(
             url,

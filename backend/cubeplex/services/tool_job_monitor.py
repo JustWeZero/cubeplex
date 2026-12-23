@@ -20,14 +20,14 @@ from cubeplex.config import config
 from cubeplex.credentials.encryption import EncryptionBackend, FernetBackend
 from cubeplex.credentials.keys import parse_vault_keys
 from cubeplex.db.engine import async_session_maker
-from cubeplex.models import ExecutionAttempt, ToolJob
+from cubeplex.models import ConversationExecutionAdmission, ExecutionAttempt, ToolJob
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
 from cubeplex.repositories.tool_job import ToolJobRepository, settle_job
 from cubeplex.services.conversation_execution import (
     ConversationExecutionService,
     ExecutionRevokedError,
 )
-from cubeplex.services.tool_job_access import Catalog, bound_catalog, call_once
+from cubeplex.services.tool_job_access import Catalog, bound_catalog, call_once, callback_connector
 from cubeplex.services.tool_job_protocol import Operation, StartToolJob, mcp_data, resolve_args
 from cubeplex.services.tool_job_results import download, download_args, expiring
 from cubeplex.services.worker_control import DISPATCH_WAKE, notify_worker
@@ -174,15 +174,41 @@ async def record(
             seconds = delay(row.monitor_epoch, row.failure_count, minimum)
             row.next_check_at = min(row.deadline_at, now + timedelta(seconds=seconds))
             return False
-        settle_job(db, row, state, now, suppressed=suppressed)
-        if state == "cancelled":
-            row.remote_cancel = "confirmed"
-        row.observation_ciphertext = observed
-        if downloaded:
-            row.result_ref = f"download:{row.revision}"
-        if admission:
-            await ExecutionAttemptRepository(db, clock=lambda: now).wake_jobs(attempt, admission)
+        await complete_observation(
+            db,
+            row,
+            attempt,
+            admission,
+            state,
+            observed,
+            now,
+            suppressed=suppressed,
+            downloaded=downloaded,
+        )
         return not suppressed
+
+
+async def complete_observation(
+    db: AsyncSession,
+    row: ToolJob,
+    attempt: ExecutionAttempt,
+    admission: ConversationExecutionAdmission | None,
+    state: str,
+    observed: bytes | None,
+    now: datetime,
+    *,
+    suppressed: bool = False,
+    downloaded: bool = False,
+) -> None:
+    """Both sources lock admission, attempt and the tracking revision before settling."""
+    settle_job(db, row, state, now, suppressed=suppressed)
+    if state == "cancelled":
+        row.remote_cancel = "confirmed"
+    row.observation_ciphertext = observed
+    if downloaded:
+        row.result_ref = f"download:{row.revision}"
+    if admission:
+        await ExecutionAttemptRepository(db, clock=lambda: now).wake_jobs(attempt, admission)
 
 
 def _utcnow() -> datetime:
@@ -251,14 +277,16 @@ async def observe_one(
             state = job.classify(data)
             if state in {"ready", "failed"}:
                 observed = await backend.encrypt(json.dumps(data).encode())
+            if state == "tracking" and callback_connector(job, catalog):
+                minimum = 300
             interval = data.get("retry_after")
             if (
                 isinstance(interval, (float, int))
                 and not isinstance(interval, bool)
                 and 0 < interval <= 604800
             ):
-                minimum = interval
-                await redis.set(key, row.id, ex=math.ceil(minimum))
+                minimum = max(minimum, interval)
+                await redis.set(key, row.id, ex=math.ceil(interval))
         if state == "ready" and isinstance(job.result, Operation):
             params = download_args(catalog, job.result, receipt, data)
             if row.observation_ciphertext or expiring(data) or expiring(receipt):
