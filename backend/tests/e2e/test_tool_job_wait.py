@@ -381,6 +381,9 @@ async def test_worker_wait(
     if timing == "committed":
         await add_instruction()
     now = datetime.now(UTC) + (timedelta(days=2) if orphan else timedelta())
+    if timing == "callback_lost":
+        # The monitor requeued the Worker at the simulated fallback time.
+        now += timedelta(minutes=5)
     if orphan or timing == "budget":
         async with session_factory.begin() as db:
             repo = ExecutionAttemptRepository(db, clock=lambda: now)
