@@ -20,13 +20,17 @@ def docker(*args: str) -> None:
     subprocess.run(["docker", *args], cwd=ROOT, check=True)
 
 
-def prepare(directory: Path) -> tuple[list[str], dict[str, str]]:
+def prepare(directory: Path, arch: str = "arm64") -> tuple[list[str], dict[str, str]]:
     compose: dict[str, Any] = json.loads(
         subprocess.check_output(
             ["docker", "compose", "config", "--no-path-resolution", "--format", "json"],
             cwd=ROOT,
         )
     )
+    if arch not in ("amd64", "arm64"):
+        raise ValueError(f"Unsupported architecture: {arch}")
+    compose["name"] = f"cubeplex-{arch}"
+    compose["networks"]["default"]["name"] = f"cubeplex-{arch}_default"
     templates = ROOT.parent / "config"
     sandbox = tomllib.loads((templates / "opensandbox.toml.example").read_text("utf-8"))
     runtime = (SANDBOX_IMAGE, sandbox["runtime"]["execd_image"], sandbox["egress"]["image"])
@@ -35,6 +39,8 @@ def prepare(directory: Path) -> tuple[list[str], dict[str, str]]:
     for name, service in compose["services"].items():
         if service["platform"] != PLATFORM:
             raise ValueError(f"Unexpected platform for {name}")
+        service["platform"] = f"linux/{arch}"
+        service["image"] = service["image"].replace("cubeplex-arm64-", f"cubeplex-{arch}-")
         service["pull_policy"] = "never"
         ref = service["image"]
         if service.pop("build", None):
@@ -70,12 +76,12 @@ def prepare(directory: Path) -> tuple[list[str], dict[str, str]]:
         shutil.copyfile(ROOT / file, directory / file)
     (directory / "compose.yaml").write_text(json.dumps(compose, indent=2) + "\n", "utf-8")
     images = sorted(local.union(pulls.values()))
-    (directory / "images.txt").write_text("\n".join(images) + "\n", "utf-8")
+    (directory / "images.txt").write_text("\n".join(images) + "\n", "utf-8", newline="\n")
     subprocess.run(["docker", "compose", "config", "-q"], cwd=directory, check=True)
     return builds, pulls
 
 
-def verify_archive(path: Path, images: list[str]) -> None:
+def verify_archive(path: Path, images: list[str], arch: str = "arm64") -> None:
     missing = set(images)
     with tarfile.open(path, "r:") as archive:
 
@@ -87,7 +93,7 @@ def verify_archive(path: Path, images: list[str]) -> None:
 
         for entry in read_json("manifest.json"):
             config = read_json(entry["Config"])
-            if (config["os"], config["architecture"]) != ("linux", "arm64"):
+            if (config["os"], config["architecture"]) != ("linux", arch):
                 raise ValueError(f"Unexpected image platform: {entry['RepoTags']}")
             for tag in entry["RepoTags"] or []:
                 missing.discard(tag.removeprefix("docker.io/").removeprefix("library/"))

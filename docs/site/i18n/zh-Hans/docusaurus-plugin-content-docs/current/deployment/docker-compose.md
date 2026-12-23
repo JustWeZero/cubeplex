@@ -11,6 +11,38 @@ Tempo + 可选 OpenSandbox）。它使用和 Kubernetes 部署模式完全相同
 编排方式不同。`scripts/up.sh` 会带上这两个文件，除非 `.env` 里
 `TEMPO_ENABLED=false`。
 
+## 在 Linux x86-64 服务器上离线部署
+
+联网构建机需要 Python 3.11+、Docker Engine 28+、Buildx 和 Compose。在仓库根目录执行以下命令，输出到仓库外的新路径。
+
+```bash
+python3 deploy/docker-compose/amd64/build.py ../cubeplex-amd64.tar
+```
+
+Windows 使用 Linux 容器模式，命令中的 `python3` 可换成 `python`。构建机需要访问镜像仓库、
+GitHub、Debian、PyPI、npm 和 Google Fonts。必要时把 `HTTPS_PROXY` 设置为构建容器可访问的代理。
+把 tar 路径替换为 `--plan ../preview` 可以只预览服务定义，不下载镜像。
+包内含 9 个 Linux amd64 镜像、部署脚本、配置模板及校验文件。
+部署使用银河麒麟 V10 x86-64 已安装的 Docker 28 和 Compose 2.40。将 tar 和同名的 `.sha256`
+文件一起复制到全新、可信的 x86-64 Linux 主机，预留至少 45 GiB 和业务数据空间。
+首次启动前限制 3000、8000 端口的访问。OpenSandbox 需要宿主机 Docker 套接字，请勿使用共享主机。
+
+```bash
+sha256sum -c cubeplex-amd64.tar.sha256
+tar xf cubeplex-amd64.tar
+cd cubeplex-amd64
+sha256sum -c SHA256SUMS
+sudo sh deploy.sh
+sudo cat state/.setup-key
+```
+
+脚本优先使用 `docker-compose`，未安装独立命令时使用 `docker compose`。
+部署脚本从本地导入镜像，禁止拉取，执行数据库迁移并等待服务就绪。
+访问 3000 端口，用私下读取的安装密钥创建首位管理员，随后删除密钥文件。备份时保留完整的 `state/`。
+远程访问地址和模型配置见下文。推理需要可访问的内网模型服务。包内不含模型权重、Tempo 和 Docling。
+异步工具默认关闭，配置好可信工具后可在 `state/config/app/config.production.local.yaml`
+中开启 `production.tool_jobs.enabled`。用 `sudo docker-compose up -d --no-build --pull never --force-recreate` 应用改动。
+
 ## 在 ARM64 单机上部署离线部署分支
 
 准备一台全新的 Linux ARM64 服务器，安装 Docker Engine、BuildKit 和支持 `include` 的

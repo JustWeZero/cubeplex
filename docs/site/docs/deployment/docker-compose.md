@@ -11,6 +11,45 @@ OpenSandbox) on a single host. It uses the same container images as the
 Kubernetes deployment mode — only the orchestration differs. `scripts/up.sh`
 passes both files unless `.env` has `TEMPO_ENABLED=false`.
 
+## Offline Linux x86-64 installation
+
+On a connected build machine with Python 3.11+, Docker Engine 28+, Buildx and
+Compose, run from the repository root. Write to a new path outside the checkout.
+
+```bash
+python3 deploy/docker-compose/amd64/build.py ../cubeplex-amd64.tar
+```
+
+On Windows use `python` in Linux container mode. The builder needs registry,
+GitHub, Debian, PyPI, npm and Google Fonts access. If needed, set `HTTPS_PROXY`
+to a proxy reachable from the build containers. Use `--plan ../preview` instead
+of the tar path to inspect the service definitions without downloading images.
+The package contains nine Linux amd64 images, setup scripts, configuration
+templates and checksums. It uses the existing Docker 28 and Compose 2.40
+installation on Kylin V10 x86-64. Copy both the tar file
+and its `.sha256` file to a fresh, trusted x86-64 Linux host. Reserve at least
+45 GiB plus space for application data. Restrict ports 3000 and 8000 before boot.
+OpenSandbox needs the host Docker socket. Do not install on a shared host.
+
+```bash
+sha256sum -c cubeplex-amd64.tar.sha256
+tar xf cubeplex-amd64.tar
+cd cubeplex-amd64
+sha256sum -c SHA256SUMS
+sudo sh deploy.sh
+sudo cat state/.setup-key
+```
+
+The script uses `docker-compose` when installed and otherwise uses `docker compose`.
+The deployment imports images without pulling, migrates the database and waits
+for readiness. Open port 3000 and use the private setup key to create the first
+owner, then delete the key file. Back up the complete `state/` directory.
+For remote URLs and model setup follow the settings below. Inference needs an
+accessible local model service. Weights, Tempo and Docling are excluded.
+Async tools default to off. Set `production.tool_jobs.enabled` in
+`state/config/app/config.production.local.yaml` after configuring trusted tools.
+Apply changes with `sudo docker-compose up -d --no-build --pull never --force-recreate`.
+
 ## ARM64 single host from the offline deployment branch
 
 Use a fresh Linux ARM64 host with Docker Engine, BuildKit, Docker Compose v2.20.3+
