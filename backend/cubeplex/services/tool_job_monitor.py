@@ -126,6 +126,13 @@ async def record(
         )
         if not row or not attempt or not row.lease_until or row.lease_until <= now:
             return False
+        if admission and (
+            admission.run_finished_at
+            or admission.actor_user_id != row.actor_user_id
+            or attempt.status not in {"running", "waiting", "queued"}
+        ):
+            admission = None
+            suppressed = True
         if admission:
             try:
                 if suppressed:

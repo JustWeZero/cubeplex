@@ -29,7 +29,18 @@ from tests.e2e.test_tool_jobs import setup_worker
 
 
 @pytest.mark.parametrize(
-    "mode", ["approve", "unsupported", "stop", "revoked", "claimed", "rebound", "queued", "worker"]
+    "mode",
+    [
+        "approve",
+        "unsupported",
+        "stop",
+        "revoked",
+        "claimed",
+        "rebound",
+        "queued",
+        "worker",
+        "replace",
+    ],
 )
 async def test_job_control(
     four_layer_admin_and_member: Clients,
@@ -40,7 +51,12 @@ async def test_job_control(
 ) -> None:
     (admin, ws, _), (member, _, _) = four_layer_admin_and_member
     aid, _, names, descriptor, connector = await setup_worker(
-        four_layer_admin_and_member, session_factory, monkeypatch, model, False
+        four_layer_admin_and_member,
+        session_factory,
+        monkeypatch,
+        model,
+        False,
+        autonomous=mode == "replace",
     )
     if mode in {"approve", "worker"}:
         descriptor["cancel"] = {
@@ -156,7 +172,23 @@ async def test_job_control(
     backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
     async with httpx.AsyncClient() as http, Redis.from_url(config.redis.url) as redis:
         assert await observe_one(backend, http, redis, job_id=ids[1])
-    if mode == "queued":
+    if mode == "replace":
+        task = (await member.get(base)).json()
+        root = f"/api/v1/ws/{ws}/tasks/{task['root_task_id']}"
+        previous = (await member.get(root)).json()
+        change = {
+            "client_message_id": uuid4().hex,
+            "goal_revision": previous["goal_revision"],
+            "attempt_id": previous["attempt_id"],
+            "kind": "change_goal",
+            "content": "Use another source",
+        }
+        updated = await member.post(root + "/inputs", json=change)
+        assert updated.is_success, updated.text
+        assert updated.json()["goal_revision"] == previous["goal_revision"] + 1
+        async with session_factory.begin() as db:
+            assert not await ExecutionAttemptRepository(db).reserve(attempt.queue)
+    elif mode == "queued":
         await revoke()
         async with session_factory.begin() as db:
             repo = ExecutionAttemptRepository(db)
