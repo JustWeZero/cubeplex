@@ -55,6 +55,8 @@ A failed job reports its failure. An unfamiliar status, an invalid result or a p
 
 When no independent work remains, the Worker can call `yield_for_jobs` or end its turn. Either way, a pending job keeps the task open. CubePlex saves the conversation and releases the execution slot for other sessions. When a result arrives, the same Worker resumes automatically with its remaining execution time, even if you closed the page. This also applies to a delegated Worker. You don’t need to resubmit the request or create another task.
 
+While the task is waiting for an external result, send an additional instruction to the same run with `POST /api/v1/ws/{ws}/conversations/{conversation_id}/steer` and the fields `run_id`, `steer_id` and `content`. Reuse the same `steer_id` when retrying the same instruction. The Worker resumes once and keeps tracking unfinished jobs. If a job succeeds or fails during a write approval, the approval stays open. Only your answer can authorize or decline the write. The Worker receives the saved status after the tool batch finishes.
+
 ### Interrupted submissions
 
 * `prepared` means the request has not been sent. The Worker can send it after checking the original arguments, permissions and approval again.
