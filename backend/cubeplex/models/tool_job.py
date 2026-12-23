@@ -43,6 +43,7 @@ class ToolJob(CubeplexBase, OrgScopedMixin, table=True):
     revision: int = 0
     next_check_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True)))
     deadline_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    remote_cancel: str | None = Field(default=None, max_length=24)
     monitor_epoch: int = 0
     lease_until: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True)))
     failure_count: int = 0

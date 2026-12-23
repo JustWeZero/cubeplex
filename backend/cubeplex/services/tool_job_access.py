@@ -25,6 +25,7 @@ from cubeplex.models import AgentTask, ExecutionAttempt, ToolJob
 from cubeplex.repositories.agent_role import RoleRepository
 from cubeplex.repositories.credential import CredentialRepository
 from cubeplex.repositories.mcp import MCPCredentialGrantRepository
+from cubeplex.services.agent_adapters.registry import fingerprint
 from cubeplex.services.agent_capabilities import tool_identities
 from cubeplex.services.tool_job_protocol import (
     Data,
@@ -104,7 +105,16 @@ async def authorize(
                 continue
             if current[name] != published[name]:
                 raise PermissionError("Connector or tool changed")
+            revisions = []
+            for credential_id in grants[name][2:4]:
+                if credential_id:
+                    credential = await CredentialRepository(db, org_id=org).get(credential_id)
+                    if not credential:
+                        raise PermissionError("Missing credential")
+                    revisions.append(credential.value_revision)
             catalog.tools[name] = {
+                "credential_revisions": revisions,
+                "headers_digest": fingerprint(spec.headers),
                 "connector_id": spec.connector_id,
                 "name": item["name"],
                 "identity": current[name],
@@ -119,6 +129,8 @@ async def authorize(
         rules = (await roles.revision(profile, revision)).snapshot.get("risk_rules", {})
         for name in names:
             rule = rules.get(f"{attempt.agent_id}/{name}")
+            if job.cancel and name == job.cancel.tool and rule in {"read", "draft"}:
+                raise PermissionError("Cancellation requires write authority")
             if rule == "deny":
                 raise PermissionError("Denied by tool policy")
             if name in reads and rule != "read":
@@ -136,11 +148,30 @@ async def authorize(
 
 
 async def bound_catalog(
-    db: AsyncSession, attempt: ExecutionAttempt, row: ToolJob, backend: EncryptionBackend
+    db: AsyncSession,
+    attempt: ExecutionAttempt,
+    row: ToolJob,
+    backend: EncryptionBackend,
+    *,
+    batch: dict[tuple[str, ...], Catalog] | None = None,
 ) -> tuple[StartToolJob, Catalog]:
     binding = json.loads(await backend.decrypt(row.binding_ciphertext))
     job = StartToolJob.model_validate(binding["descriptor"])
-    catalog = await authorize(db, attempt, row.actor_user_id, job)
+    # A single decision may depend on many jobs using the same published operations.
+    # Share the live grant lookup only within that decision, never across transactions.
+    key = (
+        job.submit.tool,
+        job.observe.tool,
+        job.result.tool if isinstance(job.result, Operation) else "",
+        job.cancel.tool if job.cancel else "",
+    )
+    if batch is not None and key in batch:
+        catalog = batch[key]
+        preflight(job, catalog.schemas, submit_args=catalog.submit_args(job, row.id))
+    else:
+        catalog = await authorize(db, attempt, row.actor_user_id, job)
+        if batch is not None:
+            batch[key] = catalog
     if catalog.tools != binding["tools"] or row.goal_revision != catalog.goal_revision:
         raise PermissionError("Binding changed")
     return job, catalog

@@ -2,7 +2,9 @@
 
 from datetime import datetime
 
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import col
 
 from cubeplex.models import ExecutionAttempt, ToolJob, ToolJobEvent
 from cubeplex.repositories.base import ScopedRepository
@@ -22,6 +24,29 @@ class ToolJobRepository(ScopedRepository[ToolJob]):
             admission_id=attempt.admission_id,
             conversation_id=attempt.conversation_id,
             task_id=attempt.task_id,
+        )
+
+    async def stop_all(self, now: datetime) -> None:
+        jobs = self.owner.with_only_columns(col(ToolJob.id))
+
+        await self.session.execute(
+            update(ToolJob)
+            .where(col(ToolJob.id).in_(jobs), col(ToolJob.state) == "tracking")
+            .values(
+                state="cancelled",
+                revision=col(ToolJob.revision) + 1,
+                updated_at=now,
+                next_check_at=None,
+                lease_until=None,
+                remote_cancel="not_requested",
+            )
+        )
+        await self.session.execute(
+            update(ToolJobEvent)
+            .where(
+                col(ToolJobEvent.job_id).in_(jobs), col(ToolJobEvent.delivery_state) == "pending"
+            )
+            .values(delivery_state="suppressed", updated_at=now)
         )
 
     async def by_call(self, call_id: str) -> ToolJob | None:

@@ -384,6 +384,13 @@ class ConversationExecutionService:
                 await self._stop_worker(admission, now)
                 await self._stop_locked_admission(admission, now=now)
 
+    async def stop_unauthorized_worker(
+        self, admission: ConversationExecutionAdmission, now: datetime
+    ) -> None:
+        """The caller already holds the live admission and attempt locks."""
+        admission.run_stop_requested_at = admission.run_stop_requested_at or now
+        await self._stop_worker(admission, now)
+
     async def _stop_worker(self, admission: ConversationExecutionAdmission, now: datetime) -> None:
         from cubeplex.streams.conversation_events import append_event
 
@@ -394,6 +401,9 @@ class ConversationExecutionService:
         )
         if not attempt or (admission.run_finished_at and attempt.status != "preparing"):
             return
+        from cubeplex.repositories.tool_job import ToolJobRepository
+
+        await ToolJobRepository(self.session, attempt, admission.actor_user_id).stop_all(now)
         if attempt.status in ("queued", "waiting", "blocked", "preparing", "reconciling"):
             from cubeplex.services.worker_approval import clear_pending
 
@@ -408,7 +418,7 @@ class ConversationExecutionService:
                 select(ExecutionDispatch)
                 .where(
                     col(ExecutionDispatch.attempt_id) == attempt.id,
-                    col(ExecutionDispatch.status).in_(("pending", "sending", "sent")),
+                    col(ExecutionDispatch.status).in_(("pending", "sending", "sent", "claimed")),
                 )
                 .with_for_update()
             ):

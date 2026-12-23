@@ -93,7 +93,11 @@ async def authorized_query(
         not attempt
         or attempt.status not in {"running", "waiting", "queued"}
         or admission.actor_user_id != row.actor_user_id
-        or not await ToolJobRepository(db, attempt, row.actor_user_id).owned(row.id)
+        or not await db.scalar(
+            ToolJobRepository(db, attempt, row.actor_user_id).owner.filter_by(
+                id=row.id, state=row.state, revision=row.revision, monitor_epoch=row.monitor_epoch
+            )
+        )
     ):
         raise PermissionError("Caller is no longer active")
     return await bound_catalog(db, attempt, row, backend)
@@ -111,15 +115,14 @@ async def record(
     downloaded: bool = False,
 ) -> bool:
     async with async_session_maker.begin() as db:
-        admission = None
-        if (state != "tracking" or claimed.deadline_at <= now) and not suppressed:
-            service = ConversationExecutionService(
-                db, org_id=claimed.org_id, workspace_id=claimed.workspace_id
-            )
-            try:
-                admission = await service.lock_live_admission(claimed.admission_id)
-            except (LookupError, ExecutionRevokedError):
-                suppressed = True
+        service = ConversationExecutionService(
+            db, org_id=claimed.org_id, workspace_id=claimed.workspace_id
+        )
+        try:
+            admission = await service.lock_live_admission(claimed.admission_id)
+        except (LookupError, ExecutionRevokedError):
+            admission = None
+            suppressed = True
         attempt = await db.get(ExecutionAttempt, claimed.attempt_id, with_for_update=True)
         row = await db.scalar(
             select(ToolJob)
@@ -135,6 +138,25 @@ async def record(
         )
         if not row or not attempt or not row.lease_until or row.lease_until <= now:
             return False
+        if admission and (
+            admission.run_finished_at
+            or admission.actor_user_id != row.actor_user_id
+            or attempt.status not in {"running", "waiting", "queued"}
+        ):
+            admission = None
+            suppressed = True
+        if admission:
+            try:
+                if suppressed:
+                    raise PermissionError
+                backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
+                await bound_catalog(db, attempt, row, backend)
+            except (PermissionError, ValueError, LookupError):
+                await service.stop_unauthorized_worker(admission, now)
+                return False
+        if suppressed:
+            state, observed, downloaded = "needs_review", None, False
+
         if row.state == "tracking" and row.deadline_at <= now and not suppressed:
             state, observed, downloaded = "expired", None, False
         row.updated_at = now
@@ -153,6 +175,8 @@ async def record(
             row.next_check_at = min(row.deadline_at, now + timedelta(seconds=seconds))
             return False
         settle_job(db, row, state, now, suppressed=suppressed)
+        if state == "cancelled":
+            row.remote_cancel = "confirmed"
         row.observation_ciphertext = observed
         if downloaded:
             row.result_ref = f"download:{row.revision}"

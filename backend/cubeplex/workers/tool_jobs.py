@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 from cubeloop.agent.types import AgentTool, AgentToolResult
+from cubeloop.hitl import CheckpointedChannel
 from cubeloop.providers.base import TextContent
 from pydantic import BaseModel, Field, RootModel
 from redis.asyncio import Redis
@@ -35,8 +36,11 @@ from cubeplex.services.tool_job_protocol import (
 from cubeplex.services.tool_job_results import download, download_args, page
 
 
-class ReadToolJob(Strict):
+class CancelToolJob(Strict):
     job_id: str
+
+
+class ReadToolJob(CancelToolJob):
     cursor: str | None = Field(default=None, max_length=1024)
 
 
@@ -97,11 +101,14 @@ def job_tools(
     redis: Redis,
     approve: Callable[[str, BaseModel, str], Awaitable[None]],
     grants: dict[str, tuple[str | None, ...]],
+    channel: CheckpointedChannel | None,
 ) -> list[AgentTool[Any]]:
     async def access(db: AsyncSession, job: StartToolJob) -> Catalog:
         current = await ExecutionAttemptRepository(db).lock_owned(lease)
         if not current or current.id != attempt.id:
             raise PermissionError("Worker lease lost")
+        if not current.intent.get("has_tool_jobs"):
+            current.intent = {**current.intent, "has_tool_jobs": True}
         catalog = await authorize(db, current, actor, job)
         for name, tool in catalog.tools.items():
             if tuple(tool["grant"]) != grants.get(name):
@@ -267,7 +274,9 @@ def job_tools(
                         {**info, "error": "needs_review", "reason": "Check provider records."}
                     )
                 if row.state in ("expired", "cancelled"):
-                    return response({**info, "reason": row.state})
+                    return response(
+                        {**info, "reason": row.state, "remote_cancel": row.remote_cancel}
+                    )
                 if row.state not in ("failed", "ready") or not row.observation_ciphertext:
                     return snapshot(row)
                 data = json.loads(await backend.decrypt(row.observation_ciphertext))
@@ -312,6 +321,18 @@ def job_tools(
                 )
             await record_observation(row, "ready", saved, datetime.now(UTC), downloaded=True)
 
+    async def cancel(tool_call_id: str, args: CancelToolJob, **kwargs: Any) -> AgentToolResult:
+        from cubeplex.services.tool_job_cancel import cancel_job
+
+        try:
+            return response(
+                await cancel_job(
+                    attempt, actor, args.job_id, backend, http, redis, lease=lease, channel=channel
+                )
+            )
+        except (PermissionError, ValueError, LookupError):
+            return response({"error": "cancellation_unavailable"})
+
     async def yield_jobs(tool_call_id: str, args: Strict, **kwargs: Any) -> AgentToolResult:
         async with async_session_maker() as db:
             active = await db.scalar(
@@ -337,6 +358,16 @@ def job_tools(
             ),
             parameters=StartToolJob,
             execute=start,
+            execution_mode="sequential",
+        ),
+        AgentTool(
+            name="cancel_tool_job",
+            description=(
+                "Stop tracking one pending job. If a cancel tool was bound, request cancellation "
+                "under its write policy. Only remote_cancel=confirmed proves the provider stopped."
+            ),
+            parameters=CancelToolJob,
+            execute=cancel,
             execution_mode="sequential",
         ),
         AgentTool(

@@ -2,6 +2,7 @@
 
 from typing import Annotated, Any
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
@@ -67,6 +68,37 @@ async def cancel_task(task_id: str, body: Control, ctx: Member) -> dict[str, Any
             raise HTTPException(409)
         await scope.cancel(task, attempt)
         return await scope.project(task, attempt)
+
+
+class JobControl(Control):
+    approval: str | None = Field(default=None, max_length=128)
+    local_only: bool = False
+
+
+@router.post("/{task_id}/jobs/{job_id}/cancel", responses=WRITE_ERRORS)
+async def cancel_tool_job(
+    task_id: str, job_id: str, body: JobControl, ctx: Member, request: Request
+) -> dict[str, Any]:
+    from cubeplex.services.tool_job_cancel import cancel_job
+
+    async with db.async_session_maker.begin() as session:
+        task, attempt = await TaskScope(session, ctx).load(task_id)
+        if task.goal_revision != body.goal_revision or attempt.id != body.attempt_id:
+            raise HTTPException(409)
+    try:
+        async with httpx.AsyncClient(timeout=30) as http:
+            return await cancel_job(
+                attempt,
+                ctx.user.id,
+                job_id,
+                request.app.state.encryption_backend,
+                http,
+                request.app.state.redis,
+                approval=body.approval,
+                local_only=body.local_only,
+            )
+    except (PermissionError, ValueError, LookupError) as exc:
+        raise HTTPException(404) from exc
 
 
 @router.post("/{task_id}/delegate", response_model=TaskOut, responses=QUEUE_ERRORS)

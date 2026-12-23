@@ -154,7 +154,7 @@ async def role_inputs(
         if name not in allowed:
             raise PermissionError("Unpublished tool")
         async with async_session_maker() as session:
-            if not await ExecutionAttemptRepository(session).lock_owned(lease):
+            if not await ExecutionAttemptRepository(session).lock_owned(lease, check_jobs=True):
                 raise PermissionError("Worker lease lost")
             await authorized_instance(session, attempt, user_id)
             live = await live_tools(session, attempt, user_id)
@@ -310,7 +310,9 @@ async def role_inputs(
     if config.get("tool_jobs.enabled") is True and not attempt.is_supervisor:
         from cubeplex.workers.tool_jobs import job_tools
 
-        tools.extend(job_tools(lease, attempt, user_id, backend, http, redis, approve, bindings))
+        tools.extend(
+            job_tools(lease, attempt, user_id, backend, http, redis, approve, bindings, channel)
+        )
     groups, _ = build_deferred_groups(
         specs=specs,
         all_specs=specs,
