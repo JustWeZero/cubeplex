@@ -20,7 +20,7 @@ from cubeplex.models import (
     ToolJobEvent,
 )
 from cubeplex.models.execution_attempt import ExecutionAttempt, ExecutionDispatch
-from cubeplex.repositories.tool_job import ToolJobRepository
+from cubeplex.repositories.tool_job import ToolJobRepository, settle_job
 from cubeplex.services.conversation_execution import (
     ConversationExecutionService,
     ExecutionRevokedError,
@@ -109,6 +109,29 @@ class ExecutionAttemptRepository:
 
             await finish_root(self.db, attempt)
 
+    async def _register_wait(
+        self,
+        attempt: ExecutionAttempt,
+        admission: ConversationExecutionAdmission,
+        host_wait: HostWait,
+        now: datetime,
+    ) -> None:
+        attempt.resume_pending = False
+        attempt.wait_kind = host_wait.kind
+        attempt.wait_version = host_wait.wait_version
+        attempt.checkpoint_token = host_wait.checkpoint_token
+        attempt.boundary_seq = host_wait.boundary_seq
+        attempt.remaining_active_ms = max(0, int((attempt.deadline - now).total_seconds() * 1000))
+        jobs = ToolJobRepository(self.db, attempt, admission.actor_user_id).owner
+        attempt.deadline = (
+            await self.db.scalar(
+                jobs.filter_by(state="tracking").with_only_columns(
+                    func.min(col(ToolJob.deadline_at))
+                )
+            )
+            or now
+        )
+
     async def wake_jobs(
         self, attempt: ExecutionAttempt, admission: ConversationExecutionAdmission
     ) -> bool:
@@ -130,16 +153,23 @@ class ExecutionAttemptRepository:
             if not task or task.cancelled or task.attempt_id != attempt.id:
                 return False
             jobs = jobs.filter_by(goal_revision=task.goal_revision)
+        now = self.clock()
+        if attempt.deadline <= now:
+            due = jobs.filter_by(state="tracking").where(col(ToolJob.deadline_at) <= now)
+            for row in await self.db.scalars(due.with_for_update()):
+                settle_job(self.db, row, "expired", now)
+            await self.db.flush()
         pending = jobs.join(ToolJobEvent, col(ToolJobEvent.job_id) == ToolJob.id).where(
             col(ToolJobEvent.attempt_id) == attempt.id,
             col(ToolJobEvent.delivery_state) == "pending",
             col(ToolJobEvent.revision) == ToolJob.revision,
         )
-        if not await self.db.scalar(pending.limit(1)) or not await permitted(
-            self.db, attempt, admission
-        ):
+        if (
+            attempt.remaining_active_ms != 0
+            and not attempt.intent.get("resumed_inputs")
+            and not await self.db.scalar(pending.limit(1))
+        ) or not await permitted(self.db, attempt, admission):
             return False
-        now = self.clock()
         delivery = await self.db.scalar(
             select(ExecutionDispatch)
             .filter_by(
@@ -151,7 +181,9 @@ class ExecutionAttemptRepository:
         )
         if not delivery:
             return False
-        if not await limits.requeue(self.db, attempt, now):
+        if (attempt.remaining_active_ms or 0) <= 0 or not await limits.requeue(
+            self.db, attempt, now
+        ):
             attempt.intent = {**attempt.intent, "pause_reason": "execution_timeout"}
             delivery.status = "expired"
             admission.run_finished_at = admission.run_terminal_at = now
@@ -189,13 +221,7 @@ class ExecutionAttemptRepository:
                     ("running", "queued", "waiting", "blocked", "preparing")
                 ),
                 col(ExecutionDispatch.status).in_(("pending", "sending", "sent", "claimed")),
-                (
-                    (col(ExecutionAttempt.deadline) <= now)
-                    & ~(
-                        (col(ExecutionAttempt.status) == "waiting")
-                        & col(ExecutionAttempt.wait_kind).is_not_distinct_from("tool_jobs")
-                    )
-                )
+                (col(ExecutionAttempt.deadline) <= now)
                 | (
                     (col(ExecutionAttempt.status) == "waiting")
                     & (col(ExecutionAttempt.wait_kind) == "tool_jobs")
@@ -224,8 +250,11 @@ class ExecutionAttemptRepository:
                 await self.wake_jobs(attempt, live)
                 continue
             # Conversation authority is locked before attempt rows on every writer path.
-            await self.db.get(
-                Conversation, attempt.conversation_id, with_for_update={"key_share": True}
+            conversation = await self.db.get(
+                Conversation,
+                attempt.conversation_id,
+                with_for_update={"key_share": True},
+                populate_existing=True,
             )
             await self.db.refresh(admission, with_for_update=True)
             await self.db.refresh(attempt, with_for_update=True)
@@ -238,10 +267,36 @@ class ExecutionAttemptRepository:
                 or (attempt.lease_until is not None and attempt.lease_until > now)
             ):
                 continue
+            if (
+                attempt.status == "running"
+                and conversation
+                and conversation.execution_generation == admission.execution_generation
+                and not conversation.execution_closed_at
+                and admission.run_started_at
+                and not admission.run_finished_at
+                and admission.run_start_token == attempt.id
+                and delivery.status == "claimed"
+                and delivery.expected_generation == admission.execution_generation
+                and not admission.run_stop_requested_at
+                and not admission.revoked_at
+                and await permitted(self.db, attempt, admission)
+            ):
+                from cubeplex.services.tool_job_recovery import recover_boundary
+
+                proof = await recover_boundary(self.db, attempt, admission.actor_user_id)
+                if proof:
+                    wait, stopped = proof
+                    limits.close(attempt, stopped)
+                    await self._register_wait(attempt, admission, wait, stopped)
+                    attempt.status = "waiting"
+                    attempt.lease_until = None
+                    await self._event(attempt, admission.actor_user_id)
+                    await self.wake_jobs(attempt, admission)
+                    continue
             expired = attempt.deadline <= now
             if attempt.status == "running" or expired:
                 limits.close(attempt, now)
-            if expired and attempt.intent.get("autonomous"):
+            if expired and (attempt.intent.get("autonomous") or attempt.wait_version):
                 reason = {
                     "waiting": "approval_timeout"
                     if "approval_remaining" in attempt.intent
@@ -596,20 +651,7 @@ class ExecutionAttemptRepository:
         if host_wait:
             if status != "waiting" or host_wait.kind != "tool_jobs":
                 raise ValueError("Unexpected host wait")
-            attempt.wait_kind = host_wait.kind
-            attempt.wait_version = host_wait.wait_version
-            attempt.checkpoint_token = host_wait.checkpoint_token
-            attempt.boundary_seq = host_wait.boundary_seq
-            attempt.remaining_active_ms = int((attempt.deadline - now).total_seconds() * 1000)
-            jobs = ToolJobRepository(self.db, attempt, admission.actor_user_id).owner
-            attempt.deadline = (
-                await self.db.scalar(
-                    jobs.filter_by(state="tracking").with_only_columns(
-                        func.min(col(ToolJob.deadline_at))
-                    )
-                )
-                or now
-            )
+            await self._register_wait(attempt, admission, host_wait, now)
         elif status == "waiting" and attempt.intent.get("autonomous"):
             attempt.deadline = now + timedelta(hours=24)
         if (
