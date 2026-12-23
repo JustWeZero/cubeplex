@@ -48,10 +48,10 @@ _LIVE_TOOLS = {"list_agents", "delegate_task", "read_task_inbox", "read_task_res
 def _saved_call(part: ToolCall) -> ToolCall:
     if part.name == "start_tool_job":
         from cubeplex.services.agent_adapters.registry import fingerprint
-        from cubeplex.services.tool_job_protocol import StartToolJob
+        from cubeplex.services.tool_job_protocol import JobRequest
 
         try:
-            descriptor = StartToolJob.model_validate(part.arguments)
+            descriptor = JobRequest.model_validate(part.arguments)
         except ValueError:
             return part.model_copy(update={"arguments": {}})
         digest = fingerprint(descriptor.model_dump(mode="json", by_alias=True))

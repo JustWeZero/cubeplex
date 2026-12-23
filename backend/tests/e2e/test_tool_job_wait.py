@@ -1,6 +1,7 @@
 """Resume only the caller, including when the result wins the wait registration race."""
 
 import asyncio
+import hmac
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -36,6 +37,10 @@ from tests.e2e.test_tool_jobs import setup_worker
     [
         "after",
         "drain",
+        "callback",
+        "callback_hint",
+        "callback_lost",
+        "callback_race",
         "between",
         "delegated",
         "orphan",
@@ -63,6 +68,16 @@ async def test_worker_wait(
         delegated=timing == "delegated",
         autonomous=approval,
     )
+    secret = uuid4().hex
+    if timing.startswith("callback"):
+        policy = {
+            "connector_id": connector_id,
+            "secret": secret,
+            "authoritative": timing != "callback_hint",
+        }
+        other_policy = {**policy, "connector_id": "another", "secret": uuid4().hex}
+        monkeypatch.setitem(config.tool_jobs, "callbacks", [policy, other_policy])
+    submitted = []
     calls: list[str] = []
     nonce = uuid4().hex
     job_id = ""
@@ -78,6 +93,7 @@ async def test_worker_wait(
 
     @asynccontextmanager
     async def connect(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        submitted.append(kwargs["headers"].get("X-Cubeplex-Job-Id"))
         yield SimpleNamespace(call_tool=remote)
 
     def respond(messages: Any, *args: Any, **kwargs: Any) -> Any:
@@ -148,7 +164,60 @@ async def test_worker_wait(
             2 if timing == "delegated" or approval else 1
         )
 
+    async def callback() -> None:
+        client = four_layer_admin_and_member[1][0]
+        path = "/api/v1/tool-jobs/callback"
+        now = datetime.now(UTC)
+        payload = {
+            "connector_id": connector_id,
+            "job_id": job_id,
+            "remote_id": "original",
+            "event_id": 1,
+            "timestamp": int(now.timestamp()),
+            "observation": {"phase": "done", "data": nonce},
+        }
+
+        async def send(key: str = secret, **changes: Any) -> int:
+            body = json.dumps({**payload, **changes}).encode()
+            signature = hmac.digest(key.encode(), body, "sha256").hex()
+            response = await client.post(
+                path, content=body, headers={"X-Cubeplex-Signature": signature}
+            )
+            return response.status_code
+
+        assert await send("forged") == 403
+        assert await send(timestamp=int(now.timestamp()) - 301) == 403
+        assert await send(other_policy["secret"], connector_id="another") == 403
+        assert await send(remote_id="other") == 403
+        assert await send(url="https://other.invalid") == 403
+        assert submitted == [job_id]
+        async with session_factory() as db:
+            job = await db.get(ToolJob, job_id)
+            assert job and job.next_check_at and job.next_check_at > now + timedelta(minutes=1)
+        fallback = job.next_check_at
+        backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
+        async with httpx.AsyncClient() as http, Redis.from_url(config.redis.url) as redis:
+            if timing == "callback_lost":
+                assert await observe_one(
+                    backend, http, redis, job_id=job_id, clock=lambda: fallback
+                )
+                return
+            poll = None
+            if timing == "callback_race":
+                poll = await tool_job_monitor.claim(job.next_check_at, job_id=job_id)
+                assert poll
+            assert await asyncio.gather(send(), send()) == [204, 204]
+            if poll:
+                assert not await tool_job_monitor.record(poll, "failed", None, datetime.now(UTC))
+            if timing == "callback_hint":
+                async with session_factory() as db:
+                    waiting_job = await db.get(ToolJob, job_id)
+                    assert waiting_job and waiting_job.state == "tracking"
+                assert await observe_one(backend, http, redis, job_id=job_id)
+
     async def complete() -> None:
+        if timing.startswith("callback"):
+            return await callback()
         async with session_factory.begin() as db:
             row = await db.get(ToolJob, job_id)
             assert row and row.state == "tracking"
@@ -339,6 +408,9 @@ async def test_worker_wait(
     if timing == "committed":
         await add_instruction()
     now = datetime.now(UTC) + (timedelta(days=2) if orphan else timedelta())
+    if timing == "callback_lost":
+        # The monitor requeued the Worker at the simulated fallback time.
+        now += timedelta(minutes=5)
     if orphan or timing == "budget":
         async with session_factory.begin() as db:
             repo = ExecutionAttemptRepository(db, clock=lambda: now)
@@ -430,7 +502,10 @@ async def test_worker_wait(
             assert injected and injected.state == "injected"
             winner = replacement
     await step.execute_step(winner)
-    assert calls == ["begin", "progress"] + (["consume"] if timing in ("approve", "drain") else [])
+    if timing in {"callback", "callback_race"}:
+        assert calls == ["begin"]
+    else:
+        assert calls == ["begin", "progress"] + (["consume"] if timing in ("approve", "drain") else [])
     assert turn == (5 if approval else 6 if timing == "drain" else 4)
     async with session_factory() as db:
         done = await db.get(ExecutionAttempt, attempt)

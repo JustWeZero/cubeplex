@@ -832,7 +832,9 @@ def create_app(
     app.include_router(conversation_search_router, prefix="/api/v1")
     from cubeplex.api.routes.v1.results import router as results_router
     from cubeplex.api.routes.v1.tasks import router as tasks_router
+    from cubeplex.api.routes.v1.tool_job_callback import router as tool_job_callback_router
 
+    app.include_router(tool_job_callback_router, prefix="/api/v1")
     app.include_router(results_router, prefix="/api/v1")
     app.include_router(tasks_router, prefix="/api/v1")
     app.include_router(conversations_router, prefix="/api/v1")

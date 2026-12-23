@@ -65,6 +65,24 @@ If the service restarts, CubePlex continues tracking each accepted job by its sa
 
 Waiting for days uses no active execution time, including for autonomous goals. Each job has its own deadline. When one expires, the Worker can handle the timeout while other jobs continue. If the active execution budget runs out, the task stops with an execution timeout.
 
+### Trusted connector callbacks
+
+When submission and status use the same connector, an operator can enable callbacks by adding an entry to `tool_jobs.callbacks` in the backend secret settings for all processes. Set `connector_id` to the installed connector ID and `secret` to a unique random string of at least 32 characters shared only with that service. Leave `authoritative` false to trigger an early status check. Set it to true only if the service can supply the authoritative status tool response. Neither the Worker nor the event can choose a verification URL.
+
+The submit request carries `X-Cubeplex-Job-Id`. After acceptance, POST JSON over HTTPS to `/api/v1/tool-jobs/callback` (up to 1 MiB). Set `X-Cubeplex-Signature` to the lowercase hexadecimal HMAC-SHA256 of the exact body bytes using the UTF-8 secret.
+
+```json
+{"connector_id":"<connector ID>","job_id":"<header value>","remote_id":"ticket-9","event_id":1,"timestamp":1798000000,"observation":{"phase":"done","data":"report"}}
+```
+
+Use the original receipt ID with its original type, a strictly increasing positive event number per job and the current Unix time in seconds (within five minutes). Retry with the same signed bytes. HTTP 204 acknowledges processing. If submission has yet to commit, retry after acceptance. Omit `observation` for a hint. An authorized terminal observation can resume the Worker immediately. A missing callback leaves a fallback check every five minutes, subject to service limits. Other connectors keep normal polling.
+
+### Track a job submitted through an ordinary tool
+
+When a direct MCP call succeeds with a JSON object, CubePlex stores an encrypted copy and returns a local `receipt_id`. If it represents a job, the Worker can call `start_tool_job` with `"mode":"attach"` and, for example, `"submit":{"receipt_id":"trcp-0123456789abcd","remote_id":"/ticket"}`. Keep the usual status and result bindings. Omit the submission tool and arguments. The pointer selects the ticket in the saved response.
+
+Only the original caller in the same run and goal revision can attach the receipt. CubePlex checks current permissions and the original tool and credential bindings. A remote ticket by itself cannot authorize tracking. Repeating the attachment returns the same handle without another submission. CubePlex checks status immediately when rate limits permit. Read a ready result with `read_tool_job`. If the result cannot be verified, check the provider before considering another submission.
+
 ### Follow a job on the task card
 
 The task stays **Running** while the Worker has other work. **Waiting for external results** needs no approval. Choose **Open side panel** to see active and ready counts, each local job ID, acceptance time when known, and its latest authorized status. Reloading restores the current view. Ready means the result is available to the Worker. The goal can still have work left. A timeout ends tracking without confirming the provider stopped. For an uncertain outcome, check the provider's records before submitting again.
