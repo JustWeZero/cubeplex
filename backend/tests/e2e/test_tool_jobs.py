@@ -408,6 +408,10 @@ async def test_worker_interruption(
             return faux_assistant_message(
                 faux_tool_call("start_tool_job", descriptor, id="new"), stop_reason="tool_use"
             )
+        if stage == "tracking" and len(decisions) == 3:
+            return faux_assistant_message(
+                faux_tool_call("read_tool_job", {"job_id": original.id}), stop_reason="tool_use"
+            )
         return faux_assistant_message("Done")
 
     def provider(*args: Any, **kwargs: Any) -> FauxProvider:
@@ -473,6 +477,7 @@ async def test_worker_interruption(
         job = await db.get(ToolJob, receipts[0]["job_id"])
         assert job and job.state == ("failed" if stage == "tracking" else expected)
         if stage == "tracking":
+            assert job.read_revision == job.revision
             assert receipts[0]["accepted"] and receipts[0]["result_pending"]
             assert any("tool_job.failed" in m.model_dump_json() for m in data.messages)
         assert bool(job.receipt_ciphertext) == (expected == "tracking")

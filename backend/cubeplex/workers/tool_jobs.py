@@ -285,7 +285,9 @@ def job_tools(
                 data = json.loads(await backend.decrypt(row.observation_ciphertext))
                 if row.state == "failed":
                     reason = data.get("reason") or pointer(data, job.observe.state)
-                    return response({**info, "reason": reason})
+                    result = response({**info, "reason": reason})
+                    result.details = {"job_id": row.id, "revision": row.revision}
+                    return result
                 op = job.result
                 if isinstance(op, InlineResult) or row.result_ref == f"download:{row.revision}":
                     value = pointer(data, op.pointer) if isinstance(op, InlineResult) else data

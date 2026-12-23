@@ -111,7 +111,7 @@ async def boundary(
             ref = result.details
             if isinstance(ref, dict) and isinstance(ref.get("job_id"), str):
                 row = await repo.owned(str(ref["job_id"]))
-                if row and row.revision == ref.get("revision") and row.state == "ready":
+                if row and row.revision == ref.get("revision") and row.state in ("ready", "failed"):
                     row.read_revision = row.revision
                     event = await db.scalar(
                         select(ToolJobEvent).filter_by(
@@ -132,7 +132,7 @@ async def boundary(
         ):
             jobs = (await db.scalars(repo.owner)).all()
             for job in jobs:
-                if job.state == "ready" and job.read_revision != job.revision:
+                if job.state in ("ready", "failed") and job.read_revision != job.revision:
                     await bound_catalog(db, attempt, job, backend)
                     reminders = attempt.intent.get("job_read_reminders", {})
                     count = reminders.get(job.id, 0)
@@ -143,7 +143,8 @@ async def boundary(
                         "job_read_reminders": {**reminders, job.id: count + 1},
                     }
                     message = synthetic_user_message(
-                        f"Result {job.id} has not been read. Call read_tool_job before finishing.",
+                        f"Job {job.id} ({job.state}) has not been read. Call read_tool_job "
+                        "before finishing. Report any failure explicitly.",
                         source="tool_job",
                     )
                     return (

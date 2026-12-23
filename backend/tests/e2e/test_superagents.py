@@ -14,7 +14,10 @@ A = "/api/v1/admin/superagents"
 
 @pytest.fixture
 async def model(chat_endpoint: str, four_layer_admin_and_member: Pair) -> dict[str, str]:
-    (admin, _, _), _ = four_layer_admin_and_member
+    return await verified_model(four_layer_admin_and_member[0][0], chat_endpoint)
+
+
+async def verified_model(admin: httpx.AsyncClient, chat_endpoint: str) -> dict[str, str]:
     path = "/api/v1/admin/providers"
     p = await admin.post(
         path,

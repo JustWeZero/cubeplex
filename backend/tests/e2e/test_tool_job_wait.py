@@ -101,11 +101,14 @@ async def test_worker_wait(
                 assert messages[-2].metadata["steer_id"]
             if timing == "deny":
                 assert "tool_job.failed" in messages[-1].content[0].text
-                return faux_assistant_message("Rejected")
-            assert "tool_job.ready" in messages[-1].content[0].text
+            else:
+                assert "tool_job.ready" in messages[-1].content[0].text
             assert job_id in messages[-1].content[0].text
             call = faux_tool_call("read_tool_job", {"job_id": job_id})
         else:
+            if timing == "deny":
+                assert json.loads(messages[-1].content[0].text)["reason"] == "failed"
+                return faux_assistant_message("Rejected")
             assert nonce in messages[-1].content[0].text
             return faux_assistant_message("Done " + nonce)
         return faux_assistant_message(call, stop_reason="tool_use")
@@ -387,7 +390,7 @@ async def test_worker_wait(
             winner = replacement
     await step.execute_step(winner)
     assert calls == ["begin", "progress"] + (["consume"] if timing == "approve" else [])
-    assert turn == (5 if timing == "approve" else 4)
+    assert turn == (5 if approval else 4)
     async with session_factory() as db:
         done = await db.get(ExecutionAttempt, attempt)
         assert done and done.status == "completed" and done.run_id == original.run_id
