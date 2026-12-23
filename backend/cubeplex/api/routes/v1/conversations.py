@@ -2849,12 +2849,12 @@ async def steer_active_run(
             SteeringMessageConflictError,
             SteeringMessageQueueFullError,
         )
-        from cubeplex.services.worker_control import notify_worker, steer_worker
+        from cubeplex.services.worker_control import DISPATCH_WAKE, notify_worker, steer_worker
 
         if not body.run_id:
             raise HTTPException(422, detail="Missing run_id")
         try:
-            state = await steer_worker(
+            state, queued = await steer_worker(
                 session,
                 org_id=ctx.org_id,
                 workspace_id=ctx.workspace_id,
@@ -2871,7 +2871,7 @@ async def steer_active_run(
             raise HTTPException(409, detail="Steering conflict") from exc
         except SteeringMessageQueueFullError as exc:
             raise HTTPException(429, detail="Steering queue full") from exc
-        await notify_worker(body.run_id)
+        await notify_worker(DISPATCH_WAKE if queued else body.run_id)
         return {"run_id": body.run_id, "steer_id": body.steer_id, "status": state}
 
     # Auto-join: steering a paused run also counts as participating.

@@ -19,7 +19,7 @@ from cubeplex.agents.checkpointer import shared_checkpointer
 from cubeplex.config import config
 from cubeplex.credentials.encryption import FernetBackend
 from cubeplex.credentials.keys import parse_vault_keys
-from cubeplex.models import AgentTask, ExecutionAttempt, ToolJob, ToolJobEvent
+from cubeplex.models import AgentTask, ExecutionAttempt, SteeringMessage, ToolJob, ToolJobEvent
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
 from cubeplex.services import tool_job_monitor
 from cubeplex.services.tool_job_monitor import observe_one
@@ -32,7 +32,18 @@ from tests.e2e.test_tool_jobs import setup_worker
 
 
 @pytest.mark.parametrize(
-    "timing", ["after", "between", "delegated", "orphan", "autonomous", "committed", "budget"]
+    "timing",
+    [
+        "after",
+        "between",
+        "delegated",
+        "orphan",
+        "autonomous",
+        "committed",
+        "budget",
+        "approve",
+        "deny",
+    ],
 )
 async def test_worker_wait(
     four_layer_admin_and_member: Clients,
@@ -41,13 +52,15 @@ async def test_worker_wait(
     model: dict[str, str],
     timing: str,
 ) -> None:
-    attempt, _, _, descriptor, _ = await setup_worker(
+    approval = timing in ("approve", "deny")
+    attempt, actor, _, descriptor, _ = await setup_worker(
         four_layer_admin_and_member,
         session_factory,
         monkeypatch,
         model,
         False,
         delegated=timing == "delegated",
+        autonomous=approval,
     )
     calls: list[str] = []
     nonce = uuid4().hex
@@ -58,7 +71,8 @@ async def test_worker_wait(
         if name == "progress":
             assert args == {"key": "original"}
         calls.append(name)
-        data = {"ticket": "original"} if name == "begin" else {"phase": "done", "data": nonce}
+        phase = "failed" if timing == "deny" else "done"
+        data = {"ticket": "original"} if name == "begin" else {"phase": phase, "data": nonce}
         return SimpleNamespace(structured_content=data, content=[])
 
     @asynccontextmanager
@@ -75,7 +89,19 @@ async def test_worker_wait(
             if timing != "delegated":
                 return faux_assistant_message("Work in progress")
             call = faux_tool_call("yield_for_jobs", {})
-        elif turn == 3:
+        elif approval and turn == 3:
+            assert messages[-1].content[0].text == "use the alternate destination"
+            assert messages[-1].metadata["steer_id"] and not messages[-1].metadata.get("synthetic")
+            call = faux_tool_call("ops__consume", {"value": "alternate"})
+        elif turn == (4 if approval else 3):
+            assert messages[-1].metadata["synthetic_source"] == "tool_job"
+            assert "steer_id" not in messages[-1].metadata
+            if timing in {"between", "committed"}:
+                assert messages[-2].content[0].text == "also report timing"
+                assert messages[-2].metadata["steer_id"]
+            if timing == "deny":
+                assert "tool_job.failed" in messages[-1].content[0].text
+                return faux_assistant_message("Rejected")
             assert "tool_job.ready" in messages[-1].content[0].text
             assert job_id in messages[-1].content[0].text
             call = faux_tool_call("read_tool_job", {"job_id": job_id})
@@ -106,7 +132,9 @@ async def test_worker_wait(
         assert original
         tasks = select(AgentTask).filter_by(conversation_id=original.conversation_id)
         ids = {t.id for t in await db.scalars(tasks)}
-        assert original.task_id in ids and len(ids) == (2 if timing == "delegated" else 1)
+        assert original.task_id in ids and len(ids) == (
+            2 if timing == "delegated" or approval else 1
+        )
 
     async def complete() -> None:
         async with session_factory.begin() as db:
@@ -116,6 +144,57 @@ async def test_worker_wait(
         backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
         async with httpx.AsyncClient() as http, Redis.from_url(config.redis.url) as redis:
             assert await observe_one(backend, http, redis, job_id=job_id)
+
+    async def steer_then_answer() -> None:
+        member, ws, _ = four_layer_admin_and_member[1]
+        path = f"/api/v1/ws/{ws}/conversations/{original.conversation_id}"
+        body = {
+            "run_id": original.run_id,
+            "steer_id": uuid4().hex,
+            "content": "use the alternate destination",
+        }
+        for _ in range(2):
+            sent = await member.post(path + "/steer", json=body)
+            assert sent.status_code == 202, sent.text
+        await step.execute_step(await claim(session_factory, attempt))
+        assert calls == ["begin"] and turn == 3
+        snapshot = (await member.get(path + "/bootstrap")).json()
+        (question,) = snapshot["pending_approvals"]
+        assert "alternate" in question["payload"]["questions"][0]["prompt"]
+        async with session_factory() as db:
+            job = await db.get(ToolJob, job_id)
+            assert job and job.state == "tracking"
+            steering = await db.scalar(select(SteeringMessage).filter_by(run_id=original.run_id))
+            assert steering and steering.state == "injected"
+        await complete()
+        snapshot = (await member.get(path + "/bootstrap")).json()
+        assert snapshot["pending_approvals"] == [question]
+        assert (await member.post(path + "/steer", json=body)).status_code == 409
+        async with session_factory() as db:
+            event = await db.scalar(select(ToolJobEvent).filter_by(job_id=job_id))
+            assert event and event.delivery_state == "pending"
+            paused = await db.get(ExecutionAttempt, attempt)
+            assert paused and paused.status == "waiting" and not paused.wait_kind
+            assert not await ExecutionAttemptRepository(db).reserve(paused.queue)
+        url = f"{path}/approvals/{question['approval_id']}/answers"
+        answer = {key: question[key] for key in ("question_id", "attempt_id", "version")}
+        answer["answers"] = {question["payload"]["questions"][0]["key"]: timing}
+        answer["answer_id"] = uuid4().hex
+        accepted = await member.post(url, json=answer)
+        assert accepted.is_success, accepted.text
+
+    async def add_instruction() -> None:
+        member, ws, _ = four_layer_admin_and_member[1]
+        path = f"/api/v1/ws/{ws}/conversations/{original.conversation_id}/steer"
+        sent = await member.post(
+            path,
+            json={
+                "run_id": original.run_id,
+                "steer_id": uuid4().hex,
+                "content": "also report timing",
+            },
+        )
+        assert sent.status_code == 202, sent.text
 
     orphan = timing in {"orphan", "autonomous"}
     if timing == "between" or orphan:
@@ -137,6 +216,8 @@ async def test_worker_wait(
                 await asyncio.wait_for(checkpoint.wait(), timeout=20)
                 async with shared_checkpointer() as cp:
                     assert await cp.load_host_wait(original.session_id, original.run_id)
+                if timing == "between":
+                    await add_instruction()
                 if timing != "orphan":
                     await complete()
                 if orphan:
@@ -178,8 +259,13 @@ async def test_worker_wait(
                 spent = await db.get(ExecutionAttempt, attempt)
                 assert spent
                 spent.remaining_active_ms = 0
-        await complete()
+        if approval:
+            await steer_then_answer()
+        else:
+            await complete()
 
+    if timing == "committed":
+        await add_instruction()
     now = datetime.now(UTC) + (timedelta(days=2) if orphan else timedelta())
     if orphan or timing == "budget":
         async with session_factory.begin() as db:
@@ -202,13 +288,13 @@ async def test_worker_wait(
         backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
         async with httpx.AsyncClient() as http, Redis.from_url(config.redis.url) as redis:
             assert await observe_one(backend, http, redis, job_id=job_id, clock=lambda: now)
-    assert turn == 2
+    assert turn == (3 if approval else 2)
     async with session_factory.begin() as db:
         queued = await db.get(ExecutionAttempt, attempt)
         assert queued and queued.status == "queued"
         repo = ExecutionAttemptRepository(db, clock=lambda: now)
         assert not await repo.renew(lease)
-        command = await repo.reserve(original.queue)
+        command = await repo.reserve(queued.queue)
         assert command and command.attempt_id == attempt
 
     async def compete() -> ExecutionLease | None:
@@ -216,18 +302,22 @@ async def test_worker_wait(
             return await ExecutionAttemptRepository(db, clock=lambda: now).claim(command)
 
     winners = [winner for winner in await asyncio.gather(compete(), compete()) if winner]
-    assert len(winners) == 1 and winners[0].epoch == lease.epoch + 1
+    assert len(winners) == 1 and winners[0].epoch == lease.epoch + (2 if approval else 1)
     winner = winners[0]
     async with session_factory() as db:
         running = await db.get(ExecutionAttempt, attempt)
         assert running and running.remaining_active_ms
         restored = (running.deadline - now).total_seconds()
-        assert abs(restored - running.remaining_active_ms / 1000) < 0.01
+        if not approval:
+            assert abs(restored - running.remaining_active_ms / 1000) < 0.01
         if timing == "autonomous":
             assert 750 < restored <= 780
         if timing == "committed":
             event = (await db.execute(select(ToolJobEvent).filter_by(job_id=job_id))).scalar_one()
             assert running.wait_version and running.checkpoint_token
+            inputs = step.WorkerInputs(winner, running)
+            (row,) = await inputs.claim_steering(db, running, actor)
+            await db.commit()
             # Lose the process after the real resume transaction, before InputCommitted.
             async with shared_checkpointer() as cp:
                 await cp.resume_host_wait(
@@ -235,7 +325,10 @@ async def test_worker_wait(
                     running.run_id,
                     running.wait_version,
                     running.checkpoint_token,
-                    [notification(event).to_message(running.run_id)],
+                    [
+                        step.steering_input(row).to_message(running.run_id),
+                        notification(event).to_message(running.run_id),
+                    ],
                 )
     if timing == "committed":
         now += timedelta(seconds=61)
@@ -247,9 +340,12 @@ async def test_worker_wait(
             assert replacement and not await repo.renew(winner)
             acknowledged = await db.get(ToolJobEvent, event.id)
             assert acknowledged and acknowledged.delivery_state == "delivered"
+            injected = await db.get(SteeringMessage, row.id)
+            assert injected and injected.state == "injected"
             winner = replacement
     await step.execute_step(winner)
-    assert calls == ["begin", "progress"] and turn == 4
+    assert calls == ["begin", "progress"] + (["consume"] if timing == "approve" else [])
+    assert turn == (5 if timing == "approve" else 4)
     async with session_factory() as db:
         done = await db.get(ExecutionAttempt, attempt)
         assert done and done.status == "completed" and done.run_id == original.run_id
@@ -260,6 +356,8 @@ async def test_worker_wait(
         async with shared_checkpointer() as cp:
             data = await cp.load(done.session_id)
             assert data and sum(m.metadata.get("input_id") == event.id for m in data.messages) == 1
+            if approval or timing in {"between", "committed"}:
+                assert sum("steer_id" in m.metadata for m in data.messages) == 1
 
 
 async def test_only_due_job_expires(

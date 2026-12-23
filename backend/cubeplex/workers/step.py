@@ -28,6 +28,7 @@ from cubeloop.session.types import (
     ResumeExecutionRequest,
 )
 from loguru import logger
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from cubeplex.agents.checkpointer import shared_checkpointer
 from cubeplex.agents.graph import create_cubeplex_agent
@@ -38,7 +39,7 @@ from cubeplex.db.engine import async_session_maker
 from cubeplex.llm.cache_markers import CubeplexCacheMarkerPolicy
 from cubeplex.llm.resolver import resolve_task_preset
 from cubeplex.middleware.execution_authority import ExecutionAuthorityMiddleware
-from cubeplex.models import ConversationExecutionAdmission
+from cubeplex.models import ConversationExecutionAdmission, SteeringMessage
 from cubeplex.models.execution_attempt import ExecutionAttempt
 from cubeplex.prompts.system import BASE_SYSTEM_PROMPT
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
@@ -137,6 +138,17 @@ class LeasedCheckpointer:
         return wraps(operation)(partial(self.guarded, operation))
 
 
+def steering_input(row: SteeringMessage) -> InputEnvelope:
+    return InputEnvelope(
+        input_id=row.id,
+        mode="steer",
+        message=UserMessage(
+            content=[TextContent(text=row.content)],
+            metadata={"steer_id": row.client_steer_id},
+        ),
+    )
+
+
 class WorkerInputs:
     def __init__(self, lease: ExecutionLease, attempt: ExecutionAttempt) -> None:
         self.lease = lease
@@ -161,6 +173,25 @@ class WorkerInputs:
             )
             await repo.mark_owned_injected(row_id=input_id, owner=self.owner)
 
+    async def claim_steering(
+        self, db: AsyncSession, attempt: ExecutionAttempt, actor: str
+    ) -> list[SteeringMessage]:
+        repo = SteeringMessageRepository(
+            db, org_id=self.lease.org_id, workspace_id=self.lease.workspace_id
+        )
+        rows = await repo.claim_queued(run_id=self.run_id, owner=self.owner)
+        if rows:
+            admission = await db.get(ConversationExecutionAdmission, self.lease.admission_id)
+            if not admission or any(
+                row.source_kind != "user_message"
+                or row.sender_user_id != actor
+                or row.execution_generation != admission.execution_generation
+                or row.conversation_id != attempt.conversation_id
+                for row in rows
+            ):
+                raise PermissionError("Invalid Worker steering input")
+        return rows
+
     async def drain(self, attempt: ExecutionAttempt, actor: str) -> bool:
         async with async_session_maker.begin() as db:
             if not await ExecutionAttemptRepository(db).renew(self.lease):
@@ -181,17 +212,8 @@ class WorkerInputs:
             for row in await repo.list_owned_cancel_requests(run_id=self.run_id, owner=self.owner):
                 if self.session.cancel_input(row.id).status == "cancelled":
                     await repo.mark_owned_cancelled(row_id=row.id, owner=self.owner)
-            for row in await repo.claim_queued(run_id=self.run_id, owner=self.owner):
-                receipt = self.session.submit_input(
-                    InputEnvelope(
-                        input_id=row.id,
-                        mode="steer",
-                        message=UserMessage(
-                            content=[TextContent(text=row.content)],
-                            metadata={"steer_id": row.client_steer_id},
-                        ),
-                    )
-                )
+            for row in await self.claim_steering(db, attempt, actor):
+                receipt = self.session.submit_input(steering_input(row))
                 if receipt.status not in ("queued", "committed"):
                     await repo.return_claim_to_queue(row_id=row.id, owner=self.owner)
             return True
@@ -389,9 +411,12 @@ async def _prompt(
 
                     events = await recovered_inputs(db, owner, actor, backend)
                 else:
-                    events = await pending_inputs(db, owner, actor, backend)
-            if not events:
-                raise PermissionError("No authorized job events")
+                    rows = await inputs.claim_steering(db, owner, actor)
+                    events = tuple(steering_input(row) for row in rows) + await pending_inputs(
+                        db, owner, actor, backend
+                    )
+                if not events:
+                    raise PermissionError("No authorized resume inputs")
             request = ResumeExecutionRequest(
                 attempt.run_id, inputs.owner, attempt.wait_version, attempt.checkpoint_token, events
             )

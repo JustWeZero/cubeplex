@@ -41,6 +41,7 @@ async def setup_worker(
     keyed: bool = False,
     delegated: bool = False,
     *,
+    autonomous: bool = False,
     url: str = "https://ops.invalid/mcp",
     catalog: list[dict[str, Any]] | None = None,
     permissions: dict[str, str] | None = None,
@@ -133,6 +134,7 @@ async def setup_worker(
         base + "/superagents",
         {
             "name": "Ops",
+            **({"dispatch_mode": "autonomous"} if autonomous else {}),
             "system_prompt": "Work",
             "model": model,
             "worker_ids": [worker],
@@ -153,7 +155,7 @@ async def setup_worker(
         json={
             "content": goal,
             "client_message_id": "start",
-            **({} if delegated else {"agent_id": worker}),
+            **({} if delegated or autonomous else {"agent_id": worker}),
         },
     )
     assert sent.is_success, sent.text
@@ -164,6 +166,12 @@ async def setup_worker(
         )
         assert sent.is_success, sent.text
     attempt = sent.json()["attempt_id"]
+    if autonomous:
+        from tests.e2e.test_supervisor_delivery import call, tools_for
+
+        tools = await tools_for(session_factory, member, await claim(session_factory, attempt))
+        child = await call(tools["delegate_task"], agent_id=worker, content=goal)
+        attempt = (await member.get(f"{base}/tasks/{child['task_id']}")).json()["attempt_id"]
     if catalog:
         return attempt, actor, names, {}, connector.id
     descriptor = {

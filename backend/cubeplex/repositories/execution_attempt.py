@@ -16,6 +16,7 @@ from cubeplex.models import (
     Conversation,
     ConversationExecutionAdmission,
     ExternalOperation,
+    SteeringMessage,
     ToolJob,
     ToolJobEvent,
 )
@@ -187,10 +188,21 @@ class ExecutionAttemptRepository:
             col(ToolJobEvent.delivery_state) == "pending",
             col(ToolJobEvent.revision) == ToolJob.revision,
         )
+        steering = select(SteeringMessage).filter_by(
+            org_id=attempt.org_id,
+            workspace_id=attempt.workspace_id,
+            conversation_id=attempt.conversation_id,
+            run_id=attempt.run_id,
+            execution_generation=admission.execution_generation,
+            source_kind="user_message",
+            sender_user_id=admission.actor_user_id,
+            state="queued",
+        )
+        eligible = pending.exists() | (jobs.exists() & steering.exists())
         if (
             attempt.remaining_active_ms != 0
             and not attempt.intent.get("resumed_inputs")
-            and not await self.db.scalar(pending.limit(1))
+            and not await self.db.scalar(select(eligible))
         ) or not await permitted(self.db, attempt, admission):
             return False
         delivery = await self.db.scalar(
