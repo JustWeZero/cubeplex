@@ -7,7 +7,7 @@ from sqlalchemy import Column, DateTime, Index, UniqueConstraint, text
 from sqlmodel import Field
 
 from cubeplex.models.mixins import CubeplexBase, OrgScopedMixin, org_scope_index
-from cubeplex.models.public_id import PREFIX_TOOL_JOB
+from cubeplex.models.public_id import PREFIX_TOOL_JOB, PREFIX_TOOL_JOB_EVENT
 
 
 class ToolJob(CubeplexBase, OrgScopedMixin, table=True):
@@ -48,3 +48,21 @@ class ToolJob(CubeplexBase, OrgScopedMixin, table=True):
     failure_count: int = 0
     result_ref: str | None = None
     read_revision: int | None = None
+    observation_ciphertext: bytes | None = None
+
+
+class ToolJobEvent(CubeplexBase, OrgScopedMixin, table=True):
+    _PREFIX: ClassVar[str] = PREFIX_TOOL_JOB_EVENT
+    __tablename__ = "tool_job_events"
+    __table_args__ = (
+        org_scope_index("tool_job_events"),
+        UniqueConstraint("job_id", "revision", name="uq_tool_job_event_revision"),
+        Index("ix_tool_job_delivery", "attempt_id", "delivery_state"),
+    )
+
+    job_id: str = Field(foreign_key="tool_jobs.id", ondelete="CASCADE")
+    attempt_id: str = Field(foreign_key="execution_attempts.id", ondelete="CASCADE")
+    revision: int
+    state: str = Field(max_length=32)
+    delivery_state: str = Field(default="pending", max_length=16)
+    checkpoint_message_id: str | None = Field(default=None, max_length=128)

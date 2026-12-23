@@ -120,6 +120,25 @@ class StartToolJob(Strict):
             raise ValueError("Expected version 1")
         return value
 
+    def classify(self, data: Data) -> str:
+        op = self.observe
+        try:
+            value = pointer(data, op.state)
+            for group, state in (
+                (op.pending, "tracking"),
+                (op.success, "ready"),
+                (op.failure, "failed"),
+                (op.cancelled, "cancelled"),
+            ):
+                if any(type(v) is type(value) and v == value for v in group):
+                    if state == "ready" and isinstance(self.result, InlineResult):
+                        if pointer(data, self.result.pointer) is None:
+                            return "needs_review"
+                    return state
+        except ValueError:
+            pass
+        return "needs_review"
+
     def operations(self) -> list[Operation]:
         ops: list[Operation] = [self.submit, self.observe]
         if isinstance(self.result, Operation):

@@ -89,6 +89,11 @@ class WorkerInputs:
         async with async_session_maker.begin() as db:
             if not await ExecutionAttemptRepository(db).lock_owned(self.lease):
                 return
+            if input_id.startswith("tjev-"):
+                from cubeplex.workers.job_inputs import acknowledge
+
+                await acknowledge(db, self.lease, input_id)
+                return
             repo = SteeringMessageRepository(
                 db, org_id=self.lease.org_id, workspace_id=self.lease.workspace_id
             )
@@ -278,6 +283,10 @@ async def _prompt(
             thread_id=attempt.session_id,
             reasoning=execution.reasoning,
         )
+        if any(tool.name == "read_tool_job" for tool in tools):
+            from cubeplex.workers.job_inputs import boundary
+
+            agent.session.on_boundary = partial(boundary, lease=lease, actor=actor, backend=backend)
         await agent.session.load_checkpoint()
         request: ExecutionRequest
         if answer:
@@ -369,6 +378,11 @@ async def _prompt(
                 request=request,
                 on_agent_event=on_event,
             )
+        if result.host_wait and result.host_wait.kind == "tool_jobs":
+            if result.outcome != "suspended" or not result.checkpoint_committed:
+                raise RuntimeError("Incomplete tool job checkpoint")
+            inputs.external_wait = True
+            return None
         require_host_success(result)
         inputs.summary_queue = compaction.queue
         return result.pending_request

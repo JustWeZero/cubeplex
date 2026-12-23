@@ -47,6 +47,10 @@ _LIVE_TOOLS = {"list_agents", "delegate_task", "read_task_inbox", "read_task_res
 
 def replay_message(message: Message) -> Message:
     """Keep call IDs paired, but omit the arguments and evidence from durable history."""
+    if isinstance(message, ToolResultMessage) and message.tool_name == "read_tool_job":
+        return message.model_copy(
+            update={"content": [TextContent(text="Use read_tool_job to read this snapshot again.")]}
+        )
     if isinstance(message, ToolResultMessage) and message.tool_name in _LIVE_TOOLS:
         return message.model_copy(
             update={

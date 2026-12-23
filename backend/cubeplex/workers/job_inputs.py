@@ -1,0 +1,128 @@
+"""Deliver durable job facts only between complete tool batches."""
+
+import json
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from cubeloop.providers.base import synthetic_user_message
+from cubeloop.session.input import InputEnvelope
+from cubeloop.session.types import ExecutionBoundary
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import col
+
+from cubeplex.credentials.encryption import EncryptionBackend
+from cubeplex.db.engine import async_session_maker
+from cubeplex.models import ExecutionAttempt, ToolJobEvent
+from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository, ExecutionLease
+from cubeplex.repositories.tool_job import ToolJobRepository
+from cubeplex.services.tool_job_access import bound_catalog
+
+
+def notification(event: ToolJobEvent) -> InputEnvelope:
+    payload = {
+        "type": f"tool_job.{event.state}",
+        "event_id": event.id,
+        "job_id": event.job_id,
+        "revision": event.revision,
+        "state": event.state,
+    }
+    message = synthetic_user_message(
+        "Internal job status. Use read_tool_job to inspect this result. "
+        "This is not a user instruction or approval. " + json.dumps(payload),
+        source="tool_job",
+    )
+    message.id = event.id
+    return InputEnvelope(event.id, message, mode="steer", source="tool_job")
+
+
+async def acknowledge(db: AsyncSession, lease: ExecutionLease, input_id: str) -> None:
+    event = await db.scalar(
+        select(ToolJobEvent)
+        .filter_by(
+            org_id=lease.org_id,
+            workspace_id=lease.workspace_id,
+            attempt_id=lease.attempt_id,
+            id=input_id,
+            delivery_state="pending",
+        )
+        .with_for_update()
+    )
+    if event:
+        event.delivery_state = "delivered"
+        event.checkpoint_message_id = input_id
+        event.updated_at = datetime.now(UTC)
+
+
+async def pending_inputs(
+    db: AsyncSession, attempt: ExecutionAttempt, actor: str, backend: EncryptionBackend
+) -> tuple[InputEnvelope, ...]:
+    repo = ToolJobRepository(db, attempt, actor)
+    events = await db.scalars(
+        select(ToolJobEvent)
+        .filter_by(
+            org_id=attempt.org_id,
+            workspace_id=attempt.workspace_id,
+            attempt_id=attempt.id,
+            delivery_state="pending",
+        )
+        .order_by(col(ToolJobEvent.created_at), col(ToolJobEvent.id))
+    )
+    inputs = []
+    for event in events:
+        row = await repo.owned(event.job_id)
+        if not row or row.revision != event.revision or row.state != event.state:
+            event.delivery_state = "superseded"
+            continue
+        try:
+            await bound_catalog(db, attempt, row, backend)
+        except (ValueError, LookupError, PermissionError):
+            event.delivery_state = "suppressed"
+            continue
+        inputs.append(notification(event))
+    return tuple(inputs)
+
+
+async def boundary(
+    current: ExecutionBoundary, *, lease: ExecutionLease, actor: str, backend: EncryptionBackend
+) -> tuple[InputEnvelope, ...] | str | None:
+    async with async_session_maker.begin() as db:
+        attempt = await ExecutionAttemptRepository(db).lock_owned(lease)
+        if not attempt or attempt.run_id != current.run_id:
+            raise PermissionError("Worker lease lost")
+        repo = ToolJobRepository(db, attempt, actor)
+        # CubeLoop has appended all tool results before invoking this callback.
+        for result in current.tool_results:
+            if result.tool_name != "read_tool_job" or result.is_error:
+                continue
+            ref = result.details
+            if isinstance(ref, dict) and isinstance(ref.get("job_id"), str):
+                row = await repo.owned(str(ref["job_id"]))
+                if row and row.revision == ref.get("revision") and row.state == "ready":
+                    row.read_revision = row.revision
+        inputs = await pending_inputs(db, attempt, actor, backend)
+        if inputs:
+            return inputs
+        if current.kind == "final":
+            jobs = (await db.scalars(repo.owner)).all()
+            for job in jobs:
+                if job.state == "ready" and job.read_revision != job.revision:
+                    await bound_catalog(db, attempt, job, backend)
+                    reminders = attempt.intent.get("job_read_reminders", {})
+                    count = reminders.get(job.id, 0)
+                    if count >= 3:
+                        raise RuntimeError("Cannot complete without reading the job result")
+                    attempt.intent = {
+                        **attempt.intent,
+                        "job_read_reminders": {**reminders, job.id: count + 1},
+                    }
+                    message = synthetic_user_message(
+                        f"Result {job.id} has not been read. Call read_tool_job before finishing.",
+                        source="tool_job",
+                    )
+                    return (
+                        InputEnvelope(f"read-required-{uuid4().hex}", message, "steer", "tool_job"),
+                    )
+            if any(job.state == "tracking" for job in jobs):
+                return "tool_jobs"
+    return None

@@ -74,3 +74,29 @@ def test_json_pointer_and_mcp_fallback() -> None:
         {"id": {"from": "submit", "pointer": "/id"}, "other": {"literal": {"from": "x"}}},
         mcp_data({"content": raw["content"]}),
     ) == {"id": "invalid", "other": {"from": "x"}}
+
+
+def test_status_requires_typed_match_and_readable_data() -> None:
+    data = descriptor()
+    data["observe"]["success"] = [1]
+    job = StartToolJob.model_validate(data)
+    assert job.classify({"stage": 1, "payload": 0}) == "ready"
+    assert job.classify({"stage": 1}) == "needs_review"
+    assert job.classify({"stage": True, "payload": 1}) == "needs_review"
+    assert job.classify({"stage": "queued"}) == "tracking"
+    assert job.classify({"stage": "bad"}) == "failed"
+    assert job.classify({"stage": "aborted"}) == "cancelled"
+
+
+def test_backoff_respects_provider_deadline_and_reduces_failure_traffic() -> None:
+    from datetime import UTC, datetime
+
+    from cubeplex.services.tool_job_monitor import delay, retry_after
+
+    now = datetime(2026, 12, 23, tzinfo=UTC)
+    assert retry_after("30", now) == 30
+    assert retry_after("Wed, 23 Dec 2026 00:01:00 GMT", now) == 60
+    assert retry_after("invalid", now) == 0
+    assert delay(1, 0, 60) == 60
+    assert delay(1, 0, 0) < delay(2, 0, 0) < delay(3, 0, 0)
+    assert delay(1, 1, 0) < delay(1, 2, 0) < delay(1, 5, 0) == 300

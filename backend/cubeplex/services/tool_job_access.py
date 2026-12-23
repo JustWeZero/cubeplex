@@ -1,6 +1,7 @@
 """Resolve published job operations against the actor's current MCP grants."""
 
 import asyncio
+import json
 from dataclasses import dataclass
 from typing import cast
 
@@ -20,7 +21,7 @@ from cubeplex.mcp.effective import MCPRuntimeConnectorSpec
 from cubeplex.mcp.oauth.metadata import OAuthMetadataDiscovery
 from cubeplex.mcp.oauth.token_manager import OAuthTokenManager
 from cubeplex.mcp.outbound import validate_mcp_outbound_url
-from cubeplex.models import AgentTask, ExecutionAttempt
+from cubeplex.models import AgentTask, ExecutionAttempt, ToolJob
 from cubeplex.repositories.agent_role import RoleRepository
 from cubeplex.repositories.credential import CredentialRepository
 from cubeplex.repositories.mcp import MCPCredentialGrantRepository
@@ -100,6 +101,17 @@ async def authorize(
         raise PermissionError("Missing connector or grant")
     preflight(job, catalog.schemas)
     return catalog
+
+
+async def bound_catalog(
+    db: AsyncSession, attempt: ExecutionAttempt, row: ToolJob, backend: EncryptionBackend
+) -> tuple[StartToolJob, Catalog]:
+    binding = json.loads(await backend.decrypt(row.binding_ciphertext))
+    job = StartToolJob.model_validate(binding["descriptor"])
+    catalog = await authorize(db, attempt, row.actor_user_id, job)
+    if catalog.tools != binding["tools"] or row.goal_revision != catalog.goal_revision:
+        raise PermissionError("Binding changed")
+    return job, catalog
 
 
 async def call_once(
