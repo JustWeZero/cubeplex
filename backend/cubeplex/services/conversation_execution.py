@@ -1121,7 +1121,14 @@ class ConversationExecutionService:
                 col(ExecutionAttempt.org_id) == self.org_id,
                 col(ExecutionAttempt.workspace_id) == self.workspace_id,
                 col(ExecutionAttempt.queue).in_(
-                    ("interactive", "agent", "flow.interactive", "flow.agent")
+                    (
+                        "interactive",
+                        "agent",
+                        "flow.interactive",
+                        "flow.agent",
+                        "host.interactive",
+                        "host.agent",
+                    )
                 ),
                 col(ExecutionAttempt.status).in_(("queued", "blocked")),
             )

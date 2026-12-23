@@ -25,7 +25,9 @@ async def claim(sessions: Sessions, attempt_id: str, *, batch: bool = False) -> 
     async with sessions.begin() as db:
         attempt = await db.get(ExecutionAttempt, attempt_id)
         assert attempt
-        attempt.queue = uuid4().hex
+        attempt.queue = uuid4().hex[:24]
+        if attempt.intent.get("has_tool_jobs"):
+            attempt.require_host_wait()
         now = datetime.now(UTC) + timedelta(seconds=61 if batch else 0)
         repo = ExecutionAttemptRepository(db, clock=lambda: now)
         command = await repo.reserve(attempt.queue)

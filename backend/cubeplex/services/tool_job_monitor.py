@@ -313,10 +313,10 @@ async def _poll(
     await asyncio.sleep(offset)
     while True:
         try:
-            if config.get("tool_jobs.enabled") is True:
-                backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
-                if await observe_one(backend, http, redis, clock=clock):
-                    continue
+            # Disabling submissions must not strand accepted work.
+            backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
+            if await observe_one(backend, http, redis, clock=clock):
+                continue
         except Exception:
             logger.warning("Tool job monitoring unavailable")
         await asyncio.sleep(1)

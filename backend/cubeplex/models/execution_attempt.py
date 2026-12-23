@@ -51,6 +51,10 @@ class ExecutionAttempt(CubeplexBase, OrgScopedMixin, table=True):
         default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
     )
 
+    def require_host_wait(self) -> None:
+        # Persist before submission so recovery of a crashed Worker is isolated too.
+        self.queue = "host." + self.queue.removeprefix("flow.").removeprefix("host.")
+
     def dispatch_queue(self, name: str) -> str:
         # Older dispatchers reserve by exact queue name and cannot interpret these intents.
         return f"flow.{name}" if self.requires_flow else name

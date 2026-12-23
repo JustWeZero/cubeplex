@@ -35,6 +35,7 @@ from tests.e2e.test_tool_jobs import setup_worker
     "timing",
     [
         "after",
+        "drain",
         "between",
         "delegated",
         "orphan",
@@ -93,6 +94,11 @@ async def test_worker_wait(
             assert messages[-1].content[0].text == "use the alternate destination"
             assert messages[-1].metadata["steer_id"] and not messages[-1].metadata.get("synthetic")
             call = faux_tool_call("ops__consume", {"value": "alternate"})
+        elif timing == "drain" and turn == 5:
+            assert "submissions_disabled" in messages[-1].content[0].text
+            call = faux_tool_call("ops__consume", {"value": nonce})
+        elif timing == "drain" and turn == 6:
+            return faux_assistant_message("Done " + nonce)
         elif turn == (4 if approval else 3):
             assert messages[-1].metadata["synthetic_source"] == "tool_job"
             assert "steer_id" not in messages[-1].metadata
@@ -105,6 +111,9 @@ async def test_worker_wait(
                 assert "tool_job.ready" in messages[-1].content[0].text
             assert job_id in messages[-1].content[0].text
             call = faux_tool_call("read_tool_job", {"job_id": job_id})
+        elif timing == "drain" and turn == 4:
+            assert nonce in messages[-1].content[0].text
+            call = faux_tool_call("start_tool_job", descriptor)
         else:
             if timing == "deny":
                 assert json.loads(messages[-1].content[0].text)["reason"] == "failed"
@@ -115,7 +124,7 @@ async def test_worker_wait(
 
     def provider(*args: Any, **kwargs: Any) -> FauxProvider:
         faux = FauxProvider(provider_id="worker")
-        faux.set_responses([respond] * 5)
+        faux.set_responses([respond] * 6)
         return faux
 
     monkeypatch.setattr("cubeplex.mcp.client.open_mcp_http_client", connect)
@@ -292,6 +301,24 @@ async def test_worker_wait(
                 spent = await db.get(ExecutionAttempt, attempt)
                 assert spent
                 spent.remaining_active_ms = 0
+        if timing == "drain":
+            monkeypatch.setitem(config.tool_jobs, "enabled", False)
+            assert waiting.queue.startswith("host.")
+            from cubeplex.workers.monitor import job_inventory
+
+            async with session_factory.begin() as db:
+                job = await db.get(ToolJob, job_id)
+                assert job
+                now = datetime.now(UTC)
+                job.lease_until = now - timedelta(seconds=1)
+                await db.flush()
+                report = await job_inventory(db, now)
+                assert any(r["job_id"] == job_id and r["monitor_expired"] for r in report)
+                job.state = "needs_review"
+                await db.flush()
+                report = await job_inventory(db, now)
+                assert any(r["job_id"] == job_id and r["manual_review"] for r in report)
+                job.state = "tracking"
         if approval:
             await steer_then_answer()
         else:
@@ -337,10 +364,24 @@ async def test_worker_wait(
     async with session_factory.begin() as db:
         queued = await db.get(ExecutionAttempt, attempt)
         assert queued and queued.status == "queued"
+        if timing == "drain":
+            report = await job_inventory(db, now)
+            assert any(r["job_id"] == job_id and r["resume_pending"] for r in report)
         repo = ExecutionAttemptRepository(db, clock=lambda: now)
         assert not await repo.renew(lease)
         command = await repo.reserve(queued.queue)
         assert command and command.attempt_id == attempt
+
+        if timing == "drain":
+            from dataclasses import replace
+
+            from cubeplex.models.execution_attempt import ExecutionDispatch
+
+            dispatch = await db.get(ExecutionDispatch, command.dispatch_id)
+            assert dispatch
+            assert command.expected_generation != dispatch.expected_generation
+            legacy = replace(command, expected_generation=dispatch.expected_generation)
+            assert await repo.claim(legacy) is None
 
     async def compete() -> ExecutionLease | None:
         async with session_factory.begin() as db:
@@ -389,8 +430,8 @@ async def test_worker_wait(
             assert injected and injected.state == "injected"
             winner = replacement
     await step.execute_step(winner)
-    assert calls == ["begin", "progress"] + (["consume"] if timing == "approve" else [])
-    assert turn == (5 if approval else 4)
+    assert calls == ["begin", "progress"] + (["consume"] if timing in ("approve", "drain") else [])
+    assert turn == (5 if approval else 6 if timing == "drain" else 4)
     async with session_factory() as db:
         done = await db.get(ExecutionAttempt, attempt)
         assert done and done.status == "completed" and done.run_id == original.run_id

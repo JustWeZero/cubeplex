@@ -296,7 +296,8 @@ async def _prompt(
             run_id=attempt.run_id,
             default_timeout=None,
             allow_inside_custom_tool=attempt.enforce_write_policy
-            or config.get("tool_jobs.enabled") is True,
+            or config.get("tool_jobs.enabled") is True
+            or bool(attempt.intent.get("has_tool_jobs")),
         )
         from cubeplex.workers.child_jobs import ChildJobs
 

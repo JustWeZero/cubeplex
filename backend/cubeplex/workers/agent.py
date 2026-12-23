@@ -49,7 +49,7 @@ worker_process_shutdown.connect(shutdown)
 worker_shutdown.connect(shutdown)
 
 
-def run_step(dispatch_id: str, attempt_id: str, expected_generation: int) -> None:
+def run_step(dispatch_id: str, attempt_id: str, expected_generation: int | str) -> None:
     from cubeplex.workers.step import execute_step
 
     runner().run(

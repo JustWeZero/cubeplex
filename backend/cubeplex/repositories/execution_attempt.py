@@ -39,7 +39,13 @@ PICKUP = timedelta(seconds=30)
 class DispatchCommand:
     dispatch_id: str
     attempt_id: str
-    expected_generation: int
+    expected_generation: int | str
+
+
+def _wire_generation(queue: str, generation: int) -> int | str:
+    # Legacy consumers compare the wire value directly with the integer in Postgres.
+    # A version tag makes even a misrouted delivery fail that check.
+    return f"host.v1:{generation}" if queue.startswith("host.") else generation
 
 
 @dataclass(frozen=True)
@@ -254,6 +260,7 @@ class ExecutionAttemptRepository:
         return True
 
     async def _recover(self, queue: str, now: datetime) -> None:
+        queue = queue.removeprefix("host.")
         rows = await self.db.execute(
             select(ExecutionAttempt, ExecutionDispatch, ConversationExecutionAdmission)
             .join(ExecutionDispatch, col(ExecutionDispatch.attempt_id) == col(ExecutionAttempt.id))
@@ -262,7 +269,7 @@ class ExecutionAttemptRepository:
                 col(ConversationExecutionAdmission.id) == col(ExecutionAttempt.admission_id),
             )
             .where(
-                col(ExecutionAttempt.queue).in_((queue, f"flow.{queue}")),
+                col(ExecutionAttempt.queue).in_((queue, f"flow.{queue}", f"host.{queue}")),
                 col(ExecutionAttempt.status).in_(
                     ("running", "queued", "waiting", "blocked", "preparing")
                 ),
@@ -422,6 +429,7 @@ class ExecutionAttemptRepository:
 
     async def reserve(self, queue: str) -> DispatchCommand | None:
         """Count in-flight publications too, so broker loss cannot bypass the limits."""
+        queue = queue.removeprefix("host.")
         await self._serialize_budget(queue)
         now = self.clock()
         await self._recover(queue, now)
@@ -438,7 +446,7 @@ class ExecutionAttemptRepository:
                 SELECT a.workspace_id, count(*) AS slots
                 FROM execution_attempts a
                 JOIN execution_dispatches d ON d.attempt_id = a.id
-                WHERE a.queue IN (:queue, :flow_queue) AND (
+                WHERE a.queue IN (:queue, :flow_queue, :host_queue) AND (
                     d.status IN ('sending','sent')
                     OR (d.status = 'claimed' AND a.status = 'running')
                 )
@@ -458,7 +466,7 @@ class ExecutionAttemptRepository:
             JOIN execution_attempts a ON a.id = d.attempt_id
             LEFT JOIN agent_tasks t ON t.attempt_id = a.id
             LEFT JOIN busy ON busy.workspace_id = a.workspace_id
-            WHERE a.queue IN (:queue, :flow_queue) AND a.status = 'queued' AND a.deadline > :now
+            WHERE a.queue IN (:queue, :flow_queue, :host_queue) AND a.status = 'queued' AND a.deadline > :now
               AND d.status = 'pending' AND d.available_at <= :now
               AND NOT EXISTS (
                   SELECT 1 FROM full_roots f WHERE f.root_task_id = t.root_task_id
@@ -482,6 +490,7 @@ class ExecutionAttemptRepository:
             {
                 "queue": queue,
                 "flow_queue": f"flow.{queue}",
+                "host_queue": f"host.{queue}",
                 "now": now,
                 "workspace_limit": self.workspace_limit,
                 "queue_limit": self.queue_limit,
@@ -494,7 +503,11 @@ class ExecutionAttemptRepository:
         dispatch.updated_at = now
         dispatch.status = "sending"
         dispatch.available_at = now + PICKUP
-        return DispatchCommand(dispatch.id, dispatch.attempt_id, dispatch.expected_generation)
+        attempt = await self.db.get(ExecutionAttempt, dispatch.attempt_id)
+        assert attempt
+        return DispatchCommand(
+            dispatch.id, attempt.id, _wire_generation(attempt.queue, dispatch.expected_generation)
+        )
 
     async def mark_sent(self, command: DispatchCommand) -> bool:
         delivery = await self.db.get(
@@ -518,7 +531,7 @@ class ExecutionAttemptRepository:
         attempt = await self.db.get(ExecutionAttempt, command.attempt_id)
         if not attempt:
             return None
-        queue = attempt.queue.removeprefix("flow.")
+        queue = attempt.queue.removeprefix("flow.").removeprefix("host.")
         await self._serialize_budget(queue)
         service = self._service(attempt)
         try:
@@ -535,8 +548,9 @@ class ExecutionAttemptRepository:
             or delivery.attempt_id != attempt.id
             or delivery.status not in ("sending", "sent")
             or delivery.available_at <= now
-            or delivery.expected_generation != command.expected_generation
-            or admission.execution_generation != command.expected_generation
+            or delivery.expected_generation != admission.execution_generation
+            or _wire_generation(attempt.queue, delivery.expected_generation)
+            != command.expected_generation
             or attempt.status != "queued"
             or attempt.deadline <= now
             or (admission.run_started_at and admission.run_start_token != attempt.id)
@@ -564,7 +578,7 @@ class ExecutionAttemptRepository:
             return None
         running = await self.db.execute(
             select(col(ExecutionAttempt.workspace_id)).where(
-                col(ExecutionAttempt.queue).in_((queue, f"flow.{queue}")),
+                col(ExecutionAttempt.queue).in_((queue, f"flow.{queue}", f"host.{queue}")),
                 col(ExecutionAttempt.status) == "running",
             )
         )

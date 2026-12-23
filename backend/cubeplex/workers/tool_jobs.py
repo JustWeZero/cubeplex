@@ -118,6 +118,7 @@ def job_tools(
                 raise PermissionError("Child authority revoked")
         if not current.intent.get("has_tool_jobs"):
             current.intent = {**current.intent, "has_tool_jobs": True}
+            current.require_host_wait()
         catalog = await authorize(db, current, actor, job)
         for name, tool in catalog.tools.items():
             if tuple(tool["grant"]) != grants.get(name):
@@ -154,7 +155,7 @@ def job_tools(
             return snapshot(row)
 
     async def start(tool_call_id: str, args: StartToolJob, **kwargs: Any) -> AgentToolResult:
-        if config.get("tool_jobs.enabled") is not True:
+        if config.get("tool_jobs.enabled") is not True and kwargs.get("repair") is not True:
             return response({"error": "submissions_disabled"})
         if not tool_call_id or len(tool_call_id) > 256:
             return response({"error": "invalid_call_id"})

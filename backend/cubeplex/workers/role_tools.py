@@ -310,7 +310,9 @@ async def role_inputs(
         return prompt, tools, []
     http = await stack.enter_async_context(httpx.AsyncClient(timeout=30))
     redis = await stack.enter_async_context(Redis.from_url(config.redis.url, decode_responses=True))
-    if config.get("tool_jobs.enabled") is True and not attempt.is_supervisor:
+    if not attempt.is_supervisor and (
+        config.get("tool_jobs.enabled") is True or attempt.intent.get("has_tool_jobs")
+    ):
         from cubeplex.workers.tool_jobs import job_tools
 
         if child_id and "subagent" not in allowed:
