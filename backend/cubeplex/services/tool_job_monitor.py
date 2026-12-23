@@ -4,7 +4,8 @@ import asyncio
 import json
 import math
 import random
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 
@@ -50,18 +51,29 @@ def delay(epoch: int, failures: int, minimum: float) -> float:
     return max(minimum, min(300, seconds + random.uniform(0, seconds / 10)))
 
 
-async def claim(now: datetime, *, job_id: str | None = None) -> ToolJob | None:
+async def claim(
+    now: datetime, *, job_id: str | None = None, redis: Redis | None = None
+) -> ToolJob | None:
+    due = select(ToolJob).where(
+        col(ToolJob.state) == "tracking",
+        or_(col(ToolJob.next_check_at) <= now, col(ToolJob.deadline_at) <= now),
+        or_(col(ToolJob.lease_until).is_(None), col(ToolJob.lease_until) <= now),
+    )
+    if job_id:
+        due = due.filter_by(id=job_id)
+    elif redis is not None:
+        # One turn per due workspace, regardless of its backlog. The shared cursor
+        # is only a scheduling hint. A reset cannot lose or duplicate a claim.
+        ws = col(ToolJob.workspace_id)
+        async with async_session_maker() as db:
+            workspaces = (await db.scalars(due.with_only_columns(ws).distinct().order_by(ws))).all()
+        if not workspaces:
+            return None
+        turn = await redis.incr(f"{config.redis.key_prefix}:tool-job:turn")
+        due = due.where(ws == workspaces[(turn - 1) % len(workspaces)])
     async with async_session_maker.begin() as db:
-        due = select(ToolJob)
-        if job_id:
-            due = due.filter_by(id=job_id)
         row = await db.scalar(
-            due.where(
-                col(ToolJob.state) == "tracking",
-                or_(col(ToolJob.next_check_at) <= now, col(ToolJob.deadline_at) <= now),
-                or_(col(ToolJob.lease_until).is_(None), col(ToolJob.lease_until) <= now),
-            )
-            .order_by(col(ToolJob.next_check_at), col(ToolJob.id))
+            due.order_by(col(ToolJob.next_check_at), col(ToolJob.id))
             .with_for_update(skip_locked=True)
             .limit(1)
         )
@@ -177,6 +189,24 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+class _Busy(Exception):
+    pass
+
+
+@asynccontextmanager
+async def _slot(redis: Redis, connector: str) -> AsyncIterator[None]:
+    # A rate window can expire while the request is still in flight. Keep a
+    # separate, token-owned lock with a TTL longer than the request timeout.
+    lock = redis.lock(f"{config.redis.key_prefix}:tool-job:active:{connector}", timeout=60)
+    if not await lock.acquire(blocking=False):
+        raise _Busy
+    try:
+        async with asyncio.timeout(40):
+            yield
+    finally:
+        await lock.release()
+
+
 async def observe_one(
     backend: EncryptionBackend,
     http: httpx.AsyncClient,
@@ -185,7 +215,7 @@ async def observe_one(
     job_id: str | None = None,
     clock: Callable[[], datetime] = _utcnow,
 ) -> bool:
-    row = await claim(clock(), job_id=job_id)
+    row = await claim(clock(), job_id=job_id, redis=redis)
     if not row:
         return False
     key = None
@@ -215,7 +245,7 @@ async def observe_one(
             state = "tracking"
             minimum = max(1, await redis.ttl(key))
         else:
-            async with asyncio.timeout(40):
+            async with _slot(redis, connector):
                 raw = await call_once(catalog, name, args, row.actor_user_id, backend, http, redis)
             data = mcp_data(raw, catalog.schemas[name].get("output_schema"))
             state = job.classify(data)
@@ -234,10 +264,14 @@ async def observe_one(
             if row.observation_ciphertext or expiring(data) or expiring(receipt):
                 async with async_session_maker.begin() as db:
                     _, catalog = await authorized_query(db, row, backend)
-                observed = await download(
-                    catalog, job.result, params, row.actor_user_id, backend, http, redis
-                )
-                downloaded = True
+                async with _slot(redis, catalog.tools[job.result.tool]["connector_id"]):
+                    observed = await download(
+                        catalog, job.result, params, row.actor_user_id, backend, http, redis
+                    )
+                    downloaded = True
+    except _Busy:
+        state = "tracking"
+        minimum = 1
     except (ValueError, LookupError, PermissionError):
         state = "needs_review"
     except Exception as exc:
@@ -265,14 +299,29 @@ async def observe_one(
     return True
 
 
-async def monitor() -> None:
+_POLLERS = 4
+
+
+async def _poll(
+    index: int, http: httpx.AsyncClient, redis: Redis, clock: Callable[[], datetime]
+) -> None:
+    # Spread each dispatcher's first sweep across a second after restart.
+    offset = (index + random.random()) / _POLLERS
+    logger.debug("Tool job monitor slot={} startup_delay_ms={}", index, int(offset * 1000))
+    await asyncio.sleep(offset)
+    while True:
+        try:
+            if config.get("tool_jobs.enabled") is True:
+                backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
+                if await observe_one(backend, http, redis, clock=clock):
+                    continue
+        except Exception:
+            logger.warning("Tool job monitoring unavailable")
+        await asyncio.sleep(1)
+
+
+async def monitor(*, clock: Callable[[], datetime] = _utcnow) -> None:
     async with httpx.AsyncClient(timeout=30) as http, Redis.from_url(config.redis.url) as redis:
-        while True:
-            try:
-                if config.get("tool_jobs.enabled") is True:
-                    backend = FernetBackend(parse_vault_keys(config.get("auth.vault_key")))
-                    if await observe_one(backend, http, redis):
-                        continue
-            except Exception:
-                logger.warning("Tool job monitoring unavailable")
-            await asyncio.sleep(1)
+        async with asyncio.TaskGroup() as group:
+            for index in range(_POLLERS):
+                group.create_task(_poll(index, http, redis, clock))
