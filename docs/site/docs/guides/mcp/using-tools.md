@@ -47,6 +47,10 @@ A receipt means the service accepted the request. The result is still pending. R
 
 While the Worker continues working, the dispatcher checks the authorized status tool after two seconds, then backs off and respects service rate limits. Running responses do not trigger model calls. When a job finishes, the Worker receives an internal notification after its current tool batch. This notification never counts as a user message or approval.
 
+One result can start the next job while other jobs are still running. For example, the Worker can use the first completed report to request a follow-up analysis. Results arriving together keep separate job IDs. Before finishing, the Worker must read each ready result and each failed job’s reason with `read_tool_job`.
+
+Workspaces take turns when several have checks due. Each dispatcher starts four background polling slots at staggered times over the first second. Across dispatchers, each connector allows one background request at a time and at most one status check per second. Slower provider limits still apply. These checks run outside the Worker execution slots.
+
 The Worker uses `read_tool_job` to read an inline result or call a separate read-only tool. It can bind arguments from the submission receipt and final status, for example `{"tool":"ops__download","args":{"id":{"from":"observe","pointer":"/artifact_id"}}}`. The published and current policies must both authorize the read. If either response indicates expiry (for example `expires_in` or `expires_at`), CubePlex downloads the result before sending the ready notification. Otherwise the first read downloads it. Concurrent readers share the encrypted copy for that revision.
 
 For large results, concatenate the `json_chunk` result strings in order. Pass `next_cursor` as `cursor` until it is null. A cursor works only for that workspace, job and revision. Each page requires current access, including after a restart. A notification alone does not count as reading the result or completing the task.
