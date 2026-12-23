@@ -165,6 +165,7 @@ async def test_worker_wait(
         )
 
     async def callback() -> None:
+        monkeypatch.setitem(config.tool_jobs, "enabled", False)
         client = four_layer_admin_and_member[1][0]
         path = "/api/v1/tool-jobs/callback"
         now = datetime.now(UTC)
@@ -441,7 +442,25 @@ async def test_worker_wait(
             assert any(r["job_id"] == job_id and r["resume_pending"] for r in report)
         repo = ExecutionAttemptRepository(db, clock=lambda: now)
         assert not await repo.renew(lease)
-        command = await repo.reserve(queued.queue)
+        broker = config.get("multi_agent.broker_url")
+        if timing == "callback" and broker:
+            from base64 import b64decode
+
+            from cubeplex.repositories.execution_attempt import DispatchCommand
+            from cubeplex.services.execution_dispatch import dispatch_one
+
+            assert queued.queue == "host." + original.queue
+            await db.commit()
+            assert await dispatch_one(original.queue)
+            async with Redis.from_url(broker) as transport:
+                prefix = f"{config.redis.key_prefix}:broker:"
+                assert not await transport.llen(prefix + original.queue)
+                message = await transport.rpop(prefix + queued.queue)
+                assert message
+                _, kwargs, _ = json.loads(b64decode(json.loads(message)["body"]))
+                command = DispatchCommand(**kwargs)
+        else:
+            command = await repo.reserve(queued.queue)
         assert command and command.attempt_id == attempt
 
         if timing == "drain":
@@ -505,7 +524,9 @@ async def test_worker_wait(
     if timing in {"callback", "callback_race"}:
         assert calls == ["begin"]
     else:
-        assert calls == ["begin", "progress"] + (["consume"] if timing in ("approve", "drain") else [])
+        assert calls == ["begin", "progress"] + (
+            ["consume"] if timing in ("approve", "drain") else []
+        )
     assert turn == (5 if approval else 6 if timing == "drain" else 4)
     async with session_factory() as db:
         done = await db.get(ExecutionAttempt, attempt)
@@ -514,6 +535,9 @@ async def test_worker_wait(
         assert {t.id for t in await db.scalars(tasks)} == ids
         event = (await db.execute(select(ToolJobEvent).filter_by(job_id=job_id))).scalar_one()
         assert event.delivery_state == "delivered"
+        if timing == "drain":
+            report = await job_inventory(db, datetime.now(UTC))
+            assert not any(r["job_id"] == job_id for r in report)
         if timing == "delegated":
             assert event.observed_at and event.requeued_at and event.injected_at
             assert event.next_decision_at and event.result_read_at

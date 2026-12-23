@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import sys
 from datetime import UTC, datetime
 
 from sqlalchemy import text
@@ -63,7 +64,9 @@ async def job_inventory(db: AsyncSession, now: datetime) -> list[dict[str, objec
                    a.status = 'running' AND COALESCE(a.lease_until <= :now, false)
                        AS worker_expired,
                    j.state = 'needs_review' OR a.status = 'reconciling'
-                     OR (j.state = 'submitting' AND (a.status <> 'running' OR a.lease_until <= :now))
+                     OR (j.state = 'submitting' AND (
+                         a.status <> 'running' OR COALESCE(a.lease_until <= :now, true)
+                     ))
                      AS manual_review
             FROM tool_jobs j
             JOIN execution_attempts a ON a.id = j.attempt_id
@@ -110,4 +113,5 @@ async def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(asyncio.run(main()))
+    factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
+    raise SystemExit(asyncio.run(main(), loop_factory=factory))

@@ -161,12 +161,12 @@ services:
   interactive:
     <<: *worker
     command: [celery, -A, cubeplex.workers.celery_app:app, worker, -P, prefork,
-              -Q, "interactive,flow.interactive", -c, "2", -l, INFO]
+              -Q, "interactive,flow.interactive,host.interactive", -c, "2", -l, INFO]
 
   worker:
     <<: *worker
     command: [celery, -A, cubeplex.workers.celery_app:app, worker, -P, prefork,
-              -Q, "agent,external,background,maintenance,flow.agent,flow.external", -c, "2", -l, INFO]
+              -Q, "agent,external,background,maintenance,flow.agent,flow.external,host.agent", -c, "2", -l, INFO]
 
   frontend:
     platform: linux/arm64

@@ -111,7 +111,7 @@ async def receive(request: Request) -> Response:
     try:
         event = Callback.model_validate_json(body)
         policy = callback_policy(event.connector_id)
-        if not policy or config.get("tool_jobs.enabled") is not True:
+        if not policy:
             raise PermissionError
         signature = hmac.digest(policy["secret"].encode(), body, "sha256").hex()
         supplied = request.headers.get("X-Cubeplex-Signature", "")

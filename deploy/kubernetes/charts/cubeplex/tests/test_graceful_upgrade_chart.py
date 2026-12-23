@@ -249,8 +249,11 @@ def test_worker_pools_share_the_api_image_and_isolate_interactive(tmp_path: Path
     api = _deployment(docs, "backend")["spec"]["template"]["spec"]["containers"][0]
     for role, queue in (
         ("dispatcher", None),
-        ("interactive", "interactive,flow.interactive"),
-        ("worker", "agent,external,background,maintenance,flow.agent,flow.external"),
+        ("interactive", "interactive,flow.interactive,host.interactive"),
+        (
+            "worker",
+            "agent,external,background,maintenance,flow.agent,flow.external,host.agent",
+        ),
     ):
         pod = _deployment(docs, role)["spec"]["template"]["spec"]
         container = pod["containers"][0]

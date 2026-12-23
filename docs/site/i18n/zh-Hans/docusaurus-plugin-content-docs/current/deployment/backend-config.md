@@ -279,7 +279,7 @@ ORDER BY a.workspace_id, a.id;
 
 以原身份处理未决审批。对结果未知的操作，查看 `GET /api/v1/ws/{ws}/tasks/{task_id}/external`，由获授权者调用 `POST /api/v1/ws/{ws}/tasks/{task_id}/reconcile`，用 `query` 查询或用 `record` 附依据登记。禁止重发。仍有不确定操作时，保留兼容版本提供核实入口。清单和队列排空后才回退程序，保留扩展表和历史。禁止降级数据库或为排空扩大授权。
 
-Compose 和 Helm 分别用独立的池消费 `interactive,flow.interactive` 和 `agent,external,background,maintenance,flow.agent,flow.external`。还需单独预留模型并发额度。通过 `/health/ready` 检查 API。运行 `docker compose ps` 或 `kubectl get pods`，查看 `dispatcher` 的派发进度与 broker 连通性，以及 `interactive` 和 `worker` 的 Celery 响应。Worker 就绪后仍须取得数据库租约才能执行。
+Compose 和 Helm 分别用独立的池消费 `interactive,flow.interactive,host.interactive` 和 `agent,external,background,maintenance,flow.agent,flow.external,host.agent`。还需单独预留模型并发额度。通过 `/health/ready` 检查 API。运行 `docker compose ps` 或 `kubectl get pods`，查看 `dispatcher` 的派发进度与 broker 连通性，以及 `interactive` 和 `worker` 的 Celery 响应。Worker 就绪后仍须取得数据库租约才能执行。
 
 使用 `POST /api/v1/ws/{ws}/conversations?multi_agent=true&superagent_id={id}` 指定已发布助手，设有空间默认助手时可省略 `superagent_id`，再向 `/api/v1/ws/{ws}/conversations/{id}/messages` 提交 `{"client_message_id":"request-1","content":"Hello","agent_id":"supervisor"}`。默认主智能体为 `supervisor`，也可从 `GET /api/v1/ws/{ws}/superagents/{id}/workers` 选择已授权的 `agent_id`。回执包含 `run_id`、`instance_id`、`task_id` 和 `attempt_id`。`instance_policy` 默认为 `auto`。使用 `new` 创建独立上下文，或用 `reuse` 配合从 `GET /api/v1/ws/{ws}/conversations/{id}/instances` 取得的 `recipient_instance_id` 复用实例。发布新版后，新工作使用新实例，已受理的运行保留原版本。
 
@@ -408,6 +408,14 @@ SUPERVISOR_MODEL_PROBE_SECONDS=0.5 uv run pytest -s tests/e2e/test_supervisor_mo
 关闭准入后，保持消费者运行，直到 `queued`、`active`、`waiting`、`pending`、`in_transit` 和 `reconciling` 全部归零。外部操作结果不明时先核对再重试。重启上一个兼容版本的镜像后，检查保留的会话。
 
 在隔离环境中演练时，配置专用测试数据库和 Redis broker，在 `backend/` 下运行 `WORKER_PROBE_TURNS=20 uv run pytest -s tests/e2e/test_worker_latency.py --no-cov`，无需另启派发器。测试启动五个 Worker，让四个子任务保持忙碌、六个排队，写入 1000 条内部消息，并在关闭准入后检查取消结果。报告给出替代模型下从请求到快照显示回答的 P95，以及 Supervisor 忙碌时的独立样本。首字增幅 20% 的目标需要在夜间真实模型测试中评估。
+
+### 升级和排空异步工具作业
+
+1. 备份 PostgreSQL 和保管库密钥。保持 `tool_jobs.enabled` 为默认值 false。在新版后端执行 `alembic upgrade head`，确认 `SELECT version FROM cubepi_schema_version;` 返回 5。还要确认安装的 CubeLoop 支持 `HostWait` 和 `ResumeExecutionRequest`，仅凭数据库版本无法判断。
+2. 先升级派发和恢复进程，再升级 API 和 Worker。旧 Worker 继续消费原队列。仅兼容的 Worker 可订阅 `host.interactive` 和 `host.agent`。在派发器内运行 `python -m cubeplex.workers.monitor`，确认两个队列均有消费者。开启提交前完成所有旧派发器的替换。
+3. 在兼容部署中设置 `CUBEPLEX_TOOL_JOBS__ENABLED=true` 并重启进程。试运行一个作业，确认只收到一份回执、运行可以挂起、结果能交给原调用方。两个 host 队列分别与对应的原队列共享容量。
+4. 回退时，在所有进程中设置 `CUBEPLEX_TOOL_JOBS__ENABLED=false`，平稳替换仍在受理提交的实例。新作业提交和回执接管将被阻止，普通工具仍可使用。保留兼容的 API、派发器、Worker、回调设置、保管库密钥和检查点存储，继续处理已受理作业。已发出的写入仍可能完成。
+5. 在派发器内运行 `python -m cubeplex.workers.monitor --jobs`。这份只读清单覆盖所有工作区，请限制访问。按 `job_id` 和 `attempt_id` 比较多次清点结果。检查 `resume_pending`、按 `event_at` 计算的待交付时长，以及 `monitor_expired` 或 `worker_expired` 标记，找出恢复积压。干预前先检查消费者和派发器健康状态。对标记为 `manual_review` 的记录，核对原回执和服务商审计记录。提交结果不明时切勿重发。清单为空且队列排空后才可停止兼容进程。若作业无法结束，保留清单和兼容环境以便核对。不要降级存储或重放消息。
 
 ### 任务控制和消息
 
