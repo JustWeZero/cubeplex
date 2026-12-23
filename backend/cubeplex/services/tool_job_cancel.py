@@ -51,7 +51,8 @@ async def cancel_job(
             or current.task_id != attempt.task_id
         ):
             raise PermissionError
-        owner = ToolJobRepository(db, current, actor).owner.filter_by(id=job_id)
+        scope = ToolJobRepository(db, current, actor)
+        owner = (scope.family if not lease else scope.owner).filter_by(id=job_id)
         row = await db.scalar(owner.with_for_update())
         if not row:
             raise LookupError

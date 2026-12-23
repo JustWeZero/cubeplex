@@ -61,6 +61,12 @@ If the service restarts, CubePlex continues tracking each accepted job by its sa
 
 Waiting for days uses no active execution time, including for autonomous goals. Each job has its own deadline. When one expires, the Worker can handle the timeout while other jobs continue. If the active execution budget runs out, the task stops with an execution timeout.
 
+### Jobs started by a subagent
+
+A native Worker can use `subagent` only when both its published tools and its current policy allow it. Each call has its own checkpoint. While the child waits, the parent receives a pending receipt and can continue other work. After a restart, the child reads its own result. The parent receives the child’s answer once, identified by the original call, even when several children finish out of order.
+
+A temporary child without durable host support cannot submit external jobs. If the submission needs approval and the child has no approval channel, the request is rejected before it reaches the provider. Direct Workers can run jobs with `subagent` disabled.
+
 ### Interrupted submissions
 
 * `prepared` means the request has not been sent. The Worker can send it after checking the original arguments, permissions and approval again.
