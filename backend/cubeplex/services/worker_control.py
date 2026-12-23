@@ -81,6 +81,9 @@ async def steer_worker(
     return str(row.state)
 
 
+DISPATCH_WAKE = "dispatch"
+
+
 def channel(run_id: str) -> str:
     return f"{config.get('redis.key_prefix')}:worker:wake:{run_id}"
 

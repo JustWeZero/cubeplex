@@ -39,6 +39,7 @@ async def setup_worker(
     model: dict[str, str],
     deferred: bool,
     keyed: bool = False,
+    delegated: bool = False,
 ) -> tuple[str, str, list[str], dict[str, Any], str]:
     (admin, ws, _), (member, _, actor) = four_layer_admin_and_member
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
@@ -144,10 +145,16 @@ async def setup_worker(
         json={
             "content": "collect",
             "client_message_id": "start",
-            "agent_id": worker,
+            **({} if delegated else {"agent_id": worker}),
         },
     )
     assert sent.is_success, sent.text
+    if delegated:
+        sent = await member.post(
+            f"{base}/tasks/{sent.json()['task_id']}/delegate",
+            json={"agent_id": worker, "client_message_id": "delegate", "content": "collect"},
+        )
+        assert sent.is_success, sent.text
     attempt = sent.json()["attempt_id"]
     descriptor = {
         "version": 1,

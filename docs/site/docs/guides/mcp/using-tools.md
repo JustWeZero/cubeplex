@@ -49,6 +49,8 @@ While the Worker continues working, the dispatcher checks the authorized status 
 
 The Worker uses `read_tool_job` to read a result included in the status response before completing the task. A failed job reports its failure, and an unfamiliar status or missing result requires verification with the provider. The runtime stops polling in either case.
 
+When no independent work remains, the Worker can call `yield_for_jobs` or end its turn. Either way, a pending job keeps the task open. CubePlex saves the conversation and releases the execution slot for other sessions. When a result arrives, the same Worker resumes automatically with its remaining execution time, even if you closed the page. This also applies to a delegated Worker. You don’t need to resubmit the request or create another task.
+
 ### Interrupted submissions
 
 * `prepared` means the request has not been sent. The Worker can send it after checking the original arguments, permissions and approval again.

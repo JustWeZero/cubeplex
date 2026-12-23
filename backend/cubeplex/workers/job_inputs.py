@@ -103,7 +103,10 @@ async def boundary(
         inputs = await pending_inputs(db, attempt, actor, backend)
         if inputs:
             return inputs
-        if current.kind == "final":
+        if current.kind == "final" or any(
+            result.tool_name == "yield_for_jobs" and not result.is_error
+            for result in current.tool_results
+        ):
             jobs = (await db.scalars(repo.owner)).all()
             for job in jobs:
                 if job.state == "ready" and job.read_revision != job.revision:

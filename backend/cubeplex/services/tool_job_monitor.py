@@ -19,11 +19,15 @@ from cubeplex.credentials.encryption import EncryptionBackend, FernetBackend
 from cubeplex.credentials.keys import parse_vault_keys
 from cubeplex.db.engine import async_session_maker
 from cubeplex.models import ExecutionAttempt, ToolJob, ToolJobEvent
+from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
 from cubeplex.repositories.tool_job import ToolJobRepository
-from cubeplex.services.conversation_execution import ConversationExecutionService
+from cubeplex.services.conversation_execution import (
+    ConversationExecutionService,
+    ExecutionRevokedError,
+)
 from cubeplex.services.tool_job_access import Catalog, bound_catalog, call_once
 from cubeplex.services.tool_job_protocol import StartToolJob, mcp_data, resolve_args
-from cubeplex.services.worker_control import notify_worker
+from cubeplex.services.worker_control import DISPATCH_WAKE, notify_worker
 
 
 def retry_after(value: str | None, now: datetime) -> float:
@@ -92,6 +96,15 @@ async def record(
     suppressed: bool = False,
 ) -> bool:
     async with async_session_maker.begin() as db:
+        admission = None
+        if state != "tracking" and not suppressed:
+            service = ConversationExecutionService(
+                db, org_id=claimed.org_id, workspace_id=claimed.workspace_id
+            )
+            try:
+                admission = await service.lock_live_admission(claimed.admission_id)
+            except (LookupError, ExecutionRevokedError):
+                suppressed = True
         attempt = await db.get(ExecutionAttempt, claimed.attempt_id, with_for_update=True)
         row = await db.scalar(
             select(ToolJob)
@@ -129,6 +142,8 @@ async def record(
                 delivery_state="suppressed" if suppressed else "pending",
             )
         )
+        if admission:
+            await ExecutionAttemptRepository(db).wake_jobs(attempt, admission)
         return not suppressed
 
 
@@ -198,7 +213,7 @@ async def observe_one(
         failed=failed,
         suppressed=suppressed,
     ):
-        await notify_worker(row.run_id)
+        await asyncio.gather(notify_worker(row.run_id), notify_worker(DISPATCH_WAKE))
     return True
 
 

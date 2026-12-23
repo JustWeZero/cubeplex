@@ -8,6 +8,7 @@ from loguru import logger
 from cubeplex.db.engine import async_session_maker, engine
 from cubeplex.models import ExecutionAttempt
 from cubeplex.repositories.execution_attempt import ExecutionAttemptRepository
+from cubeplex.services.worker_control import DISPATCH_WAKE, listen
 from cubeplex.workers.celery_app import app
 from cubeplex.workers.readiness import HEARTBEAT
 
@@ -41,7 +42,12 @@ async def main() -> None:
     from cubeplex.services.tool_job_monitor import monitor as monitor_jobs
 
     ensure_registry_bound()
-    checks = [asyncio.create_task(monitor()), asyncio.create_task(monitor_jobs())]
+    wakeup = asyncio.Event()
+    checks = [
+        asyncio.create_task(monitor()),
+        asyncio.create_task(monitor_jobs()),
+        asyncio.create_task(listen(DISPATCH_WAKE, wakeup)),
+    ]
     try:
         while True:
             published = False
@@ -55,7 +61,11 @@ async def main() -> None:
             if healthy:
                 HEARTBEAT.touch()
             if not published:
-                await asyncio.sleep(1)
+                try:
+                    await asyncio.wait_for(wakeup.wait(), timeout=1)
+                except TimeoutError:
+                    pass
+                wakeup.clear()
     finally:
         for check in checks:
             check.cancel()

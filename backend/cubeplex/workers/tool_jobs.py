@@ -251,7 +251,20 @@ def job_tools(
                     return snapshot(row)
         raise PermissionError("Job unavailable")
 
+    async def yield_jobs(tool_call_id: str, args: Strict, **kwargs: Any) -> AgentToolResult:
+        async with async_session_maker() as db:
+            active = await db.scalar(
+                ToolJobRepository(db, attempt, actor).owner.filter_by(state="tracking").limit(1)
+            )
+            return response({"result_pending": active is not None})
+
     return [
+        AgentTool(
+            name="yield_for_jobs",
+            description="Yield after this batch if jobs are pending and no independent work remains.",
+            parameters=Strict,
+            execute=yield_jobs,
+        ),
         AgentTool(
             name="start_tool_job",
             description=(
