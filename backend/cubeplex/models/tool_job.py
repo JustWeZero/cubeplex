@@ -1,0 +1,50 @@
+"""A single external submission owned by its original caller."""
+
+from datetime import datetime
+from typing import ClassVar
+
+from sqlalchemy import Column, DateTime, Index, UniqueConstraint, text
+from sqlmodel import Field
+
+from cubeplex.models.mixins import CubeplexBase, OrgScopedMixin, org_scope_index
+from cubeplex.models.public_id import PREFIX_TOOL_JOB
+
+
+class ToolJob(CubeplexBase, OrgScopedMixin, table=True):
+    _PREFIX: ClassVar[str] = PREFIX_TOOL_JOB
+    __tablename__ = "tool_jobs"
+    __table_args__ = (
+        org_scope_index("tool_jobs"),
+        UniqueConstraint(
+            "org_id", "workspace_id", "run_id", "tool_call_id", name="uq_tool_job_call"
+        ),
+        Index(
+            "ix_tool_jobs_due",
+            "next_check_at",
+            postgresql_where=text("state = 'tracking'"),
+        ),
+    )
+
+    actor_user_id: str = Field(max_length=20)
+    agent_id: str = Field(max_length=20)
+    admission_id: str = Field(max_length=20)
+    conversation_id: str = Field(foreign_key="conversations.id", ondelete="CASCADE")
+    session_id: str = Field(max_length=20)
+    attempt_id: str = Field(foreign_key="execution_attempts.id", ondelete="CASCADE", index=True)
+    run_id: str = Field(max_length=64)
+    task_id: str | None = Field(default=None, max_length=20)
+    goal_revision: int | None = None
+    tool_call_id: str = Field(max_length=256)
+    version: int = 1
+    descriptor_hash: str = Field(max_length=64)
+    binding_ciphertext: bytes
+    receipt_ciphertext: bytes | None = None
+    state: str = Field(default="prepared", max_length=32)
+    revision: int = 0
+    next_check_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True)))
+    deadline_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    monitor_epoch: int = 0
+    lease_until: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True)))
+    failure_count: int = 0
+    result_ref: str | None = None
+    read_revision: int | None = None
