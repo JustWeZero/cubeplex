@@ -125,6 +125,9 @@ async def role_inputs(
     ask: AgentTool[Any],
     context_window: int,
     channel: CheckpointedChannel | None = None,
+    *,
+    subagent: AgentTool[Any] | None = None,
+    child_id: str | None = None,
 ) -> tuple[str, list[AgentTool[Any]], list[DeferredToolGroup]]:
     org, ws = attempt.org_id, attempt.workspace_id
     async with async_session_maker() as db:
@@ -191,7 +194,7 @@ async def role_inputs(
                         revisions.append(credential.value_revision)
             binding = [identities.get(name), grant, revisions, values]
             if call_id:
-                binding.append(call_id)
+                binding.append([child_id, call_id] if child_id else call_id)
             return binding
 
         async with async_session_maker.begin() as db:
@@ -336,11 +339,21 @@ async def role_inputs(
                 user_id,
                 task.goal_revision if task else None,
                 backend,
+                child_id,
             )
 
-        tools.extend(
-            job_tools(lease, attempt, user_id, backend, http, redis, approve, bindings, channel)
+        if child_id and "subagent" not in allowed:
+            raise PermissionError("Subagent unavailable")
+        jobs = job_tools(
+            lease, attempt, user_id, backend, http, redis, approve, bindings, channel, child_id
         )
+        if child_id:
+            # No inherited parent HITL binding or unguarded recursive delegation.
+            tools = [t for t in jobs if t.name != "cancel_tool_job"]
+        else:
+            tools.extend(jobs)
+        if subagent and "subagent" in allowed:
+            tools.append(guarded(subagent, check))
     groups, _ = build_deferred_groups(
         specs=specs,
         all_specs=specs,

@@ -21,6 +21,7 @@ from cubeloop.providers.base import (
 from cubeloop.session.input import InputEnvelope
 from cubeloop.session.session import ExecutionSession
 from cubeloop.session.types import (
+    ExecutionBoundary,
     ExecutionRequest,
     HostWait,
     PromptExecutionRequest,
@@ -83,10 +84,13 @@ class LeasedCheckpointer:
 
         async with async_session_maker.begin() as db:
             current = await ExecutionAttemptRepository(db).lock_owned(self.lease)
-            if not current or current.session_id != thread_id:
+            if not current or (
+                current.session_id != thread_id
+                and thread_id not in current.intent.get("child_calls", {})
+            ):
                 raise RuntimeError("Lost execution lease before checkpoint")
             data = await self.cp.load(thread_id)
-            if data and self.restore:
+            if data and self.restore and current.session_id == thread_id:
                 await restore_pending_bindings(db, current, data.messages, self.restore)
             return data
 
@@ -106,7 +110,7 @@ class LeasedCheckpointer:
             current = await ExecutionAttemptRepository(db).lock_owned(self.lease)
             if not current:
                 raise RuntimeError("Lost execution lease before resume")
-            ids = current.intent.get("resumed_inputs")
+            ids = current.intent.get("resumed_inputs") if thread_id == current.session_id else None
             if not ids:
                 return await self.cp.resume_host_wait(
                     thread_id, run_id, wait_version, checkpoint_token, messages
@@ -161,7 +165,13 @@ class WorkerInputs:
 
     async def committed(self, input_id: str) -> None:
         async with async_session_maker.begin() as db:
-            if not await ExecutionAttemptRepository(db).lock_owned(self.lease):
+            owner = await ExecutionAttemptRepository(db).lock_owned(self.lease)
+            if not owner:
+                return
+            if input_id in owner.intent.get("child_calls", {}):
+                from cubeplex.workers.child_jobs import update_call
+
+                update_call(owner, input_id, delivered=True)
                 return
             if input_id.startswith("tjev-"):
                 from cubeplex.workers.job_inputs import acknowledge
@@ -288,14 +298,19 @@ async def _prompt(
             allow_inside_custom_tool=attempt.enforce_write_policy
             or config.get("tool_jobs.enabled") is True,
         )
+        from cubeplex.workers.child_jobs import ChildJobs
+
+        ask = ask_user_tool(channel)
+        children = ChildJobs(lease, inputs, actor, backend, cp, model, ask)
         prompt, tools, groups = await role_inputs(
             stack,
             lease,
             attempt,
             backend,
-            ask_user_tool(channel),
+            ask,
             model.spec.context_window,
             channel,
+            subagent=children.tool,
         )
         repairing = bool(attempt.intent.get("submission_repair"))
         await prepare_context(
@@ -353,7 +368,9 @@ async def _prompt(
                     current.wait_kind = None
                     current.checkpoint_token = None
                     current.intent = {
-                        k: v for k, v in current.intent.items() if k != "resumed_inputs"
+                        k: v
+                        for k, v in current.intent.items()
+                        if k not in {"resumed_inputs", "resume_children"}
                     }
                 if decision and "submission_repair" in current.intent:
                     current.intent = {
@@ -393,7 +410,18 @@ async def _prompt(
         if any(tool.name == "read_tool_job" for tool in tools):
             from cubeplex.workers.job_inputs import boundary
 
-            agent.session.on_boundary = partial(boundary, lease=lease, actor=actor, backend=backend)
+            child_enabled = any(t.name == "subagent" for t in tools)
+
+            async def parent_boundary(
+                current: ExecutionBoundary,
+            ) -> tuple[InputEnvelope, ...] | str | None:
+                answers = await children.advance() if child_enabled else ()
+                action = await boundary(current, lease=lease, actor=actor, backend=backend)
+                if answers:
+                    return answers + (action if isinstance(action, tuple) else ())
+                return action
+
+            agent.session.on_boundary = parent_boundary
         await agent.session.load_checkpoint()
         request: ExecutionRequest
         if attempt.resume_pending:
@@ -406,6 +434,11 @@ async def _prompt(
                 or not agent.session.on_boundary
             ):
                 raise PermissionError("Invalid job wait")
+            answers = (
+                await children.advance()
+                if attempt.intent.get("child_calls") and not attempt.intent.get("resumed_inputs")
+                else ()
+            )
             async with async_session_maker.begin() as db:
                 owner = await ExecutionAttemptRepository(db).lock_owned(lease)
                 if not owner:
@@ -416,9 +449,19 @@ async def _prompt(
                     events = await recovered_inputs(db, owner, actor, backend)
                 else:
                     rows = await inputs.claim_steering(db, owner, actor)
-                    events = tuple(steering_input(row) for row in rows) + await pending_inputs(
-                        db, owner, actor, backend
+                    events = (
+                        answers
+                        + tuple(steering_input(row) for row in rows)
+                        + await pending_inputs(db, owner, actor, backend)
                     )
+                if not events and owner.intent.get("child_calls"):
+                    inputs.host_wait = HostWait(
+                        "tool_jobs",
+                        attempt.wait_version,
+                        attempt.checkpoint_token,
+                        attempt.boundary_seq or 0,
+                    )
+                    return None
                 if not events:
                     raise PermissionError("No authorized resume inputs")
             request = ResumeExecutionRequest(

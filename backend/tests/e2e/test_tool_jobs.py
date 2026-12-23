@@ -46,6 +46,7 @@ async def setup_worker(
     catalog: list[dict[str, Any]] | None = None,
     permissions: dict[str, str] | None = None,
     goal: str = "collect",
+    subagent: bool = False,
 ) -> tuple[str, str, list[str], dict[str, Any], str]:
     (admin, ws, _), (member, _, actor) = four_layer_admin_and_member
     monkeypatch.setitem(config.multi_agent, "workspace_ids", [ws])
@@ -122,6 +123,8 @@ async def setup_worker(
     names = ["ops__" + name for name in (permissions or operations)]
     if catalog:
         assert permissions and set(permissions) == {tool["name"] for tool in catalog}
+    if subagent:
+        names.append("subagent")
     draft = {"name": "Collector", "system_prompt": "Collect", "model_id": "pro", "tools": names}
     worker = (await admin.post(base + "/agents", json=draft)).json()["id"]
     path = f"{base}/agents/{worker}"

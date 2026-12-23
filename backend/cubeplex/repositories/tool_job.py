@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import update
+from sqlalchemy import tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
@@ -13,21 +13,43 @@ from cubeplex.repositories.base import ScopedRepository
 class ToolJobRepository(ScopedRepository[ToolJob]):
     model = ToolJob
 
-    def __init__(self, session: AsyncSession, attempt: ExecutionAttempt, actor: str):
+    def __init__(
+        self,
+        session: AsyncSession,
+        attempt: ExecutionAttempt,
+        actor: str,
+        child_id: str | None = None,
+    ):
         super().__init__(session, org_id=attempt.org_id, workspace_id=attempt.workspace_id)
-        self.owner = self._scoped_select().filter_by(
+        base = self._scoped_select().filter_by(
             attempt_id=attempt.id,
             actor_user_id=actor,
-            run_id=attempt.run_id,
             agent_id=attempt.agent_id,
-            session_id=attempt.session_id,
             admission_id=attempt.admission_id,
             conversation_id=attempt.conversation_id,
             task_id=attempt.task_id,
         )
 
+        children = attempt.intent.get("child_calls", {})
+        if child_id is not None and child_id not in children:
+            raise PermissionError("Unregistered child")
+        self.owner = base.filter_by(
+            run_id=child_id or attempt.run_id, session_id=child_id or attempt.session_id
+        )
+        # Only host operations (authorization, scheduling and stopping the
+        # whole attempt) span all registered child sessions.
+        self.family = (
+            base.where(
+                tuple_(col(ToolJob.run_id), col(ToolJob.session_id)).in_(
+                    [(attempt.run_id, attempt.session_id), *((key, key) for key in children)]
+                )
+            )
+            if children
+            else self.owner
+        )
+
     async def stop_all(self, now: datetime) -> None:
-        jobs = self.owner.with_only_columns(col(ToolJob.id))
+        jobs = self.family.with_only_columns(col(ToolJob.id))
 
         await self.session.execute(
             update(ToolJob)

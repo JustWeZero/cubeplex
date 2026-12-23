@@ -105,6 +105,7 @@ def capture_receipt(
     actor: str,
     goal_revision: int | None,
     backend: EncryptionBackend,
+    child_id: str | None,
 ) -> AgentTool[Any]:
     """Preserve the provider response, never reconstruct it from model-visible text."""
 
@@ -134,8 +135,8 @@ def capture_receipt(
                 workspace_id=current.workspace_id,
                 actor_user_id=actor,
                 attempt_id=current.id,
-                session_id=current.session_id,
-                run_id=current.run_id,
+                session_id=child_id or current.session_id,
+                run_id=child_id or current.run_id,
                 goal_revision=goal_revision,
                 tool_call_id=tool_call_id,
                 payload_ciphertext=await backend.encrypt(json.dumps(payload).encode()),
@@ -157,11 +158,19 @@ def job_tools(
     approve: Callable[[str, BaseModel, str], Awaitable[None]],
     grants: dict[str, tuple[str | None, ...]],
     channel: CheckpointedChannel | None,
+    child_id: str | None = None,
 ) -> list[AgentTool[Any]]:
     async def access(db: AsyncSession, job: StartToolJob) -> Catalog:
         current = await ExecutionAttemptRepository(db).lock_owned(lease)
         if not current or current.id != attempt.id:
             raise PermissionError("Worker lease lost")
+        if child_id:
+            from cubeplex.workers.role_tools import live_tools
+
+            if child_id not in current.intent.get("child_calls", {}) or (
+                "subagent" not in await live_tools(db, current, actor)
+            ):
+                raise PermissionError("Child authority revoked")
         if not current.intent.get("has_tool_jobs"):
             current.intent = {**current.intent, "has_tool_jobs": True}
         catalog = await authorize(db, current, actor, job)
@@ -187,7 +196,7 @@ def job_tools(
             return snapshot(job)
         async with async_session_maker.begin() as db:
             latest = await access(db, args)
-            row = await ToolJobRepository(db, attempt, actor).by_call(job.tool_call_id)
+            row = await ToolJobRepository(db, attempt, actor, child_id).by_call(job.tool_call_id)
             if (
                 not row
                 or latest.tools != catalog.tools
@@ -209,7 +218,7 @@ def job_tools(
         repair = kwargs.get("repair") is True
         try:
             async with async_session_maker.begin() as db:
-                repo = ToolJobRepository(db, attempt, actor)
+                repo = ToolJobRepository(db, attempt, actor, child_id)
                 source = None
                 descriptor = request
                 if isinstance(args.submit, Receipt):
@@ -220,8 +229,8 @@ def job_tools(
                             workspace_id=attempt.workspace_id,
                             actor_user_id=actor,
                             attempt_id=attempt.id,
-                            session_id=attempt.session_id,
-                            run_id=attempt.run_id,
+                            session_id=child_id or attempt.session_id,
+                            run_id=child_id or attempt.run_id,
                         )
                     )
                     if not source:
@@ -279,10 +288,10 @@ def job_tools(
                         actor_user_id=actor,
                         agent_id=attempt.agent_id,
                         conversation_id=attempt.conversation_id,
-                        session_id=attempt.session_id,
+                        session_id=child_id or attempt.session_id,
                         admission_id=attempt.admission_id,
                         attempt_id=attempt.id,
-                        run_id=attempt.run_id,
+                        run_id=child_id or attempt.run_id,
                         task_id=attempt.task_id,
                         goal_revision=catalog.goal_revision,
                         tool_call_id=tool_call_id,
@@ -304,7 +313,7 @@ def job_tools(
                 await observe_one(backend, http, redis, job_id=row.id)
                 async with async_session_maker.begin() as db:
                     latest = await access(db, job)
-                    attached = await ToolJobRepository(db, attempt, actor).owned(row.id)
+                    attached = await ToolJobRepository(db, attempt, actor, child_id).owned(row.id)
                     if (
                         not attached
                         or attached.goal_revision != latest.goal_revision
@@ -317,7 +326,7 @@ def job_tools(
             await approve(submit.tool, RootModel[Data](values), tool_call_id)
             async with async_session_maker.begin() as db:
                 latest = await access(db, job)
-                row = await ToolJobRepository(db, attempt, actor).by_call(tool_call_id)
+                row = await ToolJobRepository(db, attempt, actor, child_id).by_call(tool_call_id)
                 if (
                     not row
                     or row.goal_revision != latest.goal_revision
@@ -347,7 +356,7 @@ def job_tools(
             state = "needs_review"
         async with async_session_maker.begin() as db:
             current = await access(db, job)
-            row = await ToolJobRepository(db, attempt, actor).by_call(tool_call_id)
+            row = await ToolJobRepository(db, attempt, actor, child_id).by_call(tool_call_id)
             if (
                 not row
                 or row.goal_revision != current.goal_revision
@@ -370,7 +379,7 @@ def job_tools(
                 current = await ExecutionAttemptRepository(db).lock_owned(lease)
                 if not current or current.id != attempt.id:
                     raise PermissionError("Worker lease lost")
-                repo = ToolJobRepository(db, current, actor)
+                repo = ToolJobRepository(db, attempt, actor, child_id)
                 row = await db.scalar(repo.owner.filter_by(id=args.job_id).with_for_update())
                 if not row:
                     raise PermissionError("Job unavailable")
@@ -435,7 +444,7 @@ def job_tools(
                 ):
                     from cubeplex.services.worker_control import notify_worker
 
-                    await notify_worker(row.run_id)
+                    await notify_worker(attempt.run_id)
                 return response(
                     {"error": "result_retry_pending" if retry else "result_unavailable"}
                 )
@@ -456,7 +465,9 @@ def job_tools(
     async def yield_jobs(tool_call_id: str, args: Strict, **kwargs: Any) -> AgentToolResult:
         async with async_session_maker() as db:
             active = await db.scalar(
-                ToolJobRepository(db, attempt, actor).owner.filter_by(state="tracking").limit(1)
+                ToolJobRepository(db, attempt, actor, child_id)
+                .owner.filter_by(state="tracking")
+                .limit(1)
             )
             return response({"result_pending": active is not None})
 
